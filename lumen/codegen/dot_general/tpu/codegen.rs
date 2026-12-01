@@ -538,11 +538,14 @@ pub(crate) fn spec(
     let (mut cap_m, mut cap_n, mut cap_k) = caps(lhs.dtype, whole_k);
     let mut blocks;
 
+    // N's block: whole lanes within the cap, or all of N when no whole-lane block divides it (a vocabulary's 1984).
+    let columns = |cap: usize| block(unit_n, 128, cap).or(Some(unit_n));
+
     // Shrink the K, then N, then M caps until the blocks fit in VMEM.
     loop {
         blocks = (
             block(whole_m, if f.lhs_transposed { 128 } else { unit_m }, cap_m),
-            block(unit_n, 128, cap_n),
+            columns(cap_n),
             block(whole_k, 128, cap_k),
         );
 
@@ -583,7 +586,12 @@ pub(crate) fn spec(
         }
 
         cap_n = bn / 2;
-        blocks.1 = block(unit_n, 128, cap_n);
+        blocks.1 = columns(cap_n);
+
+        // All of N, no whole-lane block dividing it: there is no smaller block.
+        if blocks.1 == Some(bn) {
+            break;
+        }
     }
 
     let (Some(bm), Some(bn), Some(bk)) = blocks else {

@@ -35,6 +35,14 @@ pub(crate) enum Layout {
     },
     /// Reduces every axis but the last.
     Columns { lead: usize, m: usize, n: usize },
+    /// Reduces leading axes, not the last two: `lead` slabs (the reduced dims) of `keep` slabs (the kept leading
+    /// dims) of `[m, n]` matrices, each reduced slab tiled as the result's.
+    Slabs {
+        lead: usize,
+        keep: usize,
+        m: usize,
+        n: usize,
+    },
     /// Reduces every axis; `flat` marks a rank-1 operand.
     Total {
         lead: usize,
@@ -100,6 +108,17 @@ pub(crate) fn layout(x: &TensorType, axes: &[usize]) -> Option<Layout> {
         return Some(Layout::Columns { lead, m, n });
     }
 
+    let k = sorted.len();
+
+    if k > 0 && k <= r - 2 && sorted.iter().copied().eq(0..k) {
+        return Some(Layout::Slabs {
+            lead: s[..k].iter().product(),
+            keep: s[k..r - 2].iter().product(),
+            m,
+            n,
+        });
+    }
+
     None
 }
 
@@ -144,6 +163,9 @@ fn shown(layout: &Layout) -> String {
         Layout::Columns { lead, m, n } => {
             format!("\"layout\": \"columns\", \"lead\": {lead}, \"m\": {m}, \"n\": {n}")
         }
+        Layout::Slabs { lead, keep, m, n } => format!(
+            "\"layout\": \"slabs\", \"lead\": {lead}, \"keep\": {keep}, \"m\": {m}, \"n\": {n}"
+        ),
         Layout::Total { lead, m, n, flat } => format!(
             "\"layout\": \"total\", \"lead\": {lead}, \"m\": {m}, \"n\": {n}, \"flat\": {flat}"
         ),
@@ -302,6 +324,7 @@ impl ReductionCodegen for Tpu {
         let kind = match layout {
             Layout::Rows { .. } => "rows",
             Layout::Columns { .. } => "columns",
+            Layout::Slabs { .. } => "slabs",
             Layout::Total { .. } => "total",
         };
 
@@ -328,7 +351,7 @@ fn tile_rows(dtypes: &[DType]) -> Result<usize, String> {
 }
 
 /// Picks block sizes for a reduction `layout` that cover whole tiles of the `ins` and `outs` dtypes:
-/// `[bh, bm, bn]` for rows, `[bm, bn]` for columns and 2-D totals, `[b]` for flat totals.
+/// `[bh, bm, bn]` for rows, `[bm, bn]` for columns, slabs and 2-D totals, `[b]` for flat totals.
 #[cfg(lumen_tpu_linked)]
 pub(crate) fn blocks(layout: &Layout, ins: &[DType], outs: &[DType]) -> Result<Vec<usize>, String> {
     let failed = |what: &str| format!("{what} has no block of whole tiles");
@@ -357,6 +380,14 @@ pub(crate) fn blocks(layout: &Layout, ins: &[DType], outs: &[DType]) -> Result<V
             // budget 4 bytes per element: the operand is read as float32 or wider in the accumulator
             let cap = (BLOCK_BYTES / (4 * bn)).max(rows_in);
             let bm = block(m, rows_in, cap).ok_or_else(|| failed("its rows"))?;
+            Ok(vec![bm, bn])
+        }
+        Layout::Slabs { m, n, .. } => {
+            // A block of the result as tiled as a block of a slab.
+            let rows = rows_in.max(tile_rows(outs)?);
+            let bn = lanes(n, 2048);
+            let cap = (BLOCK_BYTES / (4 * bn)).max(rows);
+            let bm = block(m, rows, cap).ok_or_else(|| failed("its rows"))?;
             Ok(vec![bm, bn])
         }
         Layout::Total { n, flat: true, .. } => Ok(vec![block(n, 1024, 64 * 1024).unwrap_or(n)]),

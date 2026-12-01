@@ -96,6 +96,7 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Option<Kernel>, String> {
         Primitive::Reshape { .. } => crate::codegen::layout::tpu::kernel(step).map(Some),
         Primitive::Slice { view: false, .. } => crate::codegen::layout::tpu::slice(step).map(Some),
         Primitive::Gather { .. } => crate::codegen::gather::tpu::kernel(step).map(Some),
+        Primitive::ScatterAdd { .. } => crate::codegen::scatter_add::tpu::kernel(step).map(Some),
         Primitive::TakeAlongAxis { .. } => {
             crate::codegen::gather::tpu::take_along_axis(step).map(Some)
         }
@@ -114,7 +115,16 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Option<Kernel>, String> {
         }
         // Custom calls run their registered kernels, not a TPU program.
         Primitive::CustomCall { .. } => Ok(None),
-        _ => Err(format!("{} does not run on TPU yet", step.primitive.name())),
+        _ => Err(format!(
+            "{} does not run on TPU yet: {} of {}",
+            step.primitive.name(),
+            step.label,
+            step.inputs
+                .iter()
+                .map(|(_, t)| t.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
     }
 }
 

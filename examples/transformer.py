@@ -10,7 +10,7 @@ import lumen
 import lumen.functional as F
 from lumen.profiler import ProfilerActivity, profile, record_function, supported_activities
 
-VOCAB, SEQ, DIM, HEADS, HIDDEN, LAYERS = 1984, 32, 640, 4, 256, 2
+VOCAB, SEQ, DIM, HEADS, HIDDEN, LAYERS = 1984, 32, 640, 5, 256, 2
 BATCH, STEPS, DROPOUT = 32, 300, 0
 ACCUM = 1
 PROFILED_STEPS = 10
@@ -259,8 +259,8 @@ model = Transformer(
 opt = AdamW(model.parameters(), lr=3e-3, weight_decay=0.0)
 
 train_step = lumen.compile(train_step, device=DEVICE)
-ids_meta = meta(BATCH, SEQ, dtype="int64")
-train_step(model, opt, *[meta(ACCUM, BATCH, SEQ, dtype="int64")] * 2)
+ids_meta = meta(BATCH, SEQ, dtype="int32")
+train_step(model, opt, *[meta(ACCUM, BATCH, SEQ, dtype="int32")] * 2)
 
 rng = np.random.default_rng(0)
 
@@ -277,17 +277,18 @@ model.load_state_dict({name: lumen.from_numpy(init(name, w.shape)) for name, w i
 
 def batch():
     """Arithmetic sequences mod VOCAB: the tokens and each one's successor
-    (the targets), ``[BATCH, SEQ]`` int64 each."""
+    (the targets), ``[BATCH, SEQ]`` int32 each (a TPU stores no 64-bit
+    integers)."""
     start = rng.integers(0, VOCAB, (BATCH, 1))
     step = rng.integers(1, VOCAB, (BATCH, 1))
-    seq = (start + step * np.arange(SEQ + 1)) % VOCAB
+    seq = ((start + step * np.arange(SEQ + 1)) % VOCAB).astype(np.int32)
     x, y = np.ascontiguousarray(seq[:, :-1]), np.ascontiguousarray(seq[:, 1:])
     return lumen.from_numpy(x), lumen.from_numpy(y), y
 
 
 def microbatches():
     """A step's ``ACCUM`` batches, stacked: the tokens and the targets,
-    ``[ACCUM, BATCH, SEQ]`` int64 each."""
+    ``[ACCUM, BATCH, SEQ]`` int32 each."""
     xs, ys, _ = zip(*(batch() for _ in range(ACCUM)))
     return tuple(lumen.from_numpy(np.stack([lumen.to_numpy(t) for t in ts])) for ts in (xs, ys))
 

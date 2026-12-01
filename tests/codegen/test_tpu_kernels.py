@@ -253,9 +253,13 @@ class QKV(lumen.nn.Module):
         return [F.matmul(x, w.t(), "float32", x.dtype) for w in self.ws]
 
 
-def test_projections_backward_merges_into_two_dots():
-    """The backward of three projections merges into one dot for the weight gradients and one for the input's, without concatenates."""
-    d, h, m = 256, 256, 128
+@pytest.mark.parametrize("d, h, m", [(256, 256, 128), (640, 640, 1024)], ids=["one column block", "five"])
+def test_projections_backward_merges_into_two_dots(d, h, m):
+    """The backward of three projections merges into one dot for the weight
+    gradients and one for the input's, without concatenates. The weight
+    gradients' dot splits its rows into the three weights' and writes each
+    weight's column blocks only on its own rows' steps (with several, a
+    weight's later steps once wrote blocks it never computed)."""
     meta = lambda *shape: lumen.empty(list(shape), "float32", "meta")
 
     def step(model, x, g):
@@ -465,14 +469,16 @@ def test_a_softmax_backward_is_one_row_kernel():
         ([4, 64, 1024], (0, 1)),
         ([512, 1024], (0, 1)),
         ([4096], 0),
+        ([32, 32, 640], 0),
+        ([2, 3, 16, 256], (0, 1)),
     ],
-    ids=["rows", "rows 3d", "columns", "columns 3d", "total", "total 1d"],
+    ids=["rows", "rows 3d", "columns", "columns 3d", "total", "total 1d", "slabs", "slabs 4d"],
 )
 @pytest.mark.parametrize("op", ["sum", "max"])
 def test_a_reduction_is_one_kernel(op, shape, dims, dtype):
-    """A reduction over the last axis (rows), every other axis (columns) or
-    all of them (total) runs as the reduce template, one kernel with its
-    operand's cast."""
+    """A reduction over the last axis (rows), every other axis (columns),
+    leading axes (slabs) or all of them (total) runs as the reduce template,
+    one kernel with its operand's cast."""
     rng = np.random.default_rng(0)
     a = rng.standard_normal(shape, dtype=np.float32)
     if op == "sum":
@@ -881,3 +887,79 @@ def test_a_dot_read_elsewhere_keeps_its_own_kernel():
     metas = [lumen.empty(s, "float32", "meta") for s in ([256, 256], [256, 1024], [1024])]
     labels = [s["label"] for s in lumen.graph_compiler.Plan(lumen.make_graph(f)(*metas), "tpu").steps()]
     assert not any(label.startswith("dot_general → mul → reduce_sum") for label in labels), labels
+
+
+@pytest.mark.parametrize("dtype", ["int32", "float32"])
+@pytest.mark.parametrize(
+    "shape, to",
+    [([1, 32, 32], [1024]), ([5, 7], [35]), ([35], [5, 7]), ([2, 3, 40], [12, 20])],
+    ids=["targets", "flatten", "unflatten", "last dim"],
+)
+def test_a_small_reshape_between_tiles_moves_each_value(shape, to, dtype):
+    """A small 32-bit reshape the tiled copy can't do (it moves values
+    between tiles: to or from one dimension, or changing the last one)
+    copies each value to its row-major place through SMEM, exactly."""
+    x = np.arange(np.prod(shape)).reshape(shape).astype(dtype)
+    got = lumen.compile(lambda a: (a + 1).reshape(*to))(lumen.from_numpy(x).to("tpu"))
+    np.testing.assert_array_equal(lumen.to_numpy(got.to("cpu")), (x + 1).reshape(to))
+
+
+class _GatedMLP(lumen.autograd.Function):
+    """``(sigmoid(x @ wg.T) * (x @ wu.T)) @ wd.T`` with a hand-written backward that saves bfloat16 activations
+    (the transformer example's MLP)."""
+
+    @staticmethod
+    def forward(ctx, x, wg, wu, wd):
+        """The gated MLP of ``x``, saving the gate and up activations in bfloat16."""
+        g = F.matmul(x, wg.t().bfloat16(), accum_dtype="float32", output_dtype="float32")
+        u = F.matmul(x, wu.t().bfloat16(), accum_dtype="float32", output_dtype="float32")
+        g_sig = F.sigmoid(g)
+        h = g_sig * u
+        g_sig, u, h = g_sig.bfloat16(), u.bfloat16(), h.bfloat16()
+        ctx.save_for_backward(x, g_sig, u, wg, wu, wd)
+        return F.matmul(h, wd.t().bfloat16(), "float32", "float32")
+
+    @staticmethod
+    def backward(ctx, dy):
+        """Gradients of ``x`` and of the weights, recomputing ``h`` from the saved activations."""
+        x, g_sig, u, wg, wu, wd = ctx.saved_tensors
+        g_sig_f32, u_f32 = g_sig.float(), u.float()
+        h = (g_sig_f32 * u_f32).bfloat16()
+        dy = dy.bfloat16()
+        dh = F.matmul(dy, wd.bfloat16(), "float32", "float32")
+        dwd = F.matmul(dy.t(), h, "float32", "float32")
+        du = (dh.float() * g_sig_f32).bfloat16()
+        dg_sig = dh * u_f32
+        dg = (dg_sig.float() * g_sig_f32 * (1 - g_sig_f32)).bfloat16()
+        dx = F.matmul(dg, wg.bfloat16(), "float32", "float32") + F.matmul(du, wu.bfloat16(), "float32", "float32")
+        dwg = F.matmul(dg.t(), x, "float32", "float32")
+        dwu = F.matmul(du.t(), x, "float32", "float32")
+        return dx.bfloat16(), dwg, dwu, dwd
+
+
+def test_a_gated_mlp_backward_writes_each_output_it_fuses():
+    """The gated MLP's hand-written backward leaves a constant nothing reads
+    (its ``1 - g``'s ones, which the dot's epilogue makes again): horizontal
+    fusion drops it rather than merging it as an output no step writes,
+    which once wrote it over the gate's gradient. Each weight's gradient is
+    the CPU's."""
+    rng = np.random.default_rng(0)
+    x = rng.standard_normal((1024, 640)).astype(np.float32)
+    wg, wu = (rng.standard_normal((256, 640)).astype(np.float32) / 25 for _ in range(2))
+    wd = rng.standard_normal((640, 256)).astype(np.float32) / 16
+    c = rng.standard_normal((1024, 640)).astype(np.float32)
+
+    def step(x, wg, wu, wd, c):
+        """The weights' gradients of ``sum(mlp(x) * c)``."""
+        F.sum(_GatedMLP.apply(x.bfloat16(), wg, wu, wd) * c).backward()
+        return [wg.grad, wu.grad, wd.grad]
+
+    got, want = (
+        [
+            lumen.to_numpy(t.to("cpu"))
+            for t in lumen.compile(step)(*[lumen.from_numpy(a).to(d) for a in (x, wg, wu, wd, c)])
+        ]
+        for d in ("tpu", "cpu")
+    )
+    for a, b in zip(got, want):
+        np.testing.assert_allclose(a, b, rtol=1e-2, atol=1e-2 * np.abs(b).max())

@@ -50,7 +50,8 @@ reshape is a view the elementwise kernels read through.
 
 **TPU (`tpu/`).** `LayoutCodegen for Tpu` handles only reshapes, because transposes fuse into the TPU
 elementwise kernels. A reshape is supported only when it splits a last dimension `a * w` into `[a, w]`
-or merges them back. Any other reshape that moves elements between tiles fails. `kernel(step)` wraps it
+or merges them back, or when it is a 32-bit one of at most `SCALARS` values (a flattened row of int32 targets),
+copied a value at a time through SMEM (`smem`). Any other reshape that moves elements between tiles fails. `kernel(step)` wraps it
 as module `lumen.codegen.layout.tpu.kernel` with `Rows::Step`. `codegen/devices/tpu` uses that for
 `Reshape` steps, and the `Pallas` kernel launches it. `kernel.py::program(spec)` copies `bm`-row blocks
 between the flat and tiled forms. `concatenate(step)` encodes a `concatenate` fusion (one concatenation not written

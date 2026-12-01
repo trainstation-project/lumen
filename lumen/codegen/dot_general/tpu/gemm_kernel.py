@@ -77,6 +77,12 @@ def program(spec):
             return min(max(x - start, 0), count - 1)
         return F.minimum(F.maximum(x - start, 0), count - 1)
 
+    def between(x, lo, hi):
+        """``x`` clamped to ``[lo, hi]``."""
+        if isinstance(x, int) and isinstance(lo, int) and isinstance(hi, int):
+            return min(max(x, lo), hi)
+        return F.minimum(F.maximum(x, lo), hi)
+
     def within(x, start, count):
         """Whether block index ``x`` falls in ``[start, start + count)``."""
         return (x >= start) & (x < start + count)
@@ -307,7 +313,11 @@ def program(spec):
             def index(b, i, j, s):
                 """Member block of grid step ``(b, i, j, s)``."""
                 if rows_split:
-                    return b, clamp(i, start, count), j
+                    # Off its rows, a member stays on its first block (before them) or last (after), so the
+                    # pipeline writes no block back it didn't compute: its column steps would each write one.
+                    before = between(start - i, 0, 1)
+                    after = between(i - start - count + 1, 0, 1)
+                    return b, clamp(i, start, count), between(j, (nb - 1) * after, (nb - 1) * (1 - before))
                 column = j if together else clamp(j, start, count)
                 if at and isinstance(column, int):
                     column += at // bn
