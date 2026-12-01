@@ -16,6 +16,7 @@ use crate::graph_compiler::passes::dot::{
 use crate::graph_compiler::passes::fusion::Fusion;
 use crate::graph_compiler::passes::gather_rows::GatherRows;
 use crate::graph_compiler::passes::horizontal::HorizontalFusion;
+use crate::graph_compiler::passes::layout_assignment::LayoutAssignment;
 use crate::graph_compiler::passes::merge_dots::{MergeDots, MergeDotsBackward, Target};
 use crate::graph_compiler::passes::place_concats::{Concats, PlaceConcats};
 use crate::graph_compiler::passes::place_views::PlaceViews;
@@ -88,6 +89,7 @@ impl Passes for Tpu {
         passes.push(Box::new(FuseDots));
         passes.push(Box::new(PlaceConcats));
         passes.push(Box::new(Fusion));
+        passes.push(Box::new(LayoutAssignment::of::<Self>()));
         passes.push(Box::new(PlaceViews::of::<Self>()));
         passes.push(Box::new(Alone));
         passes.push(Box::new(Concats));

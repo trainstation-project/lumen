@@ -41,8 +41,11 @@ before `wide_rows`, `place_views`, `alone`, `concats` and `horizontal`; it consu
 - `cuda.rs`, `mps.rs`, `triton.rs` — each device's `Fuses`: the shared driver with its `Backend` and kernel names.
   MPS's also runs horizontal fusion (`horizontal_candidate`, `HORIZONTAL_BUFFERS`) and exports `fuse` for tests.
 - `tpu.rs` — TPU's `Fuses`, fusion by planned groups (TPU's own, not the shared driver): plans groups back to front,
-  splitting off layout ops until every group's indexing can be planned, and turns the groups into
-  `elementwise` or `reduction` fusions (a reducing member leads). A slice alone in its group stays out, for
+  splitting off layout ops (reshapes and transposes before broadcasts) until every group's indexing can be planned,
+  and turns the groups into `elementwise`, `reduction` (a reducing member leads) or `row` fusions. A broadcast never
+  runs alone: one read by several groups is first copied into each (`shared_broadcasts`), and a reducing group may
+  take broadcasts and unit reshapes (per-row and per-lane values), running as a row kernel when
+  `codegen::row::tpu::fits` takes its body (else they split off). A slice alone in its group stays out, for
   `place_views` to view or `alone` to wrap; so does a reshape alone that keeps every element in its tile (a leading
   unit axis added or dropped), which the plan runs as a view of its operand's buffer.
 

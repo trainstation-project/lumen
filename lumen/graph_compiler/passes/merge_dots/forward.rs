@@ -215,7 +215,7 @@ pub(crate) fn merge_dots(
                 .take(2)
                 .all(|n| n.is_multiple_of(target.lanes));
 
-            let whole = side == 0 && !strided && (chain.is_empty() || alone[w]) && tiled;
+            let whole = side == 0 && !strided && tiled;
 
             if !target.views && !whole {
                 continue;

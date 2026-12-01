@@ -132,6 +132,48 @@ def test_dots_of_one_input_merge_into_one_matmul(sizes, dtype, tol):
         assert np.abs(floats(y) - expected).max() <= tol * np.abs(expected).max()
 
 
+class CastProjections(lumen.nn.Module):
+    """Projections of one input by float32 weights rounded to bfloat16 on the way to the matmul."""
+
+    ws: list
+
+    def __call__(self, x):
+        """Returns ``x @ w.T.bfloat16()`` for each weight, in bfloat16."""
+        return [F.matmul(x, w.t().bfloat16(), "float32", "bfloat16") for w in self.ws]
+
+
+def test_cast_weights_an_update_also_reads_merge_into_one_matmul():
+    """Projections whose float32 weights are cast to bfloat16 for the matmul
+    and also updated in the same step (as an optimizer does) merge into one
+    matmul: each weight is whole tile rows of the packed block, read and
+    written in place. The products and the updated weights match numpy."""
+    d, h, m = 640, 640, 1024
+    meta = lambda *shape, dtype="float32": lumen.empty(list(shape), dtype, "meta")
+
+    def step(model, x):
+        """The projections negated, then each weight halved in place."""
+        ys = [-y for y in model(x)]
+        for w in model.ws:
+            w.copy_(w * 0.5)
+        return ys
+
+    model = CastProjections([meta(h, d) for _ in range(3)])
+    f = lumen.compile(step, device="tpu")
+    f(model, meta(m, d, dtype="bfloat16"))
+    rng = np.random.default_rng(0)
+    values = [rng.standard_normal([h, d], dtype=np.float32) / 25 for _ in range(3)]
+    model.load_state_dict({f"ws.{k}": lumen.from_numpy(v) for k, v in enumerate(values)})
+    x = tpu(rng.standard_normal([m, d], dtype=np.float32), "bfloat16")
+    ys = f(model, x)
+    plan = f._plans[f._latest[0]][6][0][0]
+    assert plan.packed == [([1, 2, 3], 0)], plan.packed
+    assert any(s["label"].startswith("3x dot_general") for s in plan.steps()), [s["label"] for s in plan.steps()]
+    for y, w, v in zip(ys, model.ws, values):
+        expected = -(floats(x) @ floats(tpu(v, "bfloat16")).T)
+        np.testing.assert_allclose(floats(y), expected, rtol=1e-2, atol=1e-2 * np.abs(expected).max())
+        np.testing.assert_array_equal(lumen.to_numpy(w._placed("tpu").to("cpu")), v * 0.5)
+
+
 def tpu(a, dtype="float32"):
     """Returns numpy array ``a`` as a ``dtype`` tensor on the TPU."""
     return lumen.from_numpy(a).to(dtype=dtype).to("tpu")
@@ -353,7 +395,9 @@ def _attention_reference(q, k, v, causal):
 @pytest.mark.parametrize("causal", [False, True], ids=["full", "causal"])
 @pytest.mark.parametrize("n, nkv", [(4, 4), (4, 2)], ids=["mha", "gqa"])
 def test_flash_attention_is_one_kernel_each_way(causal, n, nkv, dtype, tol):
-    """Flash attention forward is one kernel and its backward two, for full and causal, MHA and GQA; gradients match finite differences."""
+    """Flash attention forward is one kernel and its backward two, for full and causal, MHA and GQA, with no step
+    moving heads between them (`layout_assignment`: the forward writes its output as the backward and the caller read
+    it); gradients match finite differences."""
     b, s, h = 2, 256, 128
     rng = np.random.default_rng(0)
     q, g = (tpu(rng.standard_normal([b, s, n * h], dtype=np.float32), dtype) for _ in range(2))
@@ -375,6 +419,7 @@ def test_flash_attention_is_one_kernel_each_way(causal, n, nkv, dtype, tol):
     labels = [st["label"] for st in lumen.graph_compiler.Plan(graph, "tpu").steps()]
     assert labels.count("flash_attention") == 1, labels
     assert sum(label.startswith("flash_attention_backward") for label in labels) == 2, labels
+    assert not any(label in ("transpose", "reshape") for label in labels), labels
     o, dq, dk, dv = (floats(t) for t in lumen.compile(step)(q, k, v, g))
     q, k, v, g = (floats(t) for t in (q, k, v, g))
     heads = [t.reshape(b, s, -1, h) for t in (q, k, v)]
@@ -492,6 +537,41 @@ def test_a_reduction_is_one_kernel(op, shape, dims, dtype):
     (step,) = lumen.graph_compiler.Plan(lumen.make_graph(f)(meta), "tpu").steps()
     got = floats(lumen.compile(f)(x))
     np.testing.assert_allclose(got, want(floats(x)), rtol=1e-2 if dtype == "bfloat16" else 1e-5, atol=1e-2)
+
+
+@pytest.mark.parametrize(
+    "f, ref, shapes",
+    [
+        (lambda x, y, s: [x * s, y * s + 1], lambda x, y, s: [x * s, y * s + 1], [[1984, 640], [1984, 640], []]),
+        (lambda x, r: [F.exp(x - r), x * r], lambda x, r: [np.exp(x - r), x * r], [[1024, 1984], [1024, 1]]),
+        (lambda x, r: F.sum(F.exp(x - r), -1), lambda x, r: np.exp(x - r).sum(-1), [[1024, 1984], [1024, 1]]),
+        (
+            lambda x, r: F.sum(F.exp(x - r.reshape(1024, 1)), -1),
+            lambda x, r: np.exp(x - r[:, None]).sum(-1),
+            [[1024, 1984], [1024]],
+        ),
+        (
+            lambda x: F.amax(x, -1) + F.log(F.sum(F.exp(x - F.amax(x, -1).reshape(1024, 1)), -1)),
+            lambda x: x.max(-1) + np.log(np.exp(x - x.max(-1, keepdims=True)).sum(-1)),
+            [[1024, 1984]],
+        ),
+    ],
+    ids=["shared scalar", "shared column", "column into a sum", "flat row into a sum", "max then logsumexp"],
+)
+def test_a_broadcast_fuses_into_every_kernel_reading_it(f, ref, shapes):
+    """A broadcast is never a kernel of its own: one read by several
+    kernels is copied into each, and a reduction reading a per-row value
+    (a column, or a flat row reshaped to one) runs as a row kernel, which
+    reads and writes per-row values flat. Each result matches numpy."""
+    rng = np.random.default_rng(0)
+    args = [rng.standard_normal(s).astype(np.float32) for s in shapes]
+    graph = lumen.make_graph(f)(*[lumen.empty(s, "float32", "meta") for s in shapes])
+    labels = [s["label"] for s in lumen.graph_compiler.Plan(graph, "tpu").steps()]
+    assert not any(label in ("broadcast_in_dim", "reshape") for label in labels), labels
+    got = lumen.compile(f)(*[tpu(a) for a in args])
+    got, want = (v if isinstance(v, list) else [v] for v in (got, ref(*args)))
+    for a, b in zip(got, want):
+        np.testing.assert_allclose(floats(a), b, rtol=1e-5, atol=1e-5 * np.abs(b).max())
 
 
 @pytest.mark.parametrize("dtype", ["int32", "uint32"])
@@ -963,3 +1043,57 @@ def test_a_gated_mlp_backward_writes_each_output_it_fuses():
     )
     for a, b in zip(got, want):
         np.testing.assert_allclose(a, b, rtol=1e-2, atol=1e-2 * np.abs(b).max())
+
+
+class _SelfAttention(lumen.nn.Module):
+    """Causal self-attention written as math on ``[batch * seq, dim]`` with bfloat16 matmuls (the transformer
+    example's), then its output projection."""
+
+    wq: lumen.Tensor
+    wk: lumen.Tensor
+    wv: lumen.Tensor
+    wo: lumen.Tensor
+
+    def __call__(self, x, batch, heads):
+        """Attends ``x`` of ``batch`` sequences with ``heads`` heads."""
+        tokens, dim = x.shape
+        q, k, v = (
+            F.matmul(x.bfloat16(), w.t().bfloat16(), accum_dtype="float32", output_dtype="bfloat16")
+            .reshape(batch, tokens // batch, heads, dim // heads)
+            .transpose(-2, -3)
+            for w in (self.wq, self.wk, self.wv)
+        )
+        x = F.matmul(q, k.transpose(-1, -2), accum_dtype="float32", output_dtype="float32")
+        x = F.softmax(x, dim=-1).to("bfloat16")
+        x = F.matmul(x, v, accum_dtype="float32", output_dtype="bfloat16").transpose(-2, -3)
+        return F.matmul(x.reshape(tokens, dim), self.wo.t().bfloat16(), "float32", "float32")
+
+
+def test_a_trained_attention_writes_its_heads_where_the_projection_reads_them():
+    """Trained, an attention's forward kernel writes its output where the output projection reads it (heads side by
+    side in each token's row) and its backward kernels read it there too (`layout_assignment`): no step moves heads
+    between them. The weights' gradients are the CPU's."""
+    tokens, dim, batch, heads = 64, 640, 2, 5
+    meta = lambda *shape: lumen.empty(list(shape), "float32", "meta")
+
+    def step(m, x, c):
+        """The weights' gradients of ``sum(attention(x) * c)``."""
+        F.sum(m(x, batch, heads) * c).backward()
+        return [m.wq.grad, m.wk.grad, m.wv.grad, m.wo.grad]
+
+    rng = np.random.default_rng(0)
+    values = [rng.standard_normal([dim, dim]).astype(np.float32) / 25 for _ in range(4)]
+    x, c = (rng.standard_normal([tokens, dim]).astype(np.float32) for _ in range(2))
+    got = {}
+    for device in ("tpu", "cpu"):
+        model = _SelfAttention(*[meta(dim, dim) for _ in range(4)])
+        f = lumen.compile(step, device=device)
+        f(model, meta(tokens, dim), meta(tokens, dim))
+        model.load_state_dict({n: lumen.from_numpy(v) for n, v in zip(("wq", "wk", "wv", "wo"), values)})
+        got[device] = [floats(t) for t in f(model, *[lumen.from_numpy(a).to(device) for a in (x, c)])]
+        if device == "tpu":
+            labels = [s["label"] for s in f._plans[f._latest[0]][6][0][0].steps()]
+            assert labels.count("flash_attention") == 1, labels
+            assert not any(label in ("transpose", "reshape") for label in labels), labels
+    for a, b in zip(got["tpu"], got["cpu"]):
+        np.testing.assert_allclose(a, b, rtol=5e-2, atol=5e-2 * np.abs(b).max())
