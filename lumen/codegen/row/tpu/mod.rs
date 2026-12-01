@@ -353,8 +353,35 @@ pub(crate) fn readable(t: &TensorType, kind: Kind) -> bool {
     }
 }
 
+/// Whether `t` is a per-row value stored flat (`[rows]`, a reduction's result): read and written in blocks of whole
+/// 128-lane rows of its buffer.
+fn flat(t: &TensorType, kind: Kind) -> bool {
+    kind == Kind::PerRow && t.shape.len() == 1 && t.numel() > 1
+}
+
+/// Rows of a block of a flat per-row value of `dtype`: its 1-D tile.
+fn flat_rows(dtype: DType) -> usize {
+    Layout::new(dtype, &[1]).map_or(128, |l| 128 * l.pack)
+}
+
+/// Whether no operand or output of the row fusion `body` is a per-row value stored flat: the row kernels sharing its
+/// classes but not its flat operands (`dot_general/tpu/row.rs`) take it.
+pub(crate) fn unflattened(body: &Graph) -> bool {
+    kinds(body).is_some_and(|kinds| {
+        body.inputs()
+            .iter()
+            .chain(body.outputs())
+            .all(|&v| !flat(body.type_of(v), kinds[v]))
+    })
+}
+
+/// Whether `t` can be streamed as `kind` by the row kernel: as `readable`, or a per-row value stored flat.
+fn stored(t: &TensorType, kind: Kind) -> bool {
+    readable(t, kind) || flat(t, kind)
+}
+
 /// Whether the row fusion `body` runs on TPU: whole-row operands, row-shaped outputs and a
-/// minimal block within `ROW_BYTES`.
+/// minimal block within `ROW_BYTES`; with per-row values stored flat, blocks of whole tiles of them.
 pub(crate) fn fits(body: &Graph) -> bool {
     if body
         .nodes()
@@ -373,9 +400,18 @@ pub(crate) fn fits(body: &Graph) -> bool {
     };
 
     let outer = body.inputs().iter().chain(body.outputs());
-    let unit = 16.min(rows);
 
-    outer.clone().all(|&v| readable(body.type_of(v), kinds[v]))
+    // Flat per-row values step in blocks of their 1-D tiles: whole tiles of rows, or all of them.
+    let tile = outer
+        .clone()
+        .filter(|&&v| flat(body.type_of(v), kinds[v]))
+        .map(|&v| flat_rows(body.type_of(v).dtype))
+        .max();
+
+    let unit = tile.unwrap_or(16).min(rows);
+
+    outer.clone().all(|&v| stored(body.type_of(v), kinds[v]))
+        && tile.is_none_or(|_| unit == rows || rows.is_multiple_of(unit))
         && body
             .outputs()
             .iter()
@@ -463,11 +499,17 @@ impl RowCodegen for Tpu {
             value.insert(node.output, body.inputs().len() + nodes.len() - 1);
         }
 
+        // A per-row value stored flat is a `flat` operand or output.
+        let named = |v: &Var| match flat(body.type_of(*v), kinds[*v]) {
+            true => "flat",
+            false => kinds[*v].name(),
+        };
+
         let operand = |v: &Var| {
             format!(
                 "[\"{}\", \"{}\"]",
                 body.type_of(*v).dtype.full_name(),
-                kinds[*v].name()
+                named(v)
             )
         };
 
@@ -481,18 +523,24 @@ impl RowCodegen for Tpu {
                     "[{}, \"{}\", \"{}\"]",
                     value[v],
                     body.type_of(*v).dtype.full_name(),
-                    kinds[*v].name()
+                    named(v)
                 )
             })
             .collect();
 
-        // Block rows come in multiples of the tallest tile among the operand dtypes.
+        // Block rows come in multiples of the tallest tile among the operand dtypes: a flat per-row value's 1-D tile.
         let unit = body
             .inputs()
             .iter()
             .chain(body.outputs())
-            .filter_map(|&v| Layout::new(body.type_of(v).dtype, &[1, 1]).ok())
-            .map(|l| l.rows)
+            .filter_map(|&v| {
+                let t = body.type_of(v);
+
+                match flat(t, kinds[v]) {
+                    true => Some(flat_rows(t.dtype)),
+                    false => Layout::new(t.dtype, &[1, 1]).ok().map(|l| l.rows),
+                }
+            })
             .max()
             .unwrap_or(8);
 

@@ -51,18 +51,20 @@ def program(spec):
     whole rows in VMEM. ``inputs`` (each ``[dtype, kind]``), ``nodes`` (as
     an elementwise kernel's, each with the ``kind`` of its value) and
     ``outputs`` (each ``[value, dtype, kind]``); a kind is ``full`` (a block
-    of rows), ``row`` (a value a row), ``lanes`` (a value a column, the same
-    for every row) or ``scalar``. Its scalars are the operands' rows, then
+    of rows), ``row`` (a value a row), ``flat`` (a value a row, stored as
+    one dimension: an operand's or output's), ``lanes`` (a value a column,
+    the same for every row) or ``scalar``. Its scalars are the operands' rows, then
     the outputs'. With ``gather`` (``vocab``, ``dtype``: float32,
     bfloat16 or int32, ``flat``: ids of one dimension), the first input is rows of a ``[vocab, n]``
     table at int32 ids, the kernel's first two operands, which the kernel
     fetches itself; the other inputs follow them."""
     rows, n, bm = spec["height"], spec["n"], spec["block"]
     shapes = {"full": (bm, n), "row": (bm, 1), "lanes": (1, n), "scalar": (1, 1)}
-    views = {"full": (rows, n), "row": (rows, 1), "lanes": (n,)}
+    views = {"full": (rows, n), "row": (rows, 1), "flat": (rows,), "lanes": (n,)}
     blocks = {
         "full": pl.BlockSpec((bm, n), lambda i: (i, 0)),
         "row": pl.BlockSpec((bm, 1), lambda i: (i, 0)),
+        "flat": pl.BlockSpec((bm,), lambda i: (i,)),
         "lanes": pl.BlockSpec((n,), lambda i: (0,)),
     }
     inputs, outputs, gather = spec["inputs"], spec["outputs"], spec.get("gather")
@@ -126,11 +128,12 @@ def program(spec):
                     values.append(read[i])
                     continue
                 v = next(given)[...]
-                # per-column operands arrive as `(n,)` blocks and broadcast against rows as `(1, n)`
-                values.append(v.reshape(1, n) if kind == "lanes" else v)
+                # per-column operands arrive as `(n,)` blocks and broadcast against rows as `(1, n)`; per-row values
+                # stored flat arrive as `(bm,)` blocks, a row's value in each of its `(bm, 1)` rows
+                values.append(v.reshape(1, n) if kind == "lanes" else v.reshape(bm, 1) if kind == "flat" else v)
             values = per_row(spec["nodes"], values, shapes)
-            for ref, (k, _, _) in zip(refs_[len(piped) :], outputs):
-                ref[...] = values[k]
+            for ref, (k, _, kind) in zip(refs_[len(piped) :], outputs):
+                ref[...] = values[k].reshape(bm) if kind == "flat" else values[k]
 
         o_specs = [blocks[kind] for _, _, kind in outputs]
         pl.emit_pipeline(body, grid=(rows // bm,), in_specs=specs, out_specs=o_specs)(*piped, *outs)

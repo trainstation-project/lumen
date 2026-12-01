@@ -1479,6 +1479,7 @@ fn devices_run_the_passes_they_list() {
             "fuse_dots",
             "place_concats",
             "fusion",
+            "layout_assignment",
             "place_views",
             "alone",
             "concats",

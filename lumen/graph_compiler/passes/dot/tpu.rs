@@ -55,9 +55,10 @@ impl super::fuse::FusesDots for Tpu {
 
 /// TPU's row kernel reads the inputs it classes `Kind::Full` as whole rows.
 impl super::rows::FullRows for Tpu {
-    /// Whether `codegen::row::tpu::kinds` classes input `at` of `body` as full rows.
+    /// Whether `codegen::row::tpu::kinds` classes input `at` of `body` as full rows, and no per-row value of `body` is
+    /// stored flat (which the matmul's row kernel doesn't read or write).
     fn full(body: &crate::graph::Graph, at: usize) -> bool {
-        use crate::codegen::row::tpu::{Kind, kinds};
-        kinds(body).is_some_and(|kinds| kinds[body.inputs()[at]] == Kind::Full)
+        use crate::codegen::row::tpu::{Kind, kinds, unflattened};
+        unflattened(body) && kinds(body).is_some_and(|kinds| kinds[body.inputs()[at]] == Kind::Full)
     }
 }

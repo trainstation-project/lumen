@@ -55,11 +55,13 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 28. `fuse_dots` - fuse TPU matmuls with their slices, stacked lhs and epilogues [tpu].
 29. `place_concats` - let producers write directly into their concatenation slot [mps, triton, tpu].
 30. `fusion` - group elementwise chains, reductions, rows and epilogues into `Fusion` kernels [cuda, mps, triton, tpu].
-31. `wide_rows` - GEMMs feeding rows wider than a tile also write the row's partial reductions [triton].
-32. `place_views` - slices read only by GEMMs become strided views [mps, triton, tpu].
-33. `alone` - wrap leftover nodes that only a generated kernel can compute into one-node fusions [cuda, mps, triton, tpu].
-34. `concats` - copy the concatenations fusion could not place in place [mps, tpu].
-35. `horizontal_fusion` - merge independent small kernels of the same kind into one launch [triton, tpu].
+31. `layout_assignment` - store each group of values joined by reshapes and transposes in the one form its kernels
+    write and read through, dropping the copies between them [tpu].
+32. `wide_rows` - GEMMs feeding rows wider than a tile also write the row's partial reductions [triton].
+33. `place_views` - slices read only by GEMMs become strided views [mps, triton, tpu].
+34. `alone` - wrap leftover nodes that only a generated kernel can compute into one-node fusions [cuda, mps, triton, tpu].
+35. `concats` - copy the concatenations fusion could not place in place [mps, tpu].
+36. `horizontal_fusion` - merge independent small kernels of the same kind into one launch [triton, tpu].
 
 ## Other files
 
@@ -72,5 +74,5 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 - `dot/` - the dot passes (`canonicalize`, `fold_reshapes`, `fuse`, `rows`, `split_k`, `strength`, `wide_rows`) and
   each device's answers to them (`mps.rs`, `triton.rs`, `tpu.rs`).
 - Folders with each device's answers beside the pass: `alone/`, `attention/`, `diamonds/`, `fusion/`,
-  `horizontal/`, `place_concats/`, `place_views/`, `unsupported/` (each with a README); `apple_neural_engine/` and
+  `horizontal/`, `layout_assignment/`, `place_concats/`, `place_views/`, `unsupported/` (each with a README); `apple_neural_engine/` and
   `merge_dots/` group their files.

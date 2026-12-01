@@ -47,7 +47,9 @@ describe its launch. `elementwise/triton` uses them. The per-reduction emit help
 functions are used outside this folder:
 
 - `fusible` and `fits`: the diamonds and fusion passes call them to decide what may join a row fusion
-  (dtypes of 32 bits or less, a minimal block within `ROW_BYTES`). `fits` also takes a body opening with a row
+  (dtypes of 32 bits or less, a minimal block within `ROW_BYTES`). A per-row operand or output may be stored flat
+  (`[rows]`, a reduction's result): it is a `flat` operand, streamed in blocks of its 1-D tile (128 rows a 32-bit
+  word), so the block then is whole tiles of them or all rows. `fits` also takes a body opening with a row
   gather (`gathered`: `passes::gather_rows` joins an embedding lookup with the norm reading it) of a float32,
   bfloat16 or int32 table of whole lanes, at most `GATHER_IDS` ids, a block's table tiles within `GATHER_BYTES`.
 - `block_rows`: picks the rows per step.
