@@ -19,7 +19,8 @@ host and device stages) end up here.
 - `mps.rs` — host-to-device only: copies the host data into a fresh MPS staging tensor, then copies that into
   `dst` with a GPU copy kernel, so the write is ordered after work already queued on `dst`.
 - `tpu/mod.rs` — host-to-device tiles the host bytes into the TPU tiled layout and launches a DMA kernel through
-  the TPU launcher; device-to-host first flushes the device's pending launches, reads the tiles back through the
+  the TPU launcher (`copy_h2d_all`, behind `copy_h2d_tpu` in `mod.rs`: several host tensors tiled back to back at
+  their alignments in one buffer, one DMA, returned as views of it, so a plan's host arguments cost one launch); device-to-host first flushes the device's pending launches, reads the tiles back through the
   TPU allocator and untiles them.
 - `tpu/__init__.py` — the Pallas program (`program(spec)`) the TPU host-to-device launch lowers, loaded as
   module `lumen.runtime.device_transfer.tpu`: one async copy of the host rows into the destination rows.

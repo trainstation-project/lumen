@@ -72,6 +72,17 @@ pub fn copy_tpu(dst: &Tensor, src: &Tensor) {
     }
 }
 
+/// Contiguous CPU tensors `srcs` sent to TPU `index` in one transfer, each laid out as its type `types[k]` (of its
+/// size): views of one buffer, so a plan's host arguments cost one copy, not one each.
+#[cfg(lumen_tpu_linked)]
+pub fn copy_h2d_tpu(
+    index: usize,
+    srcs: &[&Tensor],
+    types: &[&crate::graph::TensorType],
+) -> Vec<Tensor> {
+    tpu::copy_h2d_all(index, srcs, types)
+}
+
 /// Copies CPU tensor `src` into device tensor `dst` of the same dtype and size.
 pub fn copy_h2d(dst: &Tensor, src: &Tensor) {
     check(dst, src, src);

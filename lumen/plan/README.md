@@ -46,6 +46,8 @@ non-overlapping aligned offset).
   when the device stores tensors in its own layout (TPU tiles).
 - An owned plan (`parameters` set) has no `Output` buffers; its workspace outputs come back as views of the
   workspace, so the next run overwrites them.
+- On a TPU, `run_in` sends every contiguous host argument up in one transfer (`device_transfer::copy_h2d_tpu`)
+  and reads each as a view of that buffer; a copy each would run as its own launch.
 - `run_on` makes inputs contiguous. `run_in` passes a non-contiguous parameter as given when every step reading it
   accepts its strides (`Step::reads_strided`); `execute` then gives those steps a `View` of the input's strides
   for that run (`Buffers::viewed`).

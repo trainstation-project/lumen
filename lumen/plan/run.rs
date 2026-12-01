@@ -287,6 +287,35 @@ impl<S: Step + Clone> Plan for DevicePlan<S> {
 
         let mut params = Vec::with_capacity(inputs.len());
 
+        // Contiguous host arguments bound for a TPU go up in one transfer, each a view of one buffer: a copy each would
+        // run on its own, cutting the step's launches into separate programs.
+        #[cfg(lumen_tpu_linked)]
+        let mut uploaded: std::collections::HashMap<usize, Tensor> = match device {
+            Device::Tpu(index) => {
+                let up: Vec<usize> = (0..inputs.len())
+                    .filter(|&i| {
+                        let t = &inputs[i];
+                        self.arguments[i]
+                            && !matches!(self.inputs_at[i], Buffer::Scalar(_))
+                            && t.device() == Device::Cpu(0)
+                            && t.is_contiguous()
+                            && t.numel() > 0
+                    })
+                    .collect();
+
+                let srcs: Vec<&Tensor> = up.iter().map(|&i| &inputs[i]).collect();
+                let types: Vec<&TensorType> = up.iter().map(|&i| &self.inputs[i]).collect();
+
+                up.iter()
+                    .copied()
+                    .zip(crate::runtime::device_transfer::copy_h2d_tpu(
+                        index, &srcs, &types,
+                    ))
+                    .collect()
+            }
+            _ => std::collections::HashMap::new(),
+        };
+
         for (i, ((t, ty), at)) in inputs
             .iter()
             .zip(&self.inputs)
@@ -298,6 +327,12 @@ impl<S: Step + Clone> Plan for DevicePlan<S> {
             // readable parameters are used as given.
             let donated =
                 |j: &usize| self.aliases.contains(&Some(*j)) && inputs[*j].shares_storage_with(t);
+
+            #[cfg(lumen_tpu_linked)]
+            if let Some(view) = uploaded.remove(&i) {
+                params.push(view);
+                continue;
+            }
 
             match *at {
                 Buffer::Scalar(_) => params.push(t.to(Device::Cpu(0))),
