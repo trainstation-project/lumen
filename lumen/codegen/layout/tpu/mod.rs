@@ -9,6 +9,19 @@ use crate::device::tpu::layout::Layout;
 use crate::graph::{Graph, Primitive, TensorType};
 use crate::plan::StepBase;
 
+/// Most values of a reshape copied a value at a time through SMEM (both sides held there).
+const SCALARS: usize = 8192;
+
+/// The shape a kernel views a tensor of `shape` at: a rank-1 one as stored, flat; others with their leading dims
+/// merged, `[lead, m, n]`, as tiled.
+fn seen(shape: &[usize]) -> Vec<usize> {
+    match shape.len() {
+        0 => vec![1],
+        1 => shape.to_vec(),
+        r => vec![shape[..r - 2].iter().product(), shape[r - 2], shape[r - 1]],
+    }
+}
+
 /// TPU layout: the fixed reshape Pallas program, specialized by a spec of the split or merged last dim;
 /// transposes fuse into the elementwise kernels.
 impl LayoutCodegen for Tpu {
@@ -23,7 +36,9 @@ impl LayoutCodegen for Tpu {
 
     /// The program reshaping `from` into `to` by splitting its last dim `a * w` into `[a, w]` or merging it
     /// back: the flat side `[lead, m, a * w]` and the tiled side `[lead * m, a, w]` (each side's leading dims
-    /// merged, so size-1 dims may come and go); other reshapes would move elements between tiles and are rejected.
+    /// merged, so size-1 dims may come and go). Other reshapes move elements between tiles: a 32-bit one of at
+    /// most `SCALARS` values is copied a value at a time through SMEM (`smem`, each side's `seen` shape);
+    /// larger ones are rejected.
     fn reshape(from: &TensorType, to: &TensorType) -> Result<(String, String), String> {
         let (f, t) = (&from.shape, &to.shape);
 
@@ -47,10 +62,21 @@ impl LayoutCodegen for Tpu {
             (flat[r - 1] == a * w && rows == lead * m).then_some((lead, m, a, w))
         };
 
-        // Splitting `from`'s last dim, else merging into `to`'s (with `a` 1, rows moving into slabs of their own).
+        // Splitting `from`'s last dim, else merging into `to`'s (with `a` 1, rows moving into slabs of their own),
+        // else a small 32-bit reshape copied a value at a time through SMEM.
         let (split, (lead, m, a, w)) = match (forms(f, t), forms(t, f)) {
             (Some(x), _) => (true, x),
             (_, Some(x)) => (false, x),
+            _ if from.dtype.bits() == 32 && from.numel() <= SCALARS => {
+                let spec = format!(
+                    "\"smem\": true, \"from\": {:?}, \"to\": {:?}, \"dtype\": \"{}\"",
+                    seen(f),
+                    seen(t),
+                    from.dtype.full_name()
+                );
+
+                return Ok((format!("reshape_smem_{}", from.numel()), spec));
+            }
             _ => return failed(),
         };
 

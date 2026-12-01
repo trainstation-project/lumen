@@ -25,6 +25,7 @@ pub(crate) mod place_views;
 pub(crate) mod preserve_precision;
 #[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub(crate) mod rms_norm;
+pub(crate) mod row_picks;
 pub(crate) mod simplify;
 pub(crate) mod sink_reshapes;
 pub(crate) mod swap_pairs;

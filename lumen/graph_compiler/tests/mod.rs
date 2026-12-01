@@ -1460,6 +1460,7 @@ fn devices_run_the_passes_they_list() {
             "cse",
             "simplify",
             "unsupported",
+            "row_picks",
             "merge_dots_backward",
             "flash_attention",
             "flash_attention_backward",

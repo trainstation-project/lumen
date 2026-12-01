@@ -54,6 +54,8 @@ kernel suffix. `scan/mps` reuses `kernel_dtype`.
 
 - `Rows`: the last axis.
 - `Columns`: every axis but the last.
+- `Slabs`: leading axes, not the last two (a gradient summed over a batch): each block of the result sums its
+  slabs' blocks.
 - `Total`: every axis.
 
 `reducible` says whether the kernel handles a node: non-bool dtypes of 32 bits or less, and a supported

@@ -3,8 +3,8 @@
 use crate::codegen::devices::tpu::Tpu;
 use crate::graph::Primitive;
 
-/// What TPU kernels run: no float16 (Mosaic's TPU kernels have no float16), and no cumsum, scatter-add or random
-/// bits (no TPU kernel computes them yet).
+/// What TPU kernels run: no float16 (Mosaic's TPU kernels have no float16), no cumsum or random bits (no TPU kernel
+/// computes them yet), and the scatter-adds its kernel takes (`codegen::scatter_add::tpu::unsupported`).
 impl super::Supports for Tpu {
     /// Rejects graphs with a float16 value or an op no TPU kernel computes.
     fn check(graph: &crate::graph::Graph) -> Result<(), String> {
@@ -26,11 +26,19 @@ impl super::Supports for Tpu {
 
             if matches!(
                 node.primitive,
-                Primitive::Cumsum { .. }
-                    | Primitive::ScatterAdd { .. }
-                    | Primitive::RandomBits { .. }
+                Primitive::Cumsum { .. } | Primitive::RandomBits { .. }
             ) {
                 return Err(format!("{} does not run on TPU yet", node.primitive.name()));
+            }
+
+            if let Primitive::ScatterAdd { .. } = node.primitive {
+                let [a, b, c] = [0, 1, 2].map(|k| graph.type_of(node.inputs[k]));
+
+                if let Some(why) =
+                    crate::codegen::scatter_add::tpu::unsupported(&node.primitive, [a, b, c])
+                {
+                    return Err(why);
+                }
             }
         }
 

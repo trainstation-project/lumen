@@ -610,7 +610,8 @@ impl<D: HorizontallyFuses> CompilerPass<DeviceModule<'_, D>> for HorizontalFusio
             kernel: &mut |_, _| name.to_owned(),
         };
 
-        *m.graph_mut() = fuse(m.graph(), &[], &mut target);
+        // Dead nodes are dropped first: a dead member would be an output of its group no step writes.
+        *m.graph_mut() = fuse(&m.graph().prune().0, &[], &mut target);
         Ok(())
     }
 }

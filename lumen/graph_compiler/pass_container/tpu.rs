@@ -20,6 +20,7 @@ use crate::graph_compiler::passes::merge_dots::{MergeDots, MergeDotsBackward, Ta
 use crate::graph_compiler::passes::place_concats::{Concats, PlaceConcats};
 use crate::graph_compiler::passes::place_views::PlaceViews;
 use crate::graph_compiler::passes::preserve_precision::PreservePrecision;
+use crate::graph_compiler::passes::row_picks::RowPicks;
 use crate::graph_compiler::passes::simplify::Simplify;
 use crate::graph_compiler::passes::sink_reshapes::SinkReshapes;
 use crate::graph_compiler::passes::swap_pairs::SwapPairs;
@@ -51,6 +52,7 @@ impl Passes for Tpu {
         passes.push(Box::new(Cse));
         passes.push(Box::new(Simplify { matched: false }));
         passes.push(Box::new(Unsupported::of::<Self>()));
+        passes.push(Box::new(RowPicks));
 
         if config.merge_dots {
             passes.push(Box::new(MergeDotsBackward));

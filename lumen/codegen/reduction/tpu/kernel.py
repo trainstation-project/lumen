@@ -33,8 +33,10 @@ def _exact_max(x, axes, dtype):
 def _schedule(spec):
     """The views, blocks and grid of ``spec``'s layout: ``rows`` (the last
     axis: ``[m, n]`` to ``[m]``, ``[lead, h, m, n]`` to ``[lead, h, m]``),
-    ``columns`` (every axis but the last: ``[lead, m, n]`` to ``[n]``) or
-    ``total`` (every axis, to a scalar); the grid's reduced axes last."""
+    ``columns`` (every axis but the last: ``[lead, m, n]`` to ``[n]``),
+    ``slabs`` (leading axes: ``[lead, keep, m, n]`` to ``[keep, m, n]``,
+    each block the sum of its ``lead`` slabs' blocks) or ``total`` (every
+    axis, to a scalar); the grid's reduced axes last."""
     layout, blocks = spec["layout"], spec["blocks"]
     lead, m, n = spec["lead"], spec["m"], spec["n"]
     if layout == "rows" and spec["rank"] == 2:
@@ -68,6 +70,16 @@ def _schedule(spec):
             grid=(n // bn, lead, m // bm),
             axes=(0,),
             reduced=2,
+        )
+    if layout == "slabs":
+        bm, bn = blocks
+        keep = spec["keep"]
+        return dict(
+            x=((lead, keep, m, n), pl.BlockSpec((None, None, bm, bn), lambda c, i, j, l: (l, c, i, j)), (bm, bn)),
+            o=((keep, m, n), pl.BlockSpec((None, bm, bn), lambda c, i, j, l: (c, i, j)), (bm, bn)),
+            grid=(keep, m // bm, n // bn, lead),
+            axes=(),
+            reduced=1,
         )
     if spec["flat"]:
         (b,) = blocks
@@ -104,7 +116,10 @@ def program(spec):
     def reduce(x):
         """Reduces a block over the schedule's axes, keeping a 1-element shape for total reductions."""
         # total max of 32-bit ints or non-float32 values goes through float32, exactly for ints via 16-bit halves
-        if name == "sum":
+        if not s["axes"]:
+            # a slab's block is already the result's: the grid's last axis reduces
+            r = x.to(accum)
+        elif name == "sum":
             r = F.sum(x.to(accum), s["axes"])
         elif total and accum in ("int32", "uint32"):
             r = _exact_max(x, s["axes"], accum)

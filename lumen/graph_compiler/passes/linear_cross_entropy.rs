@@ -286,7 +286,7 @@ pub(super) fn matched(
 }
 
 /// The target `t` when index `at` is `iota(b) * v + t`, with `t` an int32/int64 `[b]` tensor.
-fn row_offsets_plus(
+pub(super) fn row_offsets_plus(
     graph: &Graph,
     producer: &[Option<usize>],
     at: Var,

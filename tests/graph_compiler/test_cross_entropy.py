@@ -117,7 +117,7 @@ def test_linear_cross_entropy(device, n, d, vocab, dtype):
     rng = np.random.default_rng(0)
     h = (rng.standard_normal((n, d)) / np.sqrt(d)).astype(np.float32)
     w = rng.standard_normal((vocab, d)).astype(np.float32)
-    t = rng.integers(0, vocab, n).astype(np.int64)
+    t = rng.integers(0, vocab, n).astype(np.int32)
     c = rng.standard_normal(n).astype(np.float32)
 
     def loss(h, w, t):

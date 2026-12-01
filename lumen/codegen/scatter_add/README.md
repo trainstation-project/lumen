@@ -31,6 +31,14 @@ their launch.
   - `launch.rs`: the `Scatter` enum naming each kernel, and `run`, which launches the atomic kernel or the sort
     then rows kernels. It is called from the Triton `Loop` Kernel (`elementwise/triton`) for steps codegen gave a
     `Template::ScatterAdd`.
+- `tpu/` — Pallas TPU.
+  - `mod.rs`: `unsupported` names what the kernel doesn't take (it takes axis 0 of a 2-D float32 or int32 table at
+    at most `INDICES` int32 indices of rank 1 or 2), read by the TPU `unsupported` pass; `kernel(step)` sizes the
+    blocks (`bn` columns within `BLOCK_BYTES`, `tiles` of the table's 8-row tiles, a `chunk` of 8-update groups)
+    and builds the spec, called from `devices/tpu/kernel.rs`.
+  - `kernel.py`: views the table, updates and output as their TPU tiles (`[tiles, 8, width]`), the indices in
+    SMEM. Per block of the table it walks every update in order and adds the ones landing in the block with a
+    select on the row's tile (exact, `-0.0` kept), so it is always deterministic.
 
 ## Conventions
 

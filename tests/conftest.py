@@ -39,6 +39,7 @@ TPU_GAPS = re.compile(
     r"|TPU programs read and write whole rows"
     r"|operands of one dtype accumulating in float32"
     r"|the lhs must be batch, free then one contracting dimension"
+    r"|the rhs must be batch, then one contracting and one free dimension"
 )
 
 # The error of a primitive the CUDA (CuTe DSL) backend has no kernel for; failing CuTe CUDA tests hitting it skip.

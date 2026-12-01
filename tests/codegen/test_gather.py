@@ -109,7 +109,7 @@ def test_scatter_add(device, dtype, axis):
     u = (rng.standard_normal(np.take(x, IDS, axis=axis).shape) * 4).astype(np.float32)
     xt, ut = _tensor(x, device, dtype), _tensor(u, device, dtype)
     x, u = (lumen.to_numpy(t.to(dtype="float32")) for t in (xt, ut))
-    ids = _tensor(IDS.astype(np.int64), device)
+    ids = _tensor(IDS.astype(np.int32), device)
     got = lumen.compile(lambda x, i, u: prims.scatter_add(x, i, u, axis))(xt, ids, ut)
     want = x.copy()
     np.add.at(want, (slice(None),) * axis + (IDS,), u)
@@ -125,7 +125,7 @@ def test_gather_gradient(device, dtype):
     w, c = rng.standard_normal((4, 3)).astype(np.float32), rng.standard_normal((2, 3, 3)).astype(np.float32)
     wt, ct = _tensor(w, device, dtype), _tensor(c, device, dtype)
     w, c = (lumen.to_numpy(t.to(dtype="float32")) for t in (wt, ct))
-    ids = _tensor(IDS.astype(np.int64), device)
+    ids = _tensor(IDS.astype(np.int32), device)
     grad = lumen.grad(lambda w, i, c: F.sum((w[i] * c).float()))
     got = lumen.compile(grad)(wt, ids, ct)
     want = np.zeros_like(w)
@@ -151,7 +151,7 @@ def test_gather_checks_its_operands():
         lumen.make_graph(lambda x, i, u: prims.scatter_add(x, i, u, 0))(m([4, 6]), m([3], "int64"), m([3, 5]))
 
 
-@pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
+@pytest.mark.parametrize("device", [MPS, TRITON_CUDA, TPU], indirect=True)
 @pytest.mark.parametrize("width, rows, picks", [(64, 5, 300), (7, 5, 300), (7, 1, 2500)])
 @pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16", "int32", "int8"])
 @lumen.config.compiler.patch(deterministic=True)
@@ -159,14 +159,15 @@ def test_scatter_add_is_deterministic(device, dtype, width, rows, picks):
     """A deterministic scatter_add (``deterministic``;
     by default it adds by atomics, as torch's ``index_add``) adds each element's
     updates in index order (MPS and Triton sort the picks by position, then a
-    thread a column adds its row's in order; no atomics on the values): the
+    thread a column adds its row's in order; no atomics on the values; TPU
+    walks the updates in order, always): the
     CPU's result bit for bit, for any dtype (bfloat16 too, each sum rounded as
     the reference rounds it), the same each run; a lookup's gradient too
     (deterministic training). 2500 picks at one row are more than either sorts
     at once (1024), so that row walks every index in order instead."""
     rng = np.random.default_rng(4)
     x = (rng.standard_normal((rows, width)) * 4).astype(np.float32)
-    ids = rng.integers(0, rows, (picks,))
+    ids = rng.integers(0, rows, (picks,)).astype(np.int32)
     u = (rng.standard_normal((picks, width)) * 4).astype(np.float32)
     f = lambda x, i, u: prims.scatter_add(x, i, u, 0)  # noqa: E731
     on = lambda device: [
