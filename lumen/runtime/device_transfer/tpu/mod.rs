@@ -2,14 +2,15 @@
 
 use std::ptr::NonNull;
 
-use crate::Tensor;
 use crate::allocator::tpu::ROW;
 use crate::codegen::devices::tpu::Tpu;
 use crate::device::Device;
-use crate::device::tpu::layout::Layout;
+use crate::device::tpu::layout::{Layout, alignment};
+use crate::graph::TensorType;
 use crate::runtime::kernel::Launch as _;
 use crate::runtime::kernel::tpu::TpuLaunch;
 use crate::runtime::stream::tpu::flush;
+use crate::{DType, Tensor, TensorOptions};
 
 /// The TPU tiled layout of `t`'s dtype and shape.
 fn layout(t: &Tensor) -> Layout {
@@ -18,13 +19,61 @@ fn layout(t: &Tensor) -> Layout {
 
 /// Tiles host tensor `src` and launches a DMA kernel writing it into TPU tensor `dst`.
 pub(super) fn copy_h2d(dst: &Tensor, src: &Tensor) {
+    let nbytes = dst.nbytes();
+    let bytes = unsafe { std::slice::from_raw_parts(src.data_ptr(), nbytes) };
+    copy_tiled(dst, &layout(dst).tile(bytes));
+}
+
+/// Host tensors `srcs` (contiguous) sent to TPU `index` in one DMA: each tiled at its own type `types[k]`, back to
+/// back at its alignment in one buffer, returned as views of it.
+pub(super) fn copy_h2d_all(index: usize, srcs: &[&Tensor], types: &[&TensorType]) -> Vec<Tensor> {
+    if srcs.is_empty() {
+        return Vec::new();
+    }
+
+    let mut at = Vec::with_capacity(srcs.len());
+    let (mut end, mut most): (usize, usize) = (0, ROW);
+
+    for ty in types {
+        let align = alignment(ty.dtype, &ty.shape);
+        let start = end.next_multiple_of(align);
+        at.push(start);
+        end = start
+            + Layout::new(ty.dtype, &ty.shape)
+                .unwrap_or_else(|e| panic!("{e}"))
+                .bytes();
+        most = most.max(align);
+    }
+
+    let mut host = vec![0u8; end.next_multiple_of(ROW)];
+
+    for ((src, ty), &start) in srcs.iter().zip(types).zip(&at) {
+        let layout = Layout::new(ty.dtype, &ty.shape).unwrap_or_else(|e| panic!("{e}"));
+        let bytes = unsafe { std::slice::from_raw_parts(src.data_ptr(), src.nbytes()) };
+        let tiled = layout.tile(bytes);
+        host[start..start + tiled.len()].copy_from_slice(&tiled);
+    }
+
+    let options = TensorOptions::new()
+        .dtype(DType::U8)
+        .device(Device::Tpu(index));
+    let buffer = unsafe { Tensor::empty_aligned(&[host.len()], options, most) };
+    copy_tiled(&buffer, &host);
+
+    types
+        .iter()
+        .zip(&at)
+        .map(|(ty, &start)| buffer.view_bytes(start, ty.dtype, &ty.shape))
+        .collect()
+}
+
+/// Launches a DMA kernel writing host rows `host` (already in `dst`'s tiled layout) into TPU tensor `dst`.
+fn copy_tiled(dst: &Tensor, host: &[u8]) {
     let Device::Tpu(index) = dst.device() else {
         unreachable!("the TPU copy kernel runs on TPU tensors")
     };
 
-    let nbytes = dst.nbytes();
-    let bytes = unsafe { std::slice::from_raw_parts(src.data_ptr(), nbytes) };
-    let host = layout(dst).tile(bytes);
+    let nbytes = host.len();
     debug_assert!(host.len().is_multiple_of(ROW));
 
     let launched = TpuLaunch {
@@ -34,7 +83,7 @@ pub(super) fn copy_h2d(dst: &Tensor, src: &Tensor) {
         spec: String::new(),
         rows: &[dst.data_ptr().cast_const()],
         scalars: &[],
-        host: &host,
+        host,
         sparse: None,
         lowered: None,
     };
