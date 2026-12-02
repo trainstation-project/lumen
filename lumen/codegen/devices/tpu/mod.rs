@@ -7,6 +7,7 @@ use crate::graph_compiler::device::{Device, DeviceModule};
 use crate::graph_compiler::{plan_options, positions};
 use crate::plan::{CpuPlan, DeviceLayout, Plan, PlanOptions};
 
+pub(crate) mod cost;
 #[cfg(lumen_tpu_linked)]
 mod kernel;
 #[cfg(lumen_tpu_linked)]

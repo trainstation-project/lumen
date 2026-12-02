@@ -94,7 +94,9 @@ steps, and the autotuner times its configs.
   for `place_views`): leading dims whole (a prefix of the first), columns whole or in whole 128-lane tiles, rows whole
   or in whole tiles of rows (a matrix's first rows too). It gives the `SliceView` the kernel steps through.
 - `codegen.rs`: `GemmCodegen for Tpu`, `Epilogue` (concatenated lhs, output slices, epilogue nodes) and `spec`,
-  which fits blocks into an 88 MiB VMEM budget; only float32 and bfloat16 operands. Blocks divide each output
+  which fits blocks into an 88 MiB VMEM budget; only float32 and bfloat16 operands. An operand the body casts from one of
+  its inputs (`fuse_dots`' prologue cast) is `stored` as that input's dtype: the kernel fetches its blocks so and casts
+  each before the dot, and the VMEM budget counts the wider blocks. Blocks divide each output
   window's start and width, and each viewed operand's slice start and value extent; the spec's `views` holds each
   operand's `SliceView`, whose block indices the kernel offsets by the slice's start. Outputs written by heads
   (`Update`, the spec's `updates`) aren't streamed: the kernel DMAs each head's columns as rows of their own into a

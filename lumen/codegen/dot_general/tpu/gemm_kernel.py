@@ -19,7 +19,9 @@ def program(spec):
     ``transposed`` (a ``[n, k]`` rhs), ``lhs_transposed`` (a ``[k, m]``
     lhs), ``lhs`` (the sizes of the lhs's parts, buffers of their own side
     by side along k if ``lhs_k``, else m; none: one buffer), the
-    ``operands`` and ``value`` (its result's) dtypes, ``blocks`` (bm, bn,
+    ``operands`` and ``value`` (its result's) dtypes, ``stored`` (each
+    operand's dtype in memory: a wider one is cast block by block, a
+    prologue cast), ``blocks`` (bm, bn,
     bk), ``widths`` (its members: ranges of its rows if ``split_rows``, else of
     its columns, in order), ``inputs`` (its epilogue's other operands,
     each ``[dtype, 0-d, member, raw]``: ``raw`` ones, a cache update's
@@ -45,6 +47,8 @@ def program(spec):
     bm, bn, bk = spec["blocks"]
     t, tl = spec["transposed"], spec["lhs_transposed"]
     dtype, value = spec["operands"], spec["value"]
+    # Each operand as stored: a wider one (a float32 weight cast in the prologue) is cast block by block.
+    stored = spec.get("stored", [dtype, dtype])
     mb, nb, kb = m // bm, n // bn, k // bk
     widths, inputs, nodes, outputs, views, updates = (
         spec[k] for k in ("widths", "inputs", "nodes", "outputs", "views", "updates")
@@ -89,10 +93,13 @@ def program(spec):
 
     def product(xb, yb):
         """The float32 product of an lhs and rhs block, honouring both transposes."""
+        x, y = xb[...], yb[...]
+        x = x if stored[0] == dtype else x.to(dtype)
+        y = y if stored[1] == dtype else y.to(dtype)
         if not tl:
-            return pl.dot(xb[...], yb[...], trans_b=t)
+            return pl.dot(x, y, trans_b=t)
         numbers = (([0], [1 if t else 0]), ([], []))
-        return pl.dot_general(xb[...], yb[...], numbers, preferred_element_type="float32")
+        return pl.dot_general(x, y, numbers, preferred_element_type="float32")
 
     def shifted(k, index, block):
         """Block index map ``index`` of operand ``k`` (blocks ``block`` of
@@ -110,11 +117,12 @@ def program(spec):
         return at
 
     def viewed(k, memory, row, shape):
-        """Operand ``k`` of ``shape``, at ``row`` of ``memory``: its
-        buffer's value with the view's rows and columns when it reads one."""
+        """Operand ``k`` of ``shape``, at ``row`` of ``memory``, as stored:
+        its buffer's value with the view's rows and columns when it reads
+        one."""
         if views[k] is not None:
             shape = (shape[0], *views[k][:2])
-        return pallas.view(memory, row, shape, dtype)
+        return pallas.view(memory, row, shape, stored[k])
 
     def cache_writes(rows, memory, result, first, base):
         """The writer of each block written by heads, its targets set up: a cache read in place, or copied into

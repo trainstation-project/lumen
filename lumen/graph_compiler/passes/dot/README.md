@@ -15,7 +15,7 @@ per-device answers defines a trait each device implements in its file here (`mps
 | `canonicalize.rs` | `CanonicalizeDots`: transposes operands a matmul kernel can't read as laid out; also exports `matmul_order` (MPS's GEMM codegen) | `DotLayouts` (`readable`) | MPS, TPU |
 | `rows.rs` | `DotRows` (with `normalization_diamonds`): a matmul fused into the `row` fusion reading its whole rows; the shared `dot_rows` | `FullRows` (`full`) | TPU |
 | `wide_rows.rs` | `WideRows` (with `fuse`, `normalization_diamonds` and `linear_reordering`): rows too wide for one GEMM tile get the GEMM writing their reductions' partials | `PartialRows` (`partial_tile`, `gemv`) | Triton |
-| `fuse.rs` | `FuseDots`: dot fusion with slices, a stacked lhs, epilogues and heads (the reshapes and transposes splitting a value into attention heads, and KV cache updates, written by the GEMM) | `FusesDots` (`LANES`, `slot_writes`) | TPU |
+| `fuse.rs` | `FuseDots`: dot fusion with slices, a stacked lhs, epilogues, heads (the reshapes and transposes splitting a value into attention heads, and KV cache updates, written by the GEMM) and prologue casts (a float32 value's cast to bfloat16 that only dots read, cast by each as it fetches blocks when the device's cost model says so) | `FusesDots` (`LANES`, `slot_writes`, `cast_in_prologue`) | TPU |
 
 - `mps.rs`, `triton.rs`, `tpu.rs` - each device's answers: MPS's `DotLayouts` and `SplitsK`, Triton's `SplitsK` and
   `PartialRows`, TPU's `DotLayouts`, `FusesDots` and `FullRows`.

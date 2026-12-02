@@ -51,6 +51,27 @@ impl super::fuse::FusesDots for Tpu {
     ) -> bool {
         crate::graph_compiler::passes::place_concats::tpu::slot_writes(graph, concat, k, producer)
     }
+
+    /// Whether `codegen::devices::tpu::cost` estimates the dots casting the blocks they fetch (`fetches` of each)
+    /// cheaper than a cast kernel and the narrow reads after it.
+    fn cast_in_prologue(
+        operand: &crate::graph::TensorType,
+        stored: crate::DType,
+        reads: &[(
+            &crate::graph::Primitive,
+            [&crate::graph::TensorType; 2],
+            usize,
+        )],
+    ) -> bool {
+        use crate::codegen::devices::tpu::cost::{fetches, prologue_saves};
+
+        let fetched: Vec<usize> = reads
+            .iter()
+            .map(|&(dot, operands, k)| fetches(dot, operands, k))
+            .collect();
+
+        prologue_saves(operand, stored, &fetched) > 0.0
+    }
 }
 
 /// TPU's row kernel reads the inputs it classes `Kind::Full` as whole rows.
