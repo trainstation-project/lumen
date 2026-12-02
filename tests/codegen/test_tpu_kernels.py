@@ -1117,7 +1117,8 @@ def test_a_weights_cast_runs_in_the_prologue_of_each_matmul_reading_it(transpose
     meta = [lumen.empty([1024, 640], "float32", "meta")] * 2 + [lumen.empty([640, 640], "float32", "meta")]
     steps = lumen.graph_compiler.Plan(lumen.make_graph(f)(*meta), "tpu").steps()
     # The activations' casts, read by one matmul each, go into the prologues too.
-    assert [s["label"] for s in steps] == ["dot_general", "dot_general"], steps
+    cast = "cast(float32 -> bfloat16)"
+    assert [s["label"] for s in steps] == [f"{cast} → {cast} → dot_general"] * 2, steps
     assert all(dtype == "float32" for s in steps for _, dtype, _ in s["inputs"]), steps
     got = [floats(t) for t in lumen.compile(f)(tpu(x), tpu(g), tpu(w))]
     rounded = lambda a: floats(tpu(a, "bfloat16"))  # noqa: E731

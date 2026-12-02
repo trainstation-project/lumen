@@ -1,7 +1,7 @@
 //! A TPU kernel's estimated time, for passes choosing between graph shapes (fusing work into a kernel or running it
 //! alone): a fixed launch cost plus its HBM traffic at the measured bandwidth. Measured on a v6e with standalone
 //! float32-to-bfloat16 casts of 0.05 to 50 MB: about 1.4 µs plus bytes at 1.0 to 1.45 TB/s (narrow tensors at the low
-//! end). Block sizes stay autotuned; this only compares shapes of the graph.
+//! end). It only compares shapes of the graph; each kernel still picks its own blocks (TPU kernels aren't autotuned).
 
 use crate::DType;
 use crate::graph::{Primitive, TensorType};
