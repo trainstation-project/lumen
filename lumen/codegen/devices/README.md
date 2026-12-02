@@ -22,6 +22,9 @@ kernel family needs lives in that family (`codegen/<family>/<device>`).
   - `LANES` (128) and `CONCATENATE`, the fusion `alone` wraps each concatenation not written in place into
     (`layout::tpu::concatenate`).
   The fusion, dot and `alone` passes in `graph_compiler/passes` use these too.
+- `tpu/cost.rs` — a TPU kernel's estimated time for passes choosing between graph shapes: a 1.4 µs launch plus bytes
+  at 1.2 TB/s (measured on a v6e), how often a matmul fetches each block of an operand (`fetches`), and what casting an
+  operand in each reading matmul's prologue saves over a cast kernel (`prologue_saves`, used by `fuse_dots`).
 - `tpu/kernel.rs` — TPU (Pallas) codegen, built only with the TPU linked and re-exported from `tpu`: the per-step `Kernel` spec, the kernel each step runs (`kernel`), and the `Pallas` and `Nothing` kernels.
 - `tpu/lowering.rs` — lowers TPU kernels to Mosaic by calling `lumen.codegen.devices.tpu.pallas`, cached per (module, spec) and per device. It fails without Python.
 - `tpu/pallas.py` — `lower` and `lower_source` trace a kernel module's `program(spec)` or a generated `program(device)` on a device's memory. `view` gives a ref into device memory in its TPU layout.

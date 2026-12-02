@@ -1097,3 +1097,31 @@ def test_a_trained_attention_writes_its_heads_where_the_projection_reads_them():
             assert not any(label in ("transpose", "reshape") for label in labels), labels
     for a, b in zip(got["tpu"], got["cpu"]):
         np.testing.assert_allclose(a, b, rtol=5e-2, atol=5e-2 * np.abs(b).max())
+
+
+@pytest.mark.parametrize("transposed", [False, True], ids=["w", "w.T"])
+def test_a_weights_cast_runs_in_the_prologue_of_each_matmul_reading_it(transposed):
+    """A float32 weight cast to bfloat16 for two matmuls (a forward and an input gradient's) is cast in each matmul's
+    prologue, block by block as fetched (cheaper, by `codegen::devices::tpu::cost`, than a cast kernel and bfloat16
+    reads): the matmuls read float32 and no step casts alone. The products match numpy's of the rounded operands."""
+    rng = np.random.default_rng(0)
+    x, g = (rng.standard_normal([1024, 640]).astype(np.float32) for _ in range(2))
+    w = rng.standard_normal([640, 640]).astype(np.float32) / 25
+
+    def f(x, g, w):
+        """``x @ w.T`` and ``g @ w`` (or ``x @ w`` and ``g @ w.T``), the weight cast once."""
+        wb = w.bfloat16()
+        a, b = (wb.t(), wb) if transposed else (wb, wb.t())
+        return [F.matmul(x.bfloat16(), a, "float32", "float32"), F.matmul(g.bfloat16(), b, "float32", "float32")]
+
+    meta = [lumen.empty([1024, 640], "float32", "meta")] * 2 + [lumen.empty([640, 640], "float32", "meta")]
+    steps = lumen.graph_compiler.Plan(lumen.make_graph(f)(*meta), "tpu").steps()
+    # The activations' casts, read by one matmul each, go into the prologues too.
+    assert [s["label"] for s in steps] == ["dot_general", "dot_general"], steps
+    assert all(dtype == "float32" for s in steps for _, dtype, _ in s["inputs"]), steps
+    got = [floats(t) for t in lumen.compile(f)(tpu(x), tpu(g), tpu(w))]
+    rounded = lambda a: floats(tpu(a, "bfloat16"))  # noqa: E731
+    wr = rounded(w)
+    want = [rounded(x) @ (wr.T if transposed else wr), rounded(g) @ (wr if transposed else wr.T)]
+    for a, b in zip(got, want):
+        np.testing.assert_allclose(a, b, rtol=1e-3, atol=1e-3 * np.abs(b).max())

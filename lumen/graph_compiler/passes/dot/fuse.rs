@@ -18,6 +18,9 @@
 //!   other operands must be constants (rebuilt in the body), scalar broadcasts, or scalar or same-shape
 //!   values computed before the dot. Epilogues may combine several slices only when those are at most 4
 //!   equal-width slices along the last axis; otherwise a non-scalar extra operand serves one slice only.
+//! - Operand casts: a `float32` value cast to `bfloat16` that only dots read, when `FusesDots::cast_in_prologue` (the
+//!   device's cost model) says each reading dot casting the blocks it fetches beats a cast kernel of its own. The
+//!   fusion reads the `float32` value; the cast is the body's first node, and the standalone cast goes.
 //! - Heads moved into place, only with `contraction_epilogues`: the reshapes and transposes reading a fusion value of
 //!   shape `[.., s, h * w]`, its other dims of one (`w` dividing `LANES`), when each of their values read outside is heads-major (`[.., h, s,
 //!   w]`: attention's operands) or is written into a cache by a `dynamic_update_slice` at `[0, 0, pos, 0]`, the cache
@@ -35,7 +38,8 @@
 //!
 //! Devices: it runs, always, on each device implementing `FusesDots` (its vector lanes and which
 //! producers write a concatenation's slots): TPU.
-use crate::graph::{FUSION_SEPARATOR, Graph, Node, Primitive, Var, intern};
+use crate::DType;
+use crate::graph::{FUSION_SEPARATOR, Graph, Node, Primitive, TensorType, Var, intern};
 use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::elementwise;
 use crate::graph_compiler::passes::CompilerPass;
@@ -161,6 +165,8 @@ struct Fused {
     extras: Vec<Var>,
     /// Member values read outside the fusion, in variable order.
     outputs: Vec<Var>,
+    /// Per operand, the cast node it is when the fusion casts in its prologue (reading the cast's operand).
+    casts: [Option<usize>; 2],
 }
 
 /// A part's heads moved into place by the GEMM's epilogue: the reshapes and transposes reading a value of shape `[.., s,
@@ -385,6 +391,43 @@ fn fused<D: FusesDots>(graph: &Graph, epilogues: bool) -> Vec<Option<Fused>> {
     let mut claimed = vec![false; nodes.len()];
     let mut found: Vec<Option<Fused>> = (0..nodes.len()).map(|_| None).collect();
 
+    // Casts every reader of which (a dot reading it once) casts in its prologue, as the device's cost model prefers.
+    let prologue: Vec<bool> = nodes
+        .iter()
+        .map(|cast| {
+            let Primitive::Cast {
+                new_dtype: DType::BF16,
+            } = cast.primitive
+            else {
+                return false;
+            };
+
+            let (v, stored) = (cast.output, graph.type_of(cast.inputs[0]).dtype);
+
+            let reads: Option<Vec<(&Primitive, [&TensorType; 2], usize)>> = users[v]
+                .iter()
+                .map(|&d| {
+                    let dot = &nodes[d];
+
+                    if !matches!(dot.primitive, Primitive::DotGeneral { .. })
+                        || dot.inputs.iter().filter(|&&u| u == v).count() != 1
+                    {
+                        return None;
+                    }
+
+                    let k = dot.inputs.iter().position(|&u| u == v)?;
+                    let operands = [graph.type_of(dot.inputs[0]), graph.type_of(dot.inputs[1])];
+                    Some((&dot.primitive, operands, k))
+                })
+                .collect();
+
+            stored == DType::F32
+                && !graph.outputs().contains(&v)
+                && !users[v].is_empty()
+                && reads.is_some_and(|r| D::cast_in_prologue(graph.type_of(v), stored, &r))
+        })
+        .collect();
+
     for (d, dot) in nodes.iter().enumerate() {
         if !matches!(dot.primitive, Primitive::DotGeneral { .. }) {
             continue;
@@ -565,7 +608,14 @@ fn fused<D: FusesDots>(graph: &Graph, epilogues: bool) -> Vec<Option<Fused>> {
             }
         }
 
-        if parts.is_none() && stack.is_none() && absorbed.is_empty() {
+        // Each operand a prologue cast makes is cast in the fusion, read as the cast's operand; not one an earlier dot's
+        // fusion claimed as its epilogue (writing the cast's narrow value is cheaper still).
+        let casts = [0, 1].map(|k| {
+            producer[dot.inputs[k]]
+                .filter(|&c| prologue[c] && !claimed[c] && !(k == 0 && stack.is_some()))
+        });
+
+        if parts.is_none() && stack.is_none() && absorbed.is_empty() && casts == [None, None] {
             continue;
         }
 
@@ -593,6 +643,7 @@ fn fused<D: FusesDots>(graph: &Graph, epilogues: bool) -> Vec<Option<Fused>> {
             inside,
             extras,
             outputs,
+            casts,
         });
     }
 
@@ -610,6 +661,14 @@ pub(crate) trait FusesDots {
         concat: &crate::graph::Node,
         k: usize,
         producer: &crate::graph::Node,
+    ) -> bool;
+
+    /// Whether the dots reading a cast to `operand` of a value stored as `stored` (each a dot, its operand types and
+    /// the operand it reads the cast as) should cast the blocks they fetch rather than read a cast kernel's result.
+    fn cast_in_prologue(
+        operand: &TensorType,
+        stored: DType,
+        reads: &[(&Primitive, [&TensorType; 2], usize)],
     ) -> bool;
 }
 
@@ -639,6 +698,26 @@ impl<D: FusesDots> CompilerPass<DeviceModule<'_, D>> for FuseDots {
         // Stacking concats and absorbed epilogues are emitted inside their fusion; constants stay, as
         // other nodes may still read them.
         let mut skipped = vec![false; nodes.len()];
+
+        // A prologue cast goes when every reader casts it in its fusion.
+        for (c, cast) in nodes.iter().enumerate() {
+            let taken = |d: usize| {
+                found[d]
+                    .as_ref()
+                    .is_some_and(|f| f.casts.contains(&Some(c)))
+            };
+
+            let readers: Vec<usize> = (0..nodes.len())
+                .filter(|&d| nodes[d].inputs.contains(&cast.output))
+                .collect();
+
+            if !readers.is_empty()
+                && found.iter().flatten().any(|f| f.casts.contains(&Some(c)))
+                && readers.iter().all(|&d| taken(d))
+            {
+                skipped[c] = true;
+            }
+        }
 
         for f in found.iter().flatten() {
             if let Some(k) = f.stack {
@@ -679,15 +758,21 @@ impl<D: FusesDots> CompilerPass<DeviceModule<'_, D>> for FuseDots {
             let mut body = Graph::new();
             let mut within: HashMap<Var, Var> = HashMap::new();
 
-            // With a stacked lhs the fusion reads the concat's parts instead of the concat itself.
+            // With a stacked lhs the fusion reads the concat's parts instead of the concat itself; a prologue cast's
+            // operand instead of the cast.
+            let operand = |k: usize| match f.casts[k] {
+                Some(c) => nodes[c].inputs[0],
+                None => node.inputs[k],
+            };
+
             let reads: Vec<Var> = match f.stack {
                 Some(k) => nodes[k]
                     .inputs
                     .iter()
-                    .chain(&node.inputs[1..])
                     .copied()
+                    .chain([operand(1)])
                     .collect(),
-                None => node.inputs.clone(),
+                None => vec![operand(0), operand(1)],
             };
 
             for &v in reads.iter().chain(&f.extras) {
@@ -702,6 +787,14 @@ impl<D: FusesDots> CompilerPass<DeviceModule<'_, D>> for FuseDots {
                     .expect("the stacked operands");
 
                 within.insert(nodes[k].output, v);
+            }
+
+            for c in f.casts.iter().flatten() {
+                let cast = body
+                    .apply(nodes[*c].primitive.clone(), &[within[&nodes[*c].inputs[0]]])
+                    .expect("the operand's cast");
+
+                within.insert(nodes[*c].output, cast);
             }
 
             let operands: Vec<Var> = node.inputs.iter().map(|v| within[v]).collect();

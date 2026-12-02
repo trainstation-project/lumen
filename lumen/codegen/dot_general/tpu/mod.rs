@@ -65,6 +65,7 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Option<Kernel>, String> {
             p,
             [&step.inputs[0].1, &step.inputs[1].1],
             [Some(0), Some(1)],
+            [step.inputs[0].1.dtype, step.inputs[1].1.dtype],
             out.dtype,
             None,
         )?,

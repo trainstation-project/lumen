@@ -412,13 +412,14 @@ fn viewed(
 }
 
 /// The Pallas kernel's name and spec for the dot `dot` of `lhs` and `rhs` (step inputs `operands`, when they are
-/// ones), computing `value`s, of the plan step `step`, followed by `epilogue` (writing the dot output unchanged
-/// when `None`).
+/// ones; stored as `stored`, each block cast to its operand's dtype when that differs: a prologue cast), computing
+/// `value`s, of the plan step `step`, followed by `epilogue` (writing the dot output unchanged when `None`).
 pub(crate) fn spec(
     step: &StepBase,
     dot: &Primitive,
     [lhs, rhs]: [&TensorType; 2],
     operands: [Option<usize>; 2],
+    stored: [DType; 2],
     value: DType,
     epilogue: Option<Epilogue>,
 ) -> Result<(String, String), String> {
@@ -536,6 +537,13 @@ pub(crate) fn spec(
     }
 
     let (mut cap_m, mut cap_n, mut cap_k) = caps(lhs.dtype, whole_k);
+
+    // Blocks are fetched as stored: a float32 operand cast in the prologue takes its float32 blocks' room.
+    let fetched = match stored.iter().any(|&d| d.size_of() > lhs.dtype.size_of()) {
+        true => DType::F32,
+        false => lhs.dtype,
+    };
+
     let mut blocks;
 
     // N's block: whole lanes within the cap, or all of N when no whole-lane block divides it (a vocabulary's 1984).
@@ -562,7 +570,7 @@ pub(crate) fn spec(
                 e.lhs.len().max(1),
                 if e.together { e.widths.len() } else { 1 },
             ),
-            lhs.dtype,
+            fetched,
             streamed,
         ) <= VMEM
         {
@@ -682,7 +690,7 @@ pub(crate) fn spec(
 
     let spec = format!(
         "\"batch\": {}, \"lead\": {}, \"m\": {}, \"n\": {}, \"k\": {}, \"transposed\": {}, \"lhs_transposed\": {}, \"lhs\": {:?}, \"lhs_k\": {lhs_k}, \"together\": {}, \"split_rows\": {}, \
-         \"operands\": \"{}\", \"value\": \"{}\", \"blocks\": [{bm}, {bn}, {bk}], \"widths\": {:?}, \
+         \"operands\": \"{}\", \"stored\": [\"{}\", \"{}\"], \"value\": \"{}\", \"blocks\": [{bm}, {bn}, {bk}], \"widths\": {:?}, \
          \"inputs\": [{}], \"nodes\": [{}], \"outputs\": [{}], \"views\": [{}], \"updates\": [{}]",
         f.batch,
         f.lead,
@@ -695,6 +703,8 @@ pub(crate) fn spec(
         e.together,
         e.rows,
         lhs.dtype.full_name(),
+        stored[0].full_name(),
+        stored[1].full_name(),
         value.full_name(),
         e.widths,
         inputs_spec.join(", "),
@@ -729,11 +739,21 @@ impl GemmCodegen for Tpu {
         let ty = |v: Var| body.type_of(v);
         let input = |v: Var| body.inputs().iter().position(|&u| u == v);
 
+        // An operand cast from a body input (`fuse_dots`' prologue cast) is fetched as that input's dtype.
+        let stored = |v: Var| {
+            body.nodes()
+                .iter()
+                .find(|n| n.output == v && matches!(n.primitive, Primitive::Cast { .. }))
+                .filter(|n| input(n.inputs[0]).is_some())
+                .map_or(ty(v).dtype, |n| ty(n.inputs[0]).dtype)
+        };
+
         spec(
             step,
             &dot.primitive,
             [ty(dot.inputs[0]), ty(dot.inputs[1])],
             [input(dot.inputs[0]), input(dot.inputs[1])],
+            [stored(dot.inputs[0]), stored(dot.inputs[1])],
             ty(dot.output).dtype,
             Some(epilogue),
         )
