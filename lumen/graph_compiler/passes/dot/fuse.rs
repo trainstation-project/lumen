@@ -20,7 +20,8 @@
 //!   equal-width slices along the last axis; otherwise a non-scalar extra operand serves one slice only.
 //! - Operand casts: a `float32` value cast to `bfloat16` that only dots read, when `FusesDots::cast_in_prologue` (the
 //!   device's cost model) says each reading dot casting the blocks it fetches beats a cast kernel of its own. The
-//!   fusion reads the `float32` value; the cast is the body's first node, and the standalone cast goes.
+//!   fusion reads the `float32` value; the cast is the body's first node (and leads its label), and the standalone
+//!   cast goes.
 //! - Heads moved into place, only with `contraction_epilogues`: the reshapes and transposes reading a fusion value of
 //!   shape `[.., s, h * w]`, its other dims of one (`w` dividing `LANES`), when each of their values read outside is heads-major (`[.., h, s,
 //!   w]`: attention's operands) or is written into a cache by a `dynamic_update_slice` at `[0, 0, pos, 0]`, the cache
@@ -33,8 +34,8 @@
 //! Each planned dot becomes a `dot_general` fusion whose outputs are the member values read outside it, in
 //! variable order; the first is the fusion's value and the rest are read through `FusionOutput` nodes. Its
 //! inputs are the dot's operands (or the stacked concat's parts) followed by the epilogues' extra operands.
-//! Its label is the dot's label, prefixed `Nx` when an unlabelled dot stands for N slices or N stacked parts,
-//! followed by the absorbed nodes' labels.
+//! Its label is the dot's label, prefixed `Nx` when an unlabelled dot stands for N slices or N stacked parts, after its
+//! prologue casts' labels and followed by the absorbed nodes' labels.
 //!
 //! Devices: it runs, always, on each device implementing `FusesDots` (its vector lanes and which
 //! producers write a concatenation's slots): TPU.
@@ -856,6 +857,11 @@ impl<D: FusesDots> CompilerPass<DeviceModule<'_, D>> for FuseDots {
                 true => format!("{members}x {}", graph.label(node)),
                 false => graph.label(node).to_string(),
             };
+
+            // Prologue casts run first in the body, so they lead the label too.
+            for c in f.casts.iter().flatten().rev() {
+                label = format!("{}{FUSION_SEPARATOR}{label}", graph.label(&nodes[*c]));
+            }
 
             for name in names {
                 label += &format!("{FUSION_SEPARATOR}{name}");
