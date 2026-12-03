@@ -219,20 +219,53 @@ fn prefetch(steps: &mut [TpuStep]) {
             continue;
         };
 
-        if writes || bytes > CARRIED_BYTES || code.carry_out.is_some() || !HANDING.contains(&code.module) {
+        if writes
+            || bytes > CARRIED_BYTES
+            || code.carry_out.is_some()
+            || !HANDING.contains(&code.module)
+        {
             continue;
         }
 
-        let list = |v: &[usize]| v.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
-        let shape = |t: &crate::graph::TensorType| format!("\"window\": [{}], \"dtype\": \"{}\"", list(&t.shape), t.dtype.full_name());
+        let list = |v: &[usize]| {
+            v.iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let shape = |t: &crate::graph::TensorType| {
+            format!(
+                "\"window\": [{}], \"dtype\": \"{}\"",
+                list(&t.shape),
+                t.dtype.full_name()
+            )
+        };
 
-        let block = p.block.iter().map(|(s, n)| format!("[{s}, {n}]")).collect::<Vec<_>>().join(", ");
+        let block = p
+            .block
+            .iter()
+            .map(|(s, n)| format!("[{s}, {n}]"))
+            .collect::<Vec<_>>()
+            .join(", ");
 
-        let fields = format!("{}, \"view\": [{}], \"block\": [{block}]", shape(&p.window), list(&p.view));
-        code.carry_out = Some((Carried { window: p.window.clone(), fields }, operand));
+        let fields = format!(
+            "{}, \"view\": [{}], \"block\": [{block}]",
+            shape(&p.window),
+            list(&p.view)
+        );
+        code.carry_out = Some((
+            Carried {
+                window: p.window.clone(),
+                fields,
+            },
+            operand,
+        ));
 
         let code = step.code.as_mut().expect("a kernel to prefetch for");
-        code.carry_in = Some(Carried { window: p.window.clone(), fields: shape(&p.window) });
+        code.carry_in = Some(Carried {
+            window: p.window.clone(),
+            fields: shape(&p.window),
+        });
     }
 }
 

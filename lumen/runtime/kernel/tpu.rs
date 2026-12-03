@@ -106,7 +106,7 @@ impl Launch for Tpu {
                 }
                 false => Ok(Some((std::mem::take(launches), lowered))),
             },
-            _ => Err(lowered),
+            _ => Err(Box::new(lowered)),
         });
 
         match batched {
@@ -115,7 +115,7 @@ impl Launch for Tpu {
                 run(index, &before, &[])?;
                 run(index, std::slice::from_ref(&lowered), host)
             }
-            Err(lowered) => run(index, std::slice::from_ref(&lowered), host),
+            Err(lowered) => run(index, std::slice::from_ref(&*lowered), host),
         }
     }
 }
