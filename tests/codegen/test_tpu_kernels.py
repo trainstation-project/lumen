@@ -1126,3 +1126,27 @@ def test_a_weights_cast_runs_in_the_prologue_of_each_matmul_reading_it(transpose
     want = [rounded(x) @ (wr.T if transposed else wr), rounded(g) @ (wr if transposed else wr.T)]
     for a, b in zip(got, want):
         np.testing.assert_allclose(a, b, rtol=1e-3, atol=1e-3 * np.abs(b).max())
+
+
+@pytest.mark.parametrize("m, d, dtype", [(8, 2048, "bfloat16"), (256, 1024, "float32")])
+def test_a_matmul_reads_the_weight_block_the_kernel_before_it_started(m, d, dtype):
+    """Each matmul after the first takes its first weight block from the window the matmul before it started
+    (``prefetch_weights``): the results match numpy and are the same bits as without it."""
+    rng = np.random.default_rng(0)
+    x = rng.standard_normal([m, d], dtype=np.float32)
+    ws = [rng.standard_normal([d, d], dtype=np.float32) / np.sqrt(d) for _ in range(3)]
+
+    def f(x, w1, w2, w3):
+        """Three matmuls, each reading the one before's output."""
+        h = F.relu(F.matmul(x, w1, "float32", x.dtype))
+        h = F.exp(F.matmul(h, w2, "float32", x.dtype) * 0.01)
+        return F.matmul(h, w3, "float32", x.dtype)
+
+    args = [tpu(a, dtype) for a in [x, *ws]]
+    got = {}
+    for on in [True, False]:
+        with lumen.config.compiler.patch(prefetch_weights=on):
+            got[on] = floats(lumen.compile(f)(*args))
+    want = np.exp(np.maximum(x @ ws[0], 0) @ ws[1] * 0.01) @ ws[2]
+    np.testing.assert_array_equal(got[True], got[False])
+    np.testing.assert_allclose(got[True], want, rtol=1e-2, atol=1e-2 * np.abs(want).max())

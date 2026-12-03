@@ -19,20 +19,16 @@ fn lower(module: &str, spec: &str) -> Result<String, String> {
     .map_err(|e| e.to_string())
 }
 
-/// Mosaic source of the generated program `source` (defining `program(device)`), traced on a device with
-/// `scalars` scalars, `host_rows` host rows and `rows` memory rows by `lumen.codegen.devices.tpu.pallas`.
+/// Mosaic source of the generated program `source` (defining `program(device)`), traced on the device the JSON
+/// `device` describes (its scalars, host rows and memory rows, and any carried window) by
+/// `lumen.codegen.devices.tpu.pallas`.
 #[cfg(feature = "python")]
-fn lower_source(
-    source: &str,
-    scalars: usize,
-    host_rows: Option<usize>,
-    rows: usize,
-) -> Result<String, String> {
+fn lower_source(source: &str, device: &str) -> Result<String, String> {
     use pyo3::prelude::*;
 
     Python::attach(|py| {
         py.import("lumen.codegen.devices.tpu.pallas")?
-            .call_method1("lower_source", (source, scalars, host_rows, rows))?
+            .call_method1("lower_source", (source, device))?
             .extract::<String>()
     })
     .map_err(|e| e.to_string())
@@ -40,7 +36,7 @@ fn lower_source(
 
 /// Fails: TPU kernels are traced from Python.
 #[cfg(not(feature = "python"))]
-fn lower_source(_: &str, _: usize, _: Option<usize>, _: usize) -> Result<String, String> {
+fn lower_source(_: &str, _: &str) -> Result<String, String> {
     Err("generated TPU kernels are lumen.kernels.pallas programs, traced from Python: run lumen from Python".into())
 }
 
@@ -78,20 +74,26 @@ fn cached(key: String, lower: impl FnOnce() -> Result<String, String>) -> Result
 }
 
 /// Mosaic of a kernel of `module` with spec `fields` on device `index`, `scalars` scalars and `host` host rows,
-/// and the full spec it was lowered from.
+/// and the full spec it was lowered from; `carry` adds JSON fields of the window it is handed or hands on
+/// (`carry_in`, `carry_out`: `codegen::devices::tpu::pallas.program`), or is empty.
 pub(crate) fn lowering(
     index: usize,
     module: &str,
     fields: &str,
     scalars: usize,
     host: Option<usize>,
+    carry: &str,
 ) -> Result<(Arc<str>, Arc<str>), String> {
     let rows = crate::allocator::tpu::rows(index)?;
 
-    let device = format!(
+    let mut device = format!(
         "\"scalars\": {scalars}, \"host_rows\": {}, \"rows\": {rows}",
         host.map_or("null".to_string(), |h| h.to_string())
     );
+
+    if !carry.is_empty() {
+        device += &format!(", {carry}");
+    }
 
     let spec = match (module, fields) {
         (GENERATED, source) => source.to_owned(),
@@ -101,8 +103,8 @@ pub(crate) fn lowering(
 
     // A generated program's Mosaic depends on the device's memory as well as its source.
     let mosaic = match module {
-        GENERATED => cached(format!("{scalars} {host:?} {rows}\n{spec}"), || {
-            lower_source(&spec, scalars, host, rows)
+        GENERATED => cached(format!("{{{device}}}\n{spec}"), || {
+            lower_source(&spec, &format!("{{{device}}}"))
         }),
         module => lowered(module, &spec),
     }?;

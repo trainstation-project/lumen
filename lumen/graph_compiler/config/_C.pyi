@@ -29,6 +29,7 @@ class CompilerConfig:
     fast_math: bool = False
     neural_engine: bool = False
     row_cache: int = 8
+    prefetch_weights: bool = True
 
     def reset(self) -> None:
         """Every setting back to its default."""

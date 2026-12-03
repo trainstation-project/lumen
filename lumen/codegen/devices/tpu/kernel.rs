@@ -46,6 +46,31 @@ pub(crate) struct Kernel {
     pub(crate) rows: Rows,
     /// What a failed launch's error starts with.
     pub(crate) context: Option<String>,
+    /// The window the kernel before this one hands it (`pallas.program`'s `carry_in`), as JSON.
+    pub(crate) carry_in: Option<Carried>,
+    /// The window this kernel hands the next (`carry_out`), as JSON, and the buffer whose first block it starts.
+    pub(crate) carry_out: Option<(Carried, (crate::plan::Buffer, crate::graph::TensorType))>,
+    /// The operand block a kernel before this one may start for it (a matmul's rhs).
+    pub(crate) prefetch: Option<Prefetch>,
+}
+
+/// An operand's first block a kernel may have the kernel before it start: the step input it is, the window it goes in
+/// (`[2, *block]` of the dtype it is stored as, as `emit_pipeline` double-buffers it), the operand's view, and the
+/// block's start and size each dimension.
+#[derive(Debug, Clone)]
+pub(crate) struct Prefetch {
+    pub(crate) input: usize,
+    pub(crate) window: crate::graph::TensorType,
+    pub(crate) view: Vec<usize>,
+    pub(crate) block: Vec<(usize, usize)>,
+}
+
+/// A VMEM window carried between two kernels: its type (`[2, *block]`, the next kernel's double-buffered operand)
+/// and the JSON fields `pallas.program` reads (`window`, `dtype`; out, also `view` and `block`).
+#[derive(Debug, Clone)]
+pub(crate) struct Carried {
+    pub(crate) window: crate::graph::TensorType,
+    pub(crate) fields: String,
 }
 
 impl Kernel {
@@ -59,6 +84,9 @@ impl Kernel {
             scalars: Vec::new(),
             rows,
             context: None,
+            carry_in: None,
+            carry_out: None,
+            prefetch: None,
         }
     }
 }
@@ -130,8 +158,8 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Option<Kernel>, String> {
 
 /// The TPU plan of `plan`: each step with its kernel, generated now so runs only launch them; fails on a step no
 /// TPU kernel takes (a gather, only once its launch finds the SparseCore can't run it either).
-pub(crate) fn codegen(plan: CpuPlan, _: &Options) -> Result<TpuPlan, String> {
-    plan.map(|step| {
+pub(crate) fn codegen(plan: CpuPlan, options: &Options) -> Result<TpuPlan, String> {
+    let mut plan = plan.map(|step| {
         let kernel = match kernel(&step) {
             Ok(kernel) => kernel,
             // A gather its TensorCore kernel can't take may still run on the SparseCore, which its launch decides.
@@ -148,7 +176,64 @@ pub(crate) fn codegen(plan: CpuPlan, _: &Options) -> Result<TpuPlan, String> {
         };
 
         Ok(TpuStep::new(base, kernel, runner))
-    })
+    })?;
+
+    if options.config.prefetch_weights {
+        prefetch(plan.steps_mut());
+    }
+
+    Ok(plan)
+}
+
+/// Bytes a carried window may take: it lives outside both kernels' scoped VMEM (`runtime::kernel::tpu`'s
+/// `VMEM_LIMIT`), and a kernel may hold one handed in and one it hands on.
+const CARRIED_BYTES: usize = 12 << 20;
+
+/// Kernels whose one pipeline starts a handed-on copy in its last step (`pallas.handing`), its own blocks all in. A
+/// kernel waits for its copies before it ends, so one starting it at its end (any other) would only wait for it.
+const HANDING: [&str; 2] = [
+    "lumen.codegen.dot_general.tpu.gemm_kernel",
+    "lumen.codegen.dot_general.tpu.row_kernel",
+];
+
+/// Has each kernel before a matmul start the matmul's first block of the operand it may prefetch (`Kernel::prefetch`)
+/// and hand it the window: when that kernel's pipeline can start it in its last step (`HANDING`), it doesn't write
+/// the operand, and the window fits `CARRIED_BYTES`.
+fn prefetch(steps: &mut [TpuStep]) {
+    for i in 1..steps.len() {
+        let (before, rest) = steps.split_at_mut(i);
+        let (prev, step) = (&mut before[i - 1], &mut rest[0]);
+
+        let Some(p) = step.code.as_ref().and_then(|k| k.prefetch.clone()) else {
+            continue;
+        };
+
+        let operand = step.inputs[p.input].clone();
+        let writes = std::iter::once(&prev.output)
+            .chain(&prev.extra_outputs)
+            .any(|(b, _)| *b == operand.0);
+
+        let bytes = p.window.numel() * p.window.dtype.size_of();
+
+        let Some(code) = prev.code.as_mut() else {
+            continue;
+        };
+
+        if writes || bytes > CARRIED_BYTES || code.carry_out.is_some() || !HANDING.contains(&code.module) {
+            continue;
+        }
+
+        let list = |v: &[usize]| v.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
+        let shape = |t: &crate::graph::TensorType| format!("\"window\": [{}], \"dtype\": \"{}\"", list(&t.shape), t.dtype.full_name());
+
+        let block = p.block.iter().map(|(s, n)| format!("[{s}, {n}]")).collect::<Vec<_>>().join(", ");
+
+        let fields = format!("{}, \"view\": [{}], \"block\": [{block}]", shape(&p.window), list(&p.view));
+        code.carry_out = Some((Carried { window: p.window.clone(), fields }, operand));
+
+        let code = step.code.as_mut().expect("a kernel to prefetch for");
+        code.carry_in = Some(Carried { window: p.window.clone(), fields: shape(&p.window) });
+    }
 }
 
 /// A step's generated Pallas kernel: lowered once per device (kept in the step's memo) and launched into the
@@ -180,7 +265,29 @@ impl crate::codegen::kernel::Kernel for Pallas {
         };
 
         let copy = kernel.copied.is_some() && inputs[0] != output;
-        let scalars = rows.len() + kernel.scalars.len();
+
+        // A kernel prefetching the next one's first block reads its buffer's row as its last scalar.
+        let mut extra = kernel.scalars.clone();
+
+        if let Some(row) = p.prefetch {
+            extra.extend(crate::allocator::tpu::rows_of(index, &[row])?);
+        }
+
+        let scalars = rows.len() + extra.len();
+
+        let carry: Vec<String> = [
+            kernel
+                .carry_in
+                .as_ref()
+                .map(|c| format!("\"carry_in\": {{{}}}", c.fields)),
+            kernel
+                .carry_out
+                .as_ref()
+                .map(|(c, _)| format!("\"carry_out\": {{{}}}", c.fields)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         let device = crate::allocator::tpu::rows(index)?;
 
         let key = {
@@ -198,8 +305,15 @@ impl crate::codegen::kernel::Kernel for Pallas {
                     _ => &kernel.spec,
                 };
 
-                lowering(index, kernel.module, fields, scalars, None)
-                    .map_err(|e| format!("{}: {e}", kernel.kernel))
+                lowering(
+                    index,
+                    kernel.module,
+                    fields,
+                    scalars,
+                    None,
+                    &carry.join(", "),
+                )
+                .map_err(|e| format!("{}: {e}", kernel.kernel))
             })?;
 
             Tpu::launch(TpuLaunch {
@@ -208,10 +322,12 @@ impl crate::codegen::kernel::Kernel for Pallas {
                 kernel: &kernel.kernel,
                 spec: String::new(),
                 rows: &rows,
-                scalars: &kernel.scalars,
+                scalars: &extra,
                 host: &[],
                 sparse: None,
                 lowered: Some((Arc::clone(mosaic), Arc::clone(spec))),
+                carry_in: kernel.carry_in.as_ref().map(|c| c.window.clone()),
+                carry_out: kernel.carry_out.as_ref().map(|(c, _)| c.window.clone()),
             })
         };
 

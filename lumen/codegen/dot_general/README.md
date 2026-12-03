@@ -14,7 +14,7 @@ steps, and the autotuner times its configs.
 - `cuda/` — CUDA (CuTe DSL) GEMM.
 - `triton/` — Triton GEMM, row-epilogue GEMMs and linear cross entropy.
 - `mps/` — Metal GEMMs (tiled, MPP, skinny, GEMV, integer), row matmuls and linear cross entropy.
-- `tpu/` — Pallas GEMM and GEMM-plus-row kernels.
+- `tpu/` — Pallas GEMM and GEMM-plus-row kernels. A GEMM's rhs read as its buffer has its first block (`Prefetch`) started by the kernel before it, when that kernel can.
 
 ## cuda
 

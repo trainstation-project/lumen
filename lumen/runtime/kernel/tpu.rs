@@ -35,6 +35,10 @@ pub(crate) struct TpuLaunch<'a> {
     /// Its Mosaic and full spec, when the caller lowered it already (a step's kernel, lowered once per device);
     /// `spec` is then unused.
     pub(crate) lowered: Option<(Arc<str>, Arc<str>)>,
+    /// The type of the VMEM window the launch before it hands it, with two DMA semaphores, if any.
+    pub(crate) carry_in: Option<crate::graph::TensorType>,
+    /// The type of the VMEM window it hands the launch after it, with two DMA semaphores, if any.
+    pub(crate) carry_out: Option<crate::graph::TensorType>,
 }
 
 /// A TPU lowers each kernel to Mosaic once and batches it into the program it runs on flush.
@@ -51,7 +55,7 @@ impl Launch for Tpu {
 
         let (mosaic, spec) = match launch.lowered {
             Some(lowered) => lowered,
-            None => lowering(index, launch.module, &launch.spec, scalars, host)
+            None => lowering(index, launch.module, &launch.spec, scalars, host, "")
                 .map_err(|e| format!("{}: {e}", launch.kernel))?,
         };
 
@@ -65,6 +69,7 @@ impl Launch for Tpu {
             ]
             .concat(),
             sparse: launch.sparse.map(Box::new),
+            carry: (launch.carry_in, launch.carry_out),
         };
 
         let (kernel, host) = (launch.kernel, launch.host);
@@ -453,15 +458,47 @@ fn sparse_core_call(
     h.reshape(&t, &tiles, &region)
 }
 
-/// StableHLO module chaining `kernels` (name, Mosaic, scalar count, SparseCore) on the memory region of
-/// `rows` rows: each reads its slice of the scalars, the optional `host` rows, and updates memory in place.
-fn program(
-    kernels: &[(&str, &str, usize, Option<&SparseCore>)],
-    host: Option<usize>,
-    rows: usize,
-) -> String {
+/// A kernel chained into a program: its module, Mosaic, scalar count, SparseCore config, and the VMEM windows it is
+/// handed and hands on (each with two DMA semaphores).
+struct Chained<'a> {
+    name: &'a str,
+    mosaic: &'a str,
+    scalars: usize,
+    sparse: Option<&'a SparseCore>,
+    carry: (
+        Option<&'a crate::graph::TensorType>,
+        Option<&'a crate::graph::TensorType>,
+    ),
+}
+
+/// The StableHLO tensor type of `t`.
+fn tensor_type(t: &crate::graph::TensorType) -> String {
+    let element = match t.dtype {
+        crate::DType::BF16 => "bf16",
+        crate::DType::F16 => "f16",
+        crate::DType::F32 => "f32",
+        crate::DType::I32 => "i32",
+        crate::DType::U32 => "ui32",
+        d => unreachable!("a carried window of {d}"),
+    };
+
+    let dims: String = t.shape.iter().map(|d| format!("{d}x")).collect();
+    format!("tensor<{dims}{element}>")
+}
+
+/// The row-major layout attribute of a rank-`rank` operand or result.
+fn layout(rank: usize) -> String {
+    let dims: Vec<String> = (0..rank).rev().map(|d| d.to_string()).collect();
+    format!("dense<[{}]> : tensor<{rank}xindex>", dims.join(", "))
+}
+
+/// StableHLO module chaining `kernels` on the memory region of `rows` rows: each reads its slice of the scalars, the
+/// optional `host` rows, and updates memory in place. A kernel handing a window on returns it and its semaphores with
+/// the memory (colored VMEM and semaphore memory, as Pallas's async kernels do), and the next kernel reads them after
+/// the memory.
+fn program(kernels: &[Chained], host: Option<usize>, rows: usize) -> String {
     let rows_of = |n| format!("tensor<{n}x1x128xui32>");
-    let total: usize = kernels.iter().map(|k| k.2).sum();
+    let total: usize = kernels.iter().map(|k| k.scalars).sum();
     let mut types = vec![format!("tensor<{total}xi32>")];
     types.extend(host.map(rows_of));
     types.push(rows_of(rows));
@@ -476,10 +513,10 @@ fn program(
         })
         .collect();
 
-    let layouts: Vec<&str> = (0..types.len())
+    let layouts: Vec<String> = (0..types.len())
         .map(|i| match i {
-            0 => "dense<0> : tensor<1xindex>",
-            _ => "dense<[2, 1, 0]> : tensor<3xindex>",
+            0 => "dense<0> : tensor<1xindex>".to_string(),
+            _ => layout(3),
         })
         .collect();
 
@@ -492,7 +529,12 @@ fn program(
         names: 0,
     };
 
-    for (k, &(name, mosaic, count, sparse)) in kernels.iter().enumerate() {
+    // The window (and its semaphores) the last kernel handed on, for the next.
+    let mut handed: Option<(String, String)> = None;
+    let semaphores = "tensor<2xi32>";
+
+    for (k, c) in kernels.iter().enumerate() {
+        let (name, mosaic, count, sparse) = (c.name, c.mosaic, c.scalars, c.sparse);
         let mut scalars = types[0].clone();
         let mut operands = vec!["%arg0".to_string()];
 
@@ -527,31 +569,72 @@ fn program(
         }
 
         let mut operand_types = vec![scalars];
+        let mut operand_layouts = vec![layouts[0].clone()];
 
         if host.is_some() {
             operands.push("%arg1".into());
             operand_types.push(types[1].clone());
+            operand_layouts.push(layouts[1].clone());
         }
 
+        let memory_at = operands.len();
         operands.push(value);
         operand_types.push(result.clone());
-        value = format!("%m{k}");
+        operand_layouts.push(layout(3));
+
+        // The window handed in follows the memory.
+        if let Some(window) = c.carry.0 {
+            let (buffer, sems) = handed
+                .take()
+                .expect("a window handed on by the kernel before");
+            operands.extend([buffer, sems]);
+            operand_types.extend([tensor_type(window), semaphores.to_string()]);
+            operand_layouts.extend([layout(window.shape.len()), layout(1)]);
+        }
+
+        let (results, result_layouts, aliased, colors) = match c.carry.1 {
+            Some(window) => {
+                handed = Some((format!("%m{k}#1"), format!("%m{k}#2")));
+                value = format!("%m{k}#0");
+
+                (
+                    format!("({result}, {}, {semaphores})", tensor_type(window)),
+                    [layout(3), layout(window.shape.len()), layout(1)].join(", "),
+                    "[0]",
+                    ", \\22output_memory_space_colors\\22: [{\\22color\\22:1,\\22shape_index\\22:[1]},\
+                     {\\22color\\22:2,\\22shape_index\\22:[2]}]",
+                )
+            }
+            None => {
+                value = format!("%m{k}");
+                (result.clone(), layout(3), "[]", "")
+            }
+        };
+
+        let defined = match c.carry.1 {
+            Some(_) => format!("%m{k}:3"),
+            None => format!("%m{k}"),
+        };
 
         body += &format!(
-            "    {value} = stablehlo.custom_call @tpu_custom_call({}) {{backend_config = \
+            "    {defined} = stablehlo.custom_call @tpu_custom_call({}) {{backend_config = \
              \"{{\\22custom_call_config\\22: {{\\22body\\22: \\22{}\\22, \\22serialization_format\\22: 1, \
-             \\22needs_layout_passes\\22: true}}, \\22scoped_memory_configs\\22: [{{\\22memory_space\\22: 1, \
+             \\22needs_layout_passes\\22: true{colors}}}, \\22scoped_memory_configs\\22: [{{\\22memory_space\\22: 1, \
              \\22offset\\22: 0, \\22size\\22: {VMEM_LIMIT}}}]}}\", kernel_name = \"{name}\", operand_layouts = [{}], \
-             output_operand_aliases = [#stablehlo.output_operand_alias<output_tuple_indices = [], \
-             operand_index = {}, operand_tuple_indices = []>], result_layouts = [dense<[2, 1, 0]> : \
-             tensor<3xindex>]}} : ({}) -> {result}\n",
+             output_operand_aliases = [#stablehlo.output_operand_alias<output_tuple_indices = {aliased}, \
+             operand_index = {memory_at}, operand_tuple_indices = []>], result_layouts = [{result_layouts}]}} : \
+             ({}) -> {results}\n",
             operands.join(", "),
             base64(mosaic.as_bytes()),
-            layouts.join(", "),
-            operands.len() - 1,
+            operand_layouts.join(", "),
             operand_types.join(", "),
         );
     }
+
+    assert!(
+        handed.is_none(),
+        "every window handed on is read by the next kernel"
+    );
 
     format!(
         "module @lumen attributes {{mhlo.num_partitions = 1 : i32, mhlo.num_replicas = 1 : i32}} {{\n  \
@@ -600,6 +683,11 @@ pub(crate) struct Lowered {
     pub(crate) scalars: Vec<i32>,
     /// Set when the kernel runs on the SparseCore.
     pub(crate) sparse: Option<Box<SparseCore>>,
+    /// The window it is handed and the window it hands on (`TpuLaunch::carry_in`, `carry_out`).
+    pub(crate) carry: (
+        Option<crate::graph::TensorType>,
+        Option<crate::graph::TensorType>,
+    ),
 }
 
 /// The executable running `launches` on device `index`, compiled once per launch sequence.
@@ -615,11 +703,12 @@ fn compiled(
     // Lowering is cached per kernel, so one Mosaic is one allocation: its address names it.
     for l in launches {
         key += &format!(
-            "\n{} {:p} {} {:?}",
+            "\n{} {:p} {} {:?} {:?}",
             l.module,
             Arc::as_ptr(&l.mosaic),
             l.scalars.len(),
-            l.sparse
+            l.sparse,
+            l.carry
         );
     }
 
@@ -632,9 +721,15 @@ fn compiled(
         return Ok(executable);
     }
 
-    let kernels: Vec<(&str, &str, usize, Option<&SparseCore>)> = launches
+    let kernels: Vec<Chained> = launches
         .iter()
-        .map(|l| (l.module, &*l.mosaic, l.scalars.len(), l.sparse.as_deref()))
+        .map(|l| Chained {
+            name: l.module,
+            mosaic: &l.mosaic,
+            scalars: l.scalars.len(),
+            sparse: l.sparse.as_deref(),
+            carry: (l.carry.0.as_ref(), l.carry.1.as_ref()),
+        })
         .collect();
 
     let code = program(&kernels, host, rows);

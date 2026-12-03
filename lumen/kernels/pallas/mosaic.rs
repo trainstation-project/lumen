@@ -157,8 +157,8 @@ struct Emitter<'a> {
     kernel: &'a Kernel,
     /// SSA name of each kernel variable.
     names: Vec<String>,
-    /// For each tiled view, the memory it views and its element offset into it.
-    views: std::collections::HashMap<Var, (String, String)>,
+    /// For each tiled view, the memory it views, that memory's type, and its element offset into it.
+    views: std::collections::HashMap<Var, (String, String, String)>,
     /// Counter for fresh `%tN` names.
     temps: usize,
     out: String,
@@ -344,7 +344,7 @@ impl Emitter<'_> {
                     _ => unreachable!("a view"),
                 };
 
-                let (memory, base) = self.views[&node.inputs[0]].clone();
+                let (memory, memory_type, base) = self.views[&node.inputs[0]].clone();
                 let rank = starts.len();
                 let first = rank - tiled.tile.len().min(rank);
                 let tile_elems: usize = tiled.tile.iter().product();
@@ -391,8 +391,8 @@ impl Emitter<'_> {
                 let words = 256 / stored_bits(t.dtype);
                 let attrs = format!("multiple = {words} : i32");
                 let at = self.op("tpu.assume_multiple", &[(&offset, "i32".into())], &attrs, &["i32".into()]);
-                let memory_type = type_name(self.ty(*self.kernel.params().last().expect("the memory")));
-                self.views.insert(node.outputs[0], (memory.clone(), at[0].clone()));
+                self.views
+                    .insert(node.outputs[0], (memory.clone(), memory_type.clone(), at[0].clone()));
 
                 self.op(
                     "tpu.reinterpret_cast",
@@ -440,7 +440,7 @@ impl Emitter<'_> {
                 let at = self.op("arith.muli", &[(&ins[1].0, "i32".into()), (&k, "i32".into())], OVERFLOW, &["i32".into()]);
                 let attrs = format!("multiple = {per_row} : i32");
                 let at = self.op("tpu.assume_multiple", &[(&at[0], "i32".into())], &attrs, &["i32".into()]);
-                self.views.insert(node.outputs[0], (ins[0].0.clone(), at[0].clone()));
+                self.views.insert(node.outputs[0], (ins[0].0.clone(), ins[0].1.clone(), at[0].clone()));
                 let operands = [(ins[0].0.as_str(), ins[0].1.clone()), (at[0].as_str(), "i32".to_string())];
 
                 self.op(

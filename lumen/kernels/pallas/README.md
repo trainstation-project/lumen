@@ -23,6 +23,7 @@ A Pallas-style kernel language for TPUs, modelled on JAX's `jax.experimental.pal
 ## Conventions
 
 - A TensorCore kernel's parameters are fixed: an SMEM ref of int32 scalars, optional host rows, the device memory read, and the device memory written, each `uint32[rows, 1, 128]` (512-byte rows) in HBM. Tensors are addressed as row offsets into that one buffer, matching `lumen/allocator/tpu.rs`.
+- A kernel may also carry a VMEM window and its two DMA semaphores in (after the memory read) or out (after the memory written): the kernel before a matmul starts the matmul's first weight block into it. `emit_pipeline(prefetched=...)` reads such a window's slot 0 instead of copying it, and a pipeline run once in its kernel starts the copy its kernel hands on in its last step. A kernel waits for its copies before it ends.
 - The Python API follows JAX Pallas names and error messages where it can, so JAX kernels port with few changes.
 - Calling a kernel-language op outside a kernel being traced raises `RuntimeError`.
 - An `input_output_aliases` output starts as a DMA copy of its input.

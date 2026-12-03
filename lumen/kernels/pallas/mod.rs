@@ -161,6 +161,20 @@ impl Kernel {
     /// A TensorCore kernel whose parameters are an SMEM ref of `scalars` int32s, optional host
     /// rows, then the device memory read and written (`rows` rows each).
     pub fn new(scalars: usize, host: Option<usize>, rows: usize) -> Self {
+        Kernel::carrying(scalars, host, rows, None, None)
+    }
+
+    /// A TensorCore kernel as [`Kernel::new`] that also takes `carry_in` and gives `carry_out`: a VMEM window of that
+    /// type and its two DMA semaphores, carried from the kernel before it to the kernel after it (a prefetched
+    /// operand's double-buffered blocks). They follow the memory read and the memory written: the custom call's
+    /// operands, then its results.
+    pub fn carrying(
+        scalars: usize,
+        host: Option<usize>,
+        rows: usize,
+        carry_in: Option<&TensorType>,
+        carry_out: Option<&TensorType>,
+    ) -> Self {
         let mut k = Kernel {
             types: Vec::new(),
             params: Vec::new(),
@@ -175,8 +189,14 @@ impl Kernel {
             Space::Smem,
         )];
 
+        let carried =
+            |t: &TensorType| [Type::Ref(t.clone(), Space::Vmem), Type::Semaphore(vec![2])];
+
         params.extend(host.map(words));
-        params.extend([words(rows), words(rows)]);
+        params.push(words(rows));
+        params.extend(carry_in.into_iter().flat_map(carried));
+        params.push(words(rows));
+        params.extend(carry_out.into_iter().flat_map(carried));
         k.params = params.into_iter().map(|t| k.var(t)).collect();
         k
     }
@@ -494,12 +514,16 @@ impl Kernel {
         Ok(self.push(Op::View, &[memory, row], vec![ty])[0])
     }
 
-    /// Rows of the kernel's device memory.
+    /// Rows of the kernel's device memory: its last HBM ref (a window it hands on follows it in VMEM).
     fn rows(&self) -> usize {
-        match &self.types[*self.params.last().expect("the memory")] {
-            Type::Ref(t, _) => t.shape[0],
-            _ => unreachable!("the memory is a ref"),
-        }
+        self.params
+            .iter()
+            .rev()
+            .find_map(|&p| match &self.types[p] {
+                Type::Ref(t, Space::Any) => Some(t.shape[0]),
+                _ => None,
+            })
+            .expect("the memory is a ref")
     }
 
     /// Ref `src` reshaped to `shape` (same element count); tiled views can't be reshaped.
