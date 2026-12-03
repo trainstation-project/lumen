@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use crate::DType;
-use crate::codegen::devices::tpu::{Tpu, window};
+use crate::codegen::devices::tpu::{Prefetch, Tpu, window};
 use crate::codegen::dot_general::GemmCodegen;
 use crate::codegen::dot_general::tpu::{SliceView, block, caps, slice_view};
 use crate::device::tpu::layout::Layout;
@@ -413,7 +413,8 @@ fn viewed(
 
 /// The Pallas kernel's name and spec for the dot `dot` of `lhs` and `rhs` (step inputs `operands`, when they are
 /// ones; stored as `stored`, each block cast to its operand's dtype when that differs: a prologue cast), computing
-/// `value`s, of the plan step `step`, followed by `epilogue` (writing the dot output unchanged when `None`).
+/// `value`s, of the plan step `step`, followed by `epilogue` (writing the dot output unchanged when `None`); and the
+/// rhs's first block a kernel before it may start (`Prefetch`), when the rhs is a step input read as its buffer.
 pub(crate) fn spec(
     step: &StepBase,
     dot: &Primitive,
@@ -422,7 +423,7 @@ pub(crate) fn spec(
     stored: [DType; 2],
     value: DType,
     epilogue: Option<Epilogue>,
-) -> Result<(String, String), String> {
+) -> Result<(String, String, Option<Prefetch>), String> {
     let out = &step.output.1;
 
     let Primitive::DotGeneral { accum_dtype, .. } = *dot else {
@@ -714,17 +715,41 @@ pub(crate) fn spec(
         updates_spec.join(", "),
     );
 
+    // The rhs's first block: `[1, bn, bk]` of its `[batch, n, k]` (or `[1, bk, bn]` of `[batch, k, n]`).
+    let (a, b) = match f.transposed {
+        true => (bn, bk),
+        false => (bk, bn),
+    };
+
+    let view = match f.transposed {
+        true => vec![f.batch, f.n, f.k],
+        false => vec![f.batch, f.k, f.n],
+    };
+
+    // Only a first block inside the operand: past it, the pipeline pads or clips its copies.
+    let inside = a <= view[1] && b <= view[2];
+
+    let prefetch = operands[1]
+        .filter(|_| views[1].is_none() && inside)
+        .map(|input| Prefetch {
+            input,
+            window: TensorType::new(stored[1], &[2, 1, a, b]),
+            view,
+            block: vec![(0, 1), (0, a), (0, b)],
+        });
+
     Ok((
         format!("matmul_{}_f32_{}_{bm}x{bn}x{bk}", lhs.dtype, value),
         spec,
+        prefetch,
     ))
 }
 
 /// TPU GEMMs: the fixed Pallas GEMM kernel, specialized by a spec of the dot's form, its blocks and the
 /// fusion's epilogue.
 impl GemmCodegen for Tpu {
-    /// The kernel's name and spec.
-    type Code = (String, String);
+    /// The kernel's name and spec, and the rhs's first block a kernel before it may start.
+    type Code = (String, String, Option<Prefetch>);
     /// The plan step the fusion runs as: where its outputs are written.
     type Options = StepBase;
 
@@ -734,7 +759,7 @@ impl GemmCodegen for Tpu {
         dot: &Node,
         _: &[bool],
         step: &StepBase,
-    ) -> Result<(String, String), String> {
+    ) -> Result<(String, String, Option<Prefetch>), String> {
         let (epilogue, _) = Epilogue::of(body);
         let ty = |v: Var| body.type_of(v);
         let input = |v: Var| body.inputs().iter().position(|&u| u == v);

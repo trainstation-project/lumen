@@ -130,6 +130,8 @@ compiler_config! {
     neural_engine, set_neural_engine: bool = false;
     /// Row elements a thread keeps in registers between a row kernel's passes.
     row_cache, set_row_cache: usize = 8;
+    /// Have the TPU kernel before a matmul start loading the matmul's first weight block.
+    prefetch_weights, set_prefetch_weights: bool = true;
 }
 
 impl CompilerConfig {

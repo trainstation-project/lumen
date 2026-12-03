@@ -409,7 +409,12 @@ def program(spec):
 
         grid = (batch * lead, mb, nb, kb)
         in_specs = x_specs + y_specs + e_specs
-        pl.emit_pipeline(body, grid=grid, in_specs=in_specs, out_specs=o_specs)(*xs, *[y] * streams, *extra, *outs)
+        # A window the kernel before handed on holds the rhs's (first stream's) first block already.
+        handed = pallas.carried()
+        prefetched = {} if handed is None else {len(parts): handed}
+        pl.emit_pipeline(body, grid=grid, in_specs=in_specs, out_specs=o_specs, prefetched=prefetched)(
+            *xs, *[y] * streams, *extra, *outs
+        )
 
     accumulated = kb > 1 or split
     scratch = [pl.VMEM((bm, bn), "float32") for _ in range(streams)] if accumulated else []

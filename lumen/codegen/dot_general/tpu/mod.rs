@@ -50,7 +50,7 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Option<Kernel>, String> {
         return Ok(None);
     }
 
-    let (kernel, spec) = match &step.primitive {
+    let (kernel, spec, prefetch) = match &step.primitive {
         Primitive::Fusion { body, .. } => {
             let dot = body
                 .nodes()
@@ -71,12 +71,15 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Option<Kernel>, String> {
         )?,
     };
 
-    Ok(Some(Kernel::new(
+    let mut kernel = Kernel::new(
         "lumen.codegen.dot_general.tpu.gemm_kernel",
         kernel,
         spec,
         Rows::Split,
-    )))
+    );
+
+    kernel.prefetch = prefetch;
+    Ok(Some(kernel))
 }
 
 /// How the TPU GEMM reads an operand that is a slice of a value: the `[slabs, rows, columns]` view of the value its

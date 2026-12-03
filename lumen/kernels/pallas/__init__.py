@@ -376,15 +376,19 @@ class Ref:
         return Ref(self.kernel, self.kernel.ref_bitcast(self.var, dtype))
 
 
-def kernel(body, *, scalars, rows, host_rows=None, scratch=(), name="kernel"):
+def kernel(body, *, scalars, rows, host_rows=None, scratch=(), name="kernel", carry_in=None, carry_out=None):
     """``body`` traced as a kernel on a device's memory, lowered to Mosaic:
-    ``body(scalars, [host,] memory, result, *scratch)``. ``scalars`` is an
-    SMEM ref of that many int32s; ``host`` (if ``host_rows``) host bytes
-    copied to the TPU and ``memory`` the device's ``rows`` rows of memory,
-    both ``uint32[n, 1, 128]`` in HBM; ``result`` the memory as the kernel
-    writes it; then a ref of each ``scratch`` (``VMEM``, ``SemaphoreType``).
+    ``body(scalars, [host,] memory, [window, sems,] result, [window, sems,]
+    *scratch)``. ``scalars`` is an SMEM ref of that many int32s; ``host``
+    (if ``host_rows``) host bytes copied to the TPU and ``memory`` the
+    device's ``rows`` rows of memory, both ``uint32[n, 1, 128]`` in HBM;
+    ``result`` the memory as the kernel writes it; then a ref of each
+    ``scratch`` (``VMEM``, ``SemaphoreType``). ``carry_in`` / ``carry_out``
+    (``(dtype, shape)``) add a VMEM window and its two DMA semaphores the
+    kernel before hands this one, after the memory read, or this one hands
+    the kernel after, after the memory written.
     """
-    k = Kernel(scalars, rows, host_rows)
+    k = Kernel(scalars, rows, host_rows, carry_in, carry_out)
     with tracer.tracing(k):
         refs = [Ref(k, v) for v in k.params()]
         refs += [_alloc(k, s) for s in scratch]

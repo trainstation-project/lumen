@@ -200,8 +200,9 @@ def _padded(ref, shape):
 class _Buffered:
     """An operand's HBM ref, its blocks, and its VMEM slots and semaphores."""
 
-    def __init__(self, ref, spec, label, grid):
-        """Validates ``spec`` for ``ref`` and allocates two VMEM slots (one when there is a single step) and their DMA semaphores."""
+    def __init__(self, ref, spec, label, grid, handed=None):
+        """Validates ``spec`` for ``ref`` and allocates two VMEM slots (one when there is a single step) and their DMA
+        semaphores; or, ``handed``, uses the ``(window, sems)`` a kernel before this one filled slot 0 of."""
         from lumen.kernels import pallas as pl
 
         self.ref, self.spec, self.label = ref, spec, label
@@ -237,6 +238,12 @@ class _Buffered:
         self.flat = len(self.sizes) == 1 and self.sizes[0] % (128 * (32 // _bits(ref.dtype))) == 0
         self.single = len(self.sizes) == 1 and not self.flat and math.prod(grid) == 1
         slots = (2 * self.sizes[0],) if self.flat else tuple(self.sizes) if self.single else (2, *self.sizes)
+        if handed is not None:
+            window, sems = handed
+            if self.flat or self.single or tuple(window.shape) != slots:
+                raise ValueError(f"{label}: a handed window must be its two slots {slots}, got {tuple(window.shape)}")
+            self.window, self.sems = window, sems
+            return
         self.window = pl.scratch(pl.VMEM(slots, ref.dtype))
         self.sems = pl.scratch(pl.SemaphoreType.DMA((2,)))
 
@@ -320,11 +327,19 @@ class _Buffered:
         return window.at[tuple(0 if s else slice(None) for s in self.squeezed)]
 
 
-def emit_pipeline(body, *, grid, in_specs, out_specs, labels=None):
+def emit_pipeline(body, *, grid, in_specs, out_specs, labels=None, prefetched=None):
     """``body(*input_blocks, *output_blocks)`` over ``grid``, each a VMEM ref
     of its ``BlockSpec``'s block, copied from and to the HBM refs the
     returned function is called with (``pltpu.emit_pipeline``); ``labels``
-    name those refs in its errors."""
+    name those refs in its errors. ``prefetched`` maps an input's position
+    to the ``(window, sems)`` a kernel before this one started its first
+    block's copy into (slot 0, semaphore 0): the pipeline reads it from
+    there instead of starting that copy (Pallas's ``prefetched_count``).
+    Run once in its kernel, it starts the copy the kernel hands the next
+    kernel (``pallas.handing``) in its last step, once that step's inputs are
+    in."""
+    prefetched = prefetched or {}
+    from lumen.codegen.devices.tpu import pallas as device
     from lumen.kernels import pallas as pl
 
     grid = tuple(grid)
@@ -337,12 +352,15 @@ def emit_pipeline(body, *, grid, in_specs, out_specs, labels=None):
         if steps == 0:
             return
         names = labels or [f"refs[{i}]" for i in range(len(refs))]
-        ins = [_Buffered(r, s, n, grid) for r, s, n in zip(refs, in_specs, names)]
+        ins = [_Buffered(r, s, n, grid, prefetched.get(i)) for i, (r, s, n) in enumerate(zip(refs, in_specs, names))]
         outs = [_Buffered(r, s, n, grid) for r, s, n in zip(refs[len(in_specs) :], out_specs, names[len(in_specs) :])]
         start = [0] * len(grid)
+        hand = device.handing(pl._kernel())
 
-        # Prefetch the first step's input blocks into slot 0.
-        for b in ins:
+        # Prefetch the first step's input blocks into slot 0 (a handed window's is on its way already).
+        for i, b in enumerate(ins):
+            if i in prefetched:
+                continue
             window, sem = b.slot(_scalar(0, "int32"))
             b.copy(b.block(start), window, sem).start()
 
@@ -372,6 +390,13 @@ def emit_pipeline(body, *, grid, in_specs, out_specs, labels=None):
                 def _():
                     """Waits for this step's input block."""
                     b.copy(b.block(index), window, sem).wait()
+
+            if hand is not None:
+
+                @pl.when(last)
+                def _():
+                    """Starts the copy handed to the next kernel, the pipeline's own all in."""
+                    hand()
 
             blocks = [b.view(b.slot(c[1])[0]) for b, c in zip(ins, in_counters)]
             blocks += [b.view(b.slot(c[0])[0]) for b, c in zip(outs, out_counters)]

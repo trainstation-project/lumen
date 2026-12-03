@@ -12,11 +12,13 @@ use crate::graph::Primitive;
 use crate::plan::run::Buffers;
 use crate::plan::{Buffer, Step, StepBase};
 
-/// The raw buffers a TPU step runs on: its TPU, its inputs (then its further outputs) and its output.
+/// The raw buffers a TPU step runs on: its TPU, its inputs (then its further outputs) and its output; and the
+/// buffer whose first block its kernel starts for the next step's (`Kernel::carry_out`).
 pub(crate) struct Pointers {
     pub(crate) index: usize,
     pub(crate) inputs: Vec<*const u8>,
     pub(crate) output: *mut u8,
+    pub(crate) prefetch: Option<*const u8>,
 }
 
 /// A step on a TPU: the step, the kernel it runs, and the Pallas kernel codegen generated for it.
@@ -73,10 +75,17 @@ impl Step for TpuStep {
             .map(|s| buffers.pointer(s).cast_const())
             .collect();
 
+        let prefetch = self
+            .code
+            .as_ref()
+            .and_then(|k| k.carry_out.as_ref())
+            .map(|(_, at)| buffers.pointer(at).cast_const());
+
         let pointers = Pointers {
             index,
             inputs,
             output: buffers.pointer(&self.output),
+            prefetch,
         };
 
         crate::profiler::next_launch(self.label, || self.io_types());

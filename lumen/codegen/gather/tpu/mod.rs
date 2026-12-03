@@ -274,6 +274,8 @@ pub(crate) fn sparse_core(
         host: &[],
         sparse: Some(sparse),
         lowered: None,
+        carry_in: None,
+        carry_out: None,
     };
 
     Tpu::launch(launched).map_err(|e| format!("{}: {e}", step.label))?;

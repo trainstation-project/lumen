@@ -86,6 +86,8 @@ fn copy_tiled(dst: &Tensor, host: &[u8]) {
         host,
         sparse: None,
         lowered: None,
+        carry_in: None,
+        carry_out: None,
     };
 
     Tpu::launch(launched)
@@ -111,6 +113,8 @@ pub(super) fn copy_d2d(dst: &Tensor, src: &Tensor) {
         host: &[],
         sparse: None,
         lowered: None,
+        carry_in: None,
+        carry_out: None,
     };
 
     Tpu::launch(launched)

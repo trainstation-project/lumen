@@ -21,13 +21,35 @@ fn err(e: String) -> PyErr {
 
 #[pymethods]
 impl PyKernel {
-    /// A TensorCore kernel taking `scalars` SMEM int32s, `rows` rows of device memory and optional host rows.
+    /// A TensorCore kernel taking `scalars` SMEM int32s, `rows` rows of device memory and optional host rows; with
+    /// `carry_in` / `carry_out` (`(dtype, shape)`), a VMEM window and its two DMA semaphores carried in from the kernel
+    /// before or out to the kernel after.
     #[new]
-    #[pyo3(signature = (scalars, rows, host_rows = None))]
-    fn new(scalars: usize, rows: usize, host_rows: Option<usize>) -> Self {
-        PyKernel {
-            inner: Kernel::new(scalars, host_rows, rows),
-        }
+    #[pyo3(signature = (scalars, rows, host_rows = None, carry_in = None, carry_out = None))]
+    fn new(
+        scalars: usize,
+        rows: usize,
+        host_rows: Option<usize>,
+        carry_in: Option<(String, Vec<usize>)>,
+        carry_out: Option<(String, Vec<usize>)>,
+    ) -> PyResult<Self> {
+        let ty = |c: &Option<(String, Vec<usize>)>| -> PyResult<Option<TensorType>> {
+            c.as_ref()
+                .map(|(dtype, shape)| Ok(TensorType::new(parse_dtype(dtype)?, shape)))
+                .transpose()
+        };
+
+        let (carry_in, carry_out) = (ty(&carry_in)?, ty(&carry_out)?);
+
+        Ok(PyKernel {
+            inner: Kernel::carrying(
+                scalars,
+                host_rows,
+                rows,
+                carry_in.as_ref(),
+                carry_out.as_ref(),
+            ),
+        })
     }
 
     /// A SparseCore kernel over `mesh` taking HBM refs of the given `(dtype, shape)`s.
@@ -278,6 +300,11 @@ impl PyKernel {
     /// Ends the for body yielding the next carried values; returns the loop results.
     fn end_for(&mut self, results: Vec<Var>) -> PyResult<Vec<Var>> {
         self.inner.end_for(&results).map_err(err)
+    }
+
+    /// Whether no control-flow region is open: code traced now runs once.
+    fn is_closed(&self) -> bool {
+        self.inner.is_closed()
     }
 
     /// The kernel as Mosaic MLIR text named `name`.
