@@ -53,7 +53,6 @@ fn malloc(index: usize, nbytes: usize) -> NonNull<u8> {
 #[cfg(lumen_cuda_linked)]
 unsafe fn free(index: usize, ptr: NonNull<u8>) {
     CUDA.set_device(index);
-
     unsafe { ffi::cudaFree(ptr.as_ptr().cast()) };
 }
 

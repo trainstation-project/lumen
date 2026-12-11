@@ -16,12 +16,8 @@ fn cpu_is_always_available() {
     );
 }
 
-/// `allocator_for` returns the same allocator for repeated calls on every available device.
-#[test]
-fn every_device_has_one_shared_allocator() {
-    use std::sync::Arc;
-
-    // Other TPU tests need the whole device.
+/// Runs `test` on every available device, holding the TPU so other TPU tests don't share it.
+fn each_device(test: impl Fn(Device)) {
     #[cfg(lumen_tpu_linked)]
     let _one = crate::device::tpu::ONE_AT_A_TIME
         .lock()
@@ -36,16 +32,34 @@ fn every_device_has_one_shared_allocator() {
     ];
 
     for device in devices.into_iter().filter(|d| d.check().is_ok()) {
+        test(device);
+    }
+}
+
+/// `allocator_for` returns the same allocator for repeated calls on every available device.
+#[test]
+fn every_device_has_one_shared_allocator() {
+    each_device(|device| {
         let (a, b) = (
             allocator_for(device).unwrap(),
             allocator_for(device).unwrap(),
         );
 
-        assert!(Arc::ptr_eq(&a, &b), "{device}");
-        let ptr = a.allocate(64, ALIGNMENT);
+        assert!(std::sync::Arc::ptr_eq(&a, &b), "{device}");
+    });
+}
 
-        unsafe { a.deallocate(ptr, 64, ALIGNMENT) };
-    }
+/// Every device's allocations start at the alignment they ask for.
+#[test]
+fn allocations_are_aligned() {
+    each_device(|device| {
+        let allocator = allocator_for(device).unwrap();
+        let ptr = allocator.allocate(256, ALIGNMENT);
+
+        assert_eq!(ptr.as_ptr().addr() % ALIGNMENT, 0, "{device}");
+
+        unsafe { allocator.deallocate(ptr, 256, ALIGNMENT) };
+    });
 }
 
 /// `Storage` can move to another thread.

@@ -3,20 +3,6 @@
 use crate::allocator::ALIGNMENT;
 use crate::{Allocator, CpuAllocator};
 
-/// Host allocations start on a 64-byte boundary at least.
-#[test]
-fn allocation_is_64_byte_aligned() {
-    let data = CpuAllocator.allocate(256, ALIGNMENT);
-
-    assert_eq!(
-        data.as_ptr() as usize % 64,
-        0,
-        "pointer must be 64-byte aligned"
-    );
-
-    unsafe { CpuAllocator.deallocate(data, 256, ALIGNMENT) };
-}
-
 /// Allocated host bytes can be written and read back.
 #[test]
 fn can_write_and_read_back_through_the_pointer() {
