@@ -1,6 +1,5 @@
 //! CUDA allocator tests, run only with CUDA linked and a GPU present.
 
-use crate::allocator::allocator_for;
 use crate::allocator::{ALIGNMENT, CudaAllocator};
 use crate::{Allocator, Device, Storage};
 
