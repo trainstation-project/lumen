@@ -1,5 +1,8 @@
 //! `Region`, the first-fit sub-allocator the accelerator backends carve their tensors from.
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::BTreeMap;
 use std::ptr::NonNull;
 use std::sync::Mutex;

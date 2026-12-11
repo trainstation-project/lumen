@@ -1,5 +1,8 @@
 //! CUDA allocator: hands out blocks of one `cudaMalloc`ed static region per device.
 
+#[cfg(all(test, lumen_cuda_linked))]
+mod tests;
+
 #[cfg(lumen_cuda_linked)]
 use std::collections::HashMap;
 #[cfg(lumen_cuda_linked)]

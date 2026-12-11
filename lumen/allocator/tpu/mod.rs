@@ -1,5 +1,8 @@
 //! TPU allocator: one runtime buffer per device holds every tensor, addressed in 512-byte rows.
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;

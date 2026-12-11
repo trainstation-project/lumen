@@ -1,5 +1,8 @@
 //! Host allocator: heap memory, at least 64-byte aligned, with optional memory profiling.
 
+#[cfg(test)]
+mod tests;
+
 use std::alloc::{self, Layout};
 use std::collections::BTreeSet;
 use std::ptr::NonNull;

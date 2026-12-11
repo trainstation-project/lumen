@@ -1,4 +1,8 @@
 //! Metal allocator: one lazily reserved Metal heap carved into placed buffers, plus zeroed scratch buffers.
+
+#[cfg(all(test, lumen_mps_linked))]
+mod tests;
+
 #[cfg(lumen_mps_linked)]
 use std::ptr::NonNull;
 #[cfg(lumen_mps_linked)]
