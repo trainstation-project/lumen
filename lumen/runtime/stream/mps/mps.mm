@@ -8,12 +8,14 @@
 
 #include "mps.h"
 
+id<MTLDevice> lumen_mps_device(void);
+
 extern "C" {
 void *lumen_mps_stream_queue(void) {
     static id<MTLCommandQueue> queue = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        queue = [MTLCreateSystemDefaultDevice() newCommandQueue];
+        queue = [lumen_mps_device() newCommandQueue];
     });
     return (__bridge void *)queue;
 }

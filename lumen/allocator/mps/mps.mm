@@ -1,21 +1,10 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
-#include <mach/vm_page_size.h>
-
 #include <map>
 #include <mutex>
 
-static id<MTLDevice> lumen_default_device(void) {
-    static id<MTLDevice> device = nil;
-    static dispatch_once_t once;
-
-    dispatch_once(&once, ^{
-        device = MTLCreateSystemDefaultDevice();
-    });
-
-    return device;
-}
+id<MTLDevice> lumen_mps_device(void);
 
 static std::map<char *, id<MTLBuffer> __strong> g_buffers;
 static std::mutex g_buffers_mu;
@@ -40,37 +29,13 @@ id<MTLBuffer> lumen_mps_buffer(const void *ptr, size_t *offset) {
 }
 
 extern "C" {
-int lumen_mps_available(void) { return lumen_default_device() != nil ? 1 : 0; }
-
 void *lumen_mps_buffer_pointer(const void *ptr, size_t *offset) {
     return (__bridge void *)lumen_mps_buffer(ptr, offset);
 }
 
-typedef struct {
-    size_t alignment;
-    size_t page_size;
-    size_t max_buffer_length;
-    size_t recommended_max_working_set;
-} lumen_mps_limits_t;
-
-int lumen_mps_limits(lumen_mps_limits_t *out) {
-    id<MTLDevice> device = lumen_default_device();
-    if (device == nil) {
-        return 0;
-    }
-
-    MTLResourceOptions options = MTLResourceStorageModeShared | MTLResourceCPUCacheModeDefaultCache;
-    out->alignment = [device heapBufferSizeAndAlignWithLength:1 options:options].align;
-    out->page_size = vm_page_size;
-    out->max_buffer_length = device.maxBufferLength;
-    out->recommended_max_working_set = (size_t)device.recommendedMaxWorkingSetSize;
-
-    return 1;
-}
-
 void *lumen_mps_alloc(size_t nbytes) {
     @autoreleasepool {
-        id<MTLDevice> device = lumen_default_device();
+        id<MTLDevice> device = lumen_mps_device();
         if (device == nil) {
             return nullptr;
         }

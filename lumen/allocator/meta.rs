@@ -1,5 +1,5 @@
-use std::ptr::NonNull;
 use super::Allocator;
+use std::ptr::NonNull;
 
 pub struct MetaAllocator;
 

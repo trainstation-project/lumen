@@ -1,31 +1,24 @@
-//! The MPS (Apple Metal) device backend.
-
 use super::DeviceBackend;
 
-/// Metal availability probe from the Objective-C runtime shim.
 #[cfg(lumen_mps_linked)]
 mod ffi {
     unsafe extern "C" {
-        pub fn lumen_mps_available() -> i32;
+        pub fn lumen_mps_available() -> bool;
     }
 }
 
-/// The Metal backend: at most one device.
 pub struct Mps;
-/// Shared handle to the MPS backend.
 pub static MPS: &dyn DeviceBackend = &Mps;
 
 impl DeviceBackend for Mps {
-    /// Returns `"mps"`.
     fn name(&self) -> &'static str {
         "mps"
     }
 
-    /// One if a Metal device is present and lumen was built with Metal, else zero.
     fn device_count(&self) -> usize {
         #[cfg(lumen_mps_linked)]
         {
-            usize::from(unsafe { ffi::lumen_mps_available() != 0 })
+            usize::from(unsafe { ffi::lumen_mps_available() })
         }
 
         #[cfg(not(lumen_mps_linked))]

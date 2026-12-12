@@ -124,7 +124,8 @@ fn build_mps_shim() {
         return;
     }
 
-    println!("cargo:rerun-if-changed=lumen/allocator/mps/mps_shim.mm");
+    println!("cargo:rerun-if-changed=lumen/device/mps/mps.mm");
+    println!("cargo:rerun-if-changed=lumen/allocator/mps/mps.mm");
     println!("cargo:rerun-if-changed=lumen/runtime/stream/mps/mps.mm");
     println!("cargo:rerun-if-changed=lumen/runtime/stream/mps/mps.h");
     println!("cargo:rerun-if-changed=lumen/runtime/kernel/mps.mm");
@@ -141,7 +142,8 @@ fn build_mps_shim() {
     );
 
     cc::Build::new()
-        .file("lumen/allocator/mps/mps_shim.mm")
+        .file("lumen/device/mps/mps.mm")
+        .file("lumen/allocator/mps/mps.mm")
         .file("lumen/runtime/stream/mps/mps.mm")
         .file("lumen/runtime/kernel/mps.mm")
         .file("lumen/graph_compiler/passes/apple_neural_engine/coreml.mm")
