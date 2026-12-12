@@ -1,5 +1,3 @@
-//! CUDA allocator: hands out blocks of one `cudaMalloc`ed static region per device.
-
 #[cfg(all(test, lumen_cuda_linked))]
 mod tests;
 
@@ -20,7 +18,6 @@ use crate::device::Device;
 #[cfg(lumen_cuda_linked)]
 use crate::device::cuda::CUDA;
 
-/// Raw CUDA runtime allocation entry points.
 #[cfg(lumen_cuda_linked)]
 mod ffi {
     use std::ffi::c_void;
@@ -32,31 +29,6 @@ mod ffi {
     }
 }
 
-/// `cudaMalloc`s `nbytes` on device `index`, panicking when it fails.
-#[cfg(lumen_cuda_linked)]
-fn malloc(index: usize, nbytes: usize) -> NonNull<u8> {
-    CUDA.set_device(index);
-    let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
-    let err = unsafe { ffi::cudaMalloc(&mut ptr, nbytes) };
-
-    NonNull::new(ptr.cast())
-        .filter(|_| err == 0)
-        .unwrap_or_else(|| {
-            panic!("CUDA out of memory: failed to allocate {nbytes} bytes on cuda:{index}")
-        })
-}
-
-/// Frees a `malloc`ed device pointer on device `index`.
-///
-/// # Safety
-/// `ptr` is a `malloc` of device `index`'s, not yet freed.
-#[cfg(lumen_cuda_linked)]
-unsafe fn free(index: usize, ptr: NonNull<u8>) {
-    CUDA.set_device(index);
-    unsafe { ffi::cudaFree(ptr.as_ptr().cast()) };
-}
-
-/// Allocator for one CUDA device, sub-allocating a lazily reserved static region.
 #[cfg(lumen_cuda_linked)]
 pub struct CudaAllocator {
     index: usize,
@@ -65,7 +37,6 @@ pub struct CudaAllocator {
 
 #[cfg(lumen_cuda_linked)]
 impl CudaAllocator {
-    /// Allocator for device `index` whose region reserves `capacity` bytes on first use.
     pub fn new(index: usize, capacity: usize) -> Self {
         CudaAllocator {
             index,
@@ -78,9 +49,22 @@ impl CudaAllocator {
 impl Allocator for CudaAllocator {
     /// Takes a block of the device's region at `alignment`, held by a CUDA graph capturing now.
     fn allocate(&self, nbytes: usize, alignment: usize) -> NonNull<u8> {
-        let ptr = self
-            .region
-            .take(nbytes, alignment, |n| malloc(self.index, n), || {});
+        let reserve = |n| {
+            CUDA.set_device(self.index);
+            let mut ptr = std::ptr::null_mut();
+            let err = unsafe { ffi::cudaMalloc(&mut ptr, n) };
+
+            NonNull::new(ptr.cast())
+                .filter(|_| err == 0)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "CUDA out of memory: failed to allocate {n} bytes on cuda:{}",
+                        self.index
+                    )
+                })
+        };
+
+        let ptr = self.region.take(nbytes, alignment, reserve, || {});
 
         if GRAPHS.load(Ordering::Acquire) > 0
             && let Some(held) = holds().get_mut(&self.index)
@@ -112,7 +96,8 @@ impl Allocator for CudaAllocator {
 impl Drop for CudaAllocator {
     fn drop(&mut self) {
         if let Some(base) = self.region.base() {
-            unsafe { free(self.index, base) }
+            CUDA.set_device(self.index);
+            unsafe { ffi::cudaFree(base.as_ptr().cast()) };
         }
     }
 }

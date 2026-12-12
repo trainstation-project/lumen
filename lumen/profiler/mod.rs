@@ -223,11 +223,6 @@ pub fn is_enabled() -> bool {
     flags() != 0
 }
 
-/// True when the session records memory events.
-pub(crate) fn memory_enabled() -> bool {
-    flags() & MEMORY != 0
-}
-
 /// True when the session times kernels on `device`.
 #[cfg_attr(
     not(any(lumen_mps_linked, lumen_cupti_linked, lumen_tpu_linked)),
