@@ -52,4 +52,15 @@ fn the_allocator_is_one_metal_buffer() {
     let b = allocator.allocate(1000, ALIGNMENT);
     assert_eq!(a.as_ptr().addr() % ALIGNMENT, 0);
     assert_eq!(b.as_ptr().addr() - a.as_ptr().addr(), 1024);
+
+    unsafe extern "C" {
+        fn lumen_mps_buffer_pointer(ptr: *const u8, offset: *mut usize) -> usize;
+    }
+
+    // Kernels bind each block as the one buffer at the block's offset.
+    let (mut at_a, mut at_b) = (0, 0);
+    let buffer_a = unsafe { lumen_mps_buffer_pointer(a.as_ptr(), &mut at_a) };
+    let buffer_b = unsafe { lumen_mps_buffer_pointer(b.as_ptr(), &mut at_b) };
+    assert_ne!(buffer_a, 0);
+    assert_eq!((buffer_a, at_b - at_a), (buffer_b, 1024));
 }
