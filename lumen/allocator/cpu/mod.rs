@@ -8,26 +8,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::Allocator;
 use crate::device::Device;
 
-/// Smallest alignment of a host block: a cache line.
 const MIN_ALIGNMENT: usize = 64;
 
-/// Allocates host memory from the global Rust allocator.
 pub struct CpuAllocator;
 
 static CPU_ALLOCATOR: CpuAllocator = CpuAllocator;
-/// Bytes currently allocated.
 static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
 
 impl CpuAllocator {
-    /// Shared CPU allocator instance.
     pub fn get() -> &'static dyn Allocator {
         &CPU_ALLOCATOR
     }
 }
 
 impl Allocator for CpuAllocator {
-    /// Returns memory aligned to `alignment` (at least 64 bytes); zero-byte requests get a dangling aligned
-    /// pointer.
     fn allocate(&self, nbytes: usize, alignment: usize) -> NonNull<u8> {
         let layout = layout(nbytes, alignment);
 
@@ -45,7 +39,6 @@ impl Allocator for CpuAllocator {
         ptr
     }
 
-    /// Frees the block and reports it to the profiler.
     unsafe fn deallocate(&self, ptr: NonNull<u8>, nbytes: usize, alignment: usize) {
         if nbytes == 0 {
             return;
@@ -59,7 +52,6 @@ impl Allocator for CpuAllocator {
     }
 }
 
-/// The layout of a block of `nbytes` at `alignment`, at least `MIN_ALIGNMENT`.
 fn layout(nbytes: usize, alignment: usize) -> Layout {
     Layout::from_size_align(nbytes, alignment.max(MIN_ALIGNMENT))
         .expect("invalid allocation layout")

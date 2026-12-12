@@ -1,9 +1,6 @@
-//! Tests of the host heap allocator.
-
 use crate::allocator::ALIGNMENT;
 use crate::{Allocator, CpuAllocator};
 
-/// Allocated host bytes can be written and read back.
 #[test]
 fn can_write_and_read_back_through_the_pointer() {
     let data = CpuAllocator.allocate(64, ALIGNMENT);
@@ -21,7 +18,6 @@ fn can_write_and_read_back_through_the_pointer() {
     }
 }
 
-/// A zero-byte allocation yields an aligned pointer that can be freed.
 #[test]
 fn zero_byte_allocation_is_safe() {
     let data = CpuAllocator.allocate(0, ALIGNMENT);
@@ -30,7 +26,6 @@ fn zero_byte_allocation_is_safe() {
     unsafe { CpuAllocator.deallocate(data, 0, ALIGNMENT) };
 }
 
-/// Allocating and freeing sizes up to 2 KiB many times stays sound.
 #[test]
 fn repeated_alloc_and_free_cycles_do_not_crash() {
     for i in 0..100 {
