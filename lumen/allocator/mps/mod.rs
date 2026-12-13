@@ -22,7 +22,6 @@ pub(crate) struct Scratch(NonNull<u8>);
 
 #[cfg(lumen_mps_linked)]
 impl Scratch {
-    /// Allocates `nbytes` of zeroed Metal memory, or `None` when Metal cannot allocate it.
     pub(crate) fn zeroed(nbytes: usize) -> Option<Self> {
         let data = NonNull::new(unsafe { lumen_mps_alloc(nbytes) })?;
         unsafe { std::ptr::write_bytes(data.as_ptr(), 0, nbytes) };
@@ -36,7 +35,6 @@ impl Scratch {
 
 #[cfg(lumen_mps_linked)]
 impl Drop for Scratch {
-    /// Frees the buffer.
     fn drop(&mut self) {
         unsafe { lumen_mps_free(self.0.as_ptr()) }
     }
