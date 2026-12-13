@@ -15,6 +15,12 @@ pub struct CpuAllocator;
 static CPU_ALLOCATOR: CpuAllocator = CpuAllocator;
 static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
 
+fn layout(nbytes: usize, alignment: usize) -> Layout {
+    let alignment = alignment.max(MIN_ALIGNMENT);
+    let layout = Layout::from_size_align(nbytes, alignment);
+    layout.expect("invalid allocation layout")
+}
+
 impl CpuAllocator {
     pub fn get() -> &'static dyn Allocator {
         &CPU_ALLOCATOR
@@ -50,9 +56,4 @@ impl Allocator for CpuAllocator {
 
         unsafe { alloc::dealloc(ptr.as_ptr(), layout(nbytes, alignment)) }
     }
-}
-
-fn layout(nbytes: usize, alignment: usize) -> Layout {
-    Layout::from_size_align(nbytes, alignment.max(MIN_ALIGNMENT))
-        .expect("invalid allocation layout")
 }
