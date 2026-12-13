@@ -25,7 +25,7 @@ pub use meta::MetaAllocator;
 #[cfg(lumen_mps_linked)]
 pub use mps::MpsAllocator;
 #[cfg(lumen_mps_linked)]
-pub(crate) use mps::Scratch;
+pub(crate) use mps::zeroed;
 #[cfg(any(lumen_mps_linked, lumen_cuda_linked, lumen_tpu_linked, test))]
 pub(crate) use region::Region;
 #[cfg(lumen_tpu_linked)]

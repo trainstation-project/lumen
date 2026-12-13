@@ -3,7 +3,7 @@
 //! kernels (host waits) beside the generated ones.
 
 use super::unsupported;
-use crate::allocator::Scratch;
+use crate::allocator::{DataPtr, zeroed};
 use crate::autotune::{KernelStep, Timer};
 use crate::codegen::elementwise::mps::Tunable;
 use crate::codegen::kernel::Runner;
@@ -337,7 +337,7 @@ const MOST_COPIES: usize = 256;
 
 /// Zeroed device memory holding rotated input copies, the outputs and scratch for a timed step.
 pub(crate) struct TimerBuffers {
-    _memory: Scratch,
+    _memory: DataPtr,
     /// Per copy, the input pointers followed by the extra output pointers.
     copies: Vec<Vec<*const u8>>,
     output: *mut u8,
@@ -398,7 +398,7 @@ impl TimerBuffers {
         let mut copies = COLD_BYTES.div_ceil(read).clamp(2, MOST_COPIES);
 
         let memory = loop {
-            match Scratch::zeroed(read * copies + written + scratch) {
+            match zeroed(read * copies + written + scratch) {
                 Some(memory) => break memory,
                 None if copies > 1 => copies /= 2,
                 None => return None,

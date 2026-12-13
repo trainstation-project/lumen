@@ -7,7 +7,7 @@ use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};
 
 #[cfg(lumen_mps_linked)]
-use super::{Allocator, Region};
+use super::{ALIGNMENT, Allocator, DataPtr, Region};
 #[cfg(lumen_mps_linked)]
 use crate::device::Device;
 
@@ -18,26 +18,10 @@ unsafe extern "C" {
 }
 
 #[cfg(lumen_mps_linked)]
-pub(crate) struct Scratch(NonNull<u8>);
-
-#[cfg(lumen_mps_linked)]
-impl Scratch {
-    pub(crate) fn zeroed(nbytes: usize) -> Option<Self> {
-        let data = NonNull::new(unsafe { lumen_mps_alloc(nbytes) })?;
-        unsafe { std::ptr::write_bytes(data.as_ptr(), 0, nbytes) };
-        Some(Scratch(data))
-    }
-
-    pub(crate) fn as_ptr(&self) -> *mut u8 {
-        self.0.as_ptr()
-    }
-}
-
-#[cfg(lumen_mps_linked)]
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        unsafe { lumen_mps_free(self.0.as_ptr()) }
-    }
+fn reserve(nbytes: usize) -> NonNull<u8> {
+    let ptr = unsafe { lumen_mps_alloc(nbytes) };
+    let ptr = NonNull::new(ptr);
+    ptr.unwrap_or_else(|| panic!("Metal out of memory: failed to allocate {nbytes} bytes"))
 }
 
 #[cfg(lumen_mps_linked)]
@@ -57,11 +41,6 @@ impl MpsAllocator {
 #[cfg(lumen_mps_linked)]
 impl Allocator for MpsAllocator {
     fn allocate(&self, nbytes: usize, alignment: usize) -> NonNull<u8> {
-        let reserve = |n| {
-            NonNull::new(unsafe { lumen_mps_alloc(n) })
-                .unwrap_or_else(|| panic!("Metal out of memory: failed to allocate {n} bytes"))
-        };
-
         self.region.take(
             nbytes,
             alignment,
@@ -85,8 +64,29 @@ impl Drop for MpsAllocator {
 }
 
 #[cfg(lumen_mps_linked)]
-pub(super) fn allocator() -> Arc<dyn Allocator> {
-    static ALLOCATOR: OnceLock<Arc<dyn Allocator>> = OnceLock::new();
+fn shared() -> &'static Arc<MpsAllocator> {
+    static ALLOCATOR: OnceLock<Arc<MpsAllocator>> = OnceLock::new();
     let capacity = super::config::static_allocator_bytes();
-    Arc::clone(ALLOCATOR.get_or_init(|| Arc::new(MpsAllocator::new(capacity))))
+    ALLOCATOR.get_or_init(|| Arc::new(MpsAllocator::new(capacity)))
+}
+
+#[cfg(lumen_mps_linked)]
+pub(super) fn allocator() -> Arc<dyn Allocator> {
+    shared().clone()
+}
+
+#[cfg(lumen_mps_linked)]
+pub(crate) fn zeroed(nbytes: usize) -> Option<DataPtr> {
+    let allocator = shared();
+    let ptr = allocator.region.try_take(nbytes, ALIGNMENT, reserve)?;
+
+    unsafe {
+        ptr.write_bytes(0, nbytes);
+        Some(DataPtr::from_raw_parts(
+            ptr,
+            nbytes,
+            ALIGNMENT,
+            allocator.clone(),
+        ))
+    }
 }
