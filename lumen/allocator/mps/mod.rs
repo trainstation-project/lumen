@@ -64,15 +64,10 @@ impl Drop for MpsAllocator {
 }
 
 #[cfg(lumen_mps_linked)]
-fn shared() -> &'static Arc<MpsAllocator> {
+pub(super) fn shared() -> &'static Arc<MpsAllocator> {
     static ALLOCATOR: OnceLock<Arc<MpsAllocator>> = OnceLock::new();
     let capacity = super::config::static_allocator_bytes();
     ALLOCATOR.get_or_init(|| Arc::new(MpsAllocator::new(capacity)))
-}
-
-#[cfg(lumen_mps_linked)]
-pub(super) fn allocator() -> Arc<dyn Allocator> {
-    shared().clone()
 }
 
 #[cfg(lumen_mps_linked)]

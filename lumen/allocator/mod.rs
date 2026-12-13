@@ -62,7 +62,7 @@ pub fn allocator_for(device: Device) -> Result<Arc<dyn Allocator>, String> {
         Device::Cpu(_) => Arc::clone(CPU.get_or_init(|| Arc::new(CpuAllocator))),
         Device::Meta(_) => Arc::clone(META.get_or_init(|| Arc::new(MetaAllocator))),
         #[cfg(lumen_mps_linked)]
-        Device::Mps(_) => mps::allocator(),
+        Device::Mps(_) => mps::shared().clone(),
         #[cfg(lumen_cuda_linked)]
         Device::Cuda(index) => cuda::allocator(index),
         #[cfg(lumen_tpu_linked)]
