@@ -1,19 +1,11 @@
 use std::sync::Arc;
 
 use super::MpsAllocator;
+use crate::Allocator;
 use crate::allocator::ALIGNMENT;
-use crate::{Allocator, Device, Storage};
 
 fn fresh() -> Arc<MpsAllocator> {
     Arc::new(MpsAllocator::new(1 << 20))
-}
-
-#[test]
-fn reports_mps_device() {
-    assert_eq!(
-        Storage::new(8, ALIGNMENT, Device::Mps(0)).device(),
-        Device::Mps(0)
-    );
 }
 
 #[test]

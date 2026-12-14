@@ -1,11 +1,15 @@
 //! TPU host/device copies; device memory holds tensors in the TPU tiled layout.
 
+#[cfg(test)]
+mod tests;
+
 use std::ptr::NonNull;
 
-use crate::allocator::tpu::ROW;
+use crate::allocator::tpu::{ROW, allocated};
 use crate::codegen::devices::tpu::Tpu;
 use crate::device::Device;
 use crate::device::tpu::layout::{Layout, alignment};
+use crate::device::tpu::{error, ffi};
 use crate::graph::TensorType;
 use crate::runtime::kernel::Launch as _;
 use crate::runtime::kernel::tpu::TpuLaunch;
@@ -140,9 +144,40 @@ pub(super) fn copy_d2h(dst: &Tensor, src: &Tensor) {
     let layout = layout(src);
     let mut memory = vec![0u8; layout.bytes()];
 
-    crate::allocator::tpu::copy_to_host(index, ptr, &mut memory)
+    copy_to_host(index, ptr, &mut memory)
         .unwrap_or_else(|e| panic!("copying {nbytes} bytes from tpu:{index} failed: {e}"));
 
     let dst = unsafe { std::slice::from_raw_parts_mut(dst.data_ptr(), nbytes) };
     layout.untile(&memory, dst);
+}
+
+/// Copies `dst.len()` bytes at `ptr` on TPU `index` into `dst`.
+fn copy_to_host(index: usize, ptr: NonNull<u8>, dst: &mut [u8]) -> Result<(), String> {
+    let allocator = allocated(index)?;
+    let (offset, size) = (allocator.offset(ptr.as_ptr()), allocator.size());
+
+    if offset.checked_add(dst.len()).is_none_or(|end| end > size) {
+        return Err(format!(
+            "{} bytes at offset {offset} are outside tpu:{index}'s {size}",
+            dst.len()
+        ));
+    }
+
+    // Held across the read: a run swaps the buffer.
+    let buffer = allocator.lock();
+
+    let failed = unsafe {
+        ffi::lumen_tpu_read(
+            buffer.as_ptr(),
+            size,
+            offset,
+            dst.as_mut_ptr().cast(),
+            dst.len(),
+        )
+    };
+
+    match failed {
+        0 => Ok(()),
+        _ => Err(error()),
+    }
 }
