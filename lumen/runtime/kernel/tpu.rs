@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::Launch;
@@ -769,6 +770,27 @@ pub(crate) fn run(index: usize, launches: &[Lowered], host: &[u8]) -> Result<(),
 
     crate::profiler::tpu::ran(index, launches.len());
 
-    crate::allocator::tpu::run(index, executable.0, &scalars, host)
-        .map_err(|e| format!("{}: {e}", what()))
+    let allocator = crate::allocator::tpu::allocated(index)?;
+    let mut buffer = allocator.lock();
+    let mut region = buffer.as_ptr();
+
+    let failed = unsafe {
+        ffi::lumen_tpu_run(
+            executable.0,
+            index as i32,
+            scalars.as_ptr(),
+            scalars.len(),
+            host.as_ptr().cast(),
+            host.len(),
+            &mut region,
+        )
+    };
+
+    // The run donates the buffer and hands back its output as the new region.
+    *buffer = NonNull::new(region).expect("a run's result is the region");
+
+    match failed {
+        0 => Ok(()),
+        _ => Err(format!("{}: {}", what(), error())),
+    }
 }

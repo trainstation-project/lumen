@@ -16,7 +16,7 @@ static SESSION: Mutex<Option<Launches>> = Mutex::new(None);
 /// Waits for every TPU to go idle, then starts the device profiler.
 pub(crate) fn start() -> Result<(), String> {
     for index in 0..TPU.device_count() {
-        crate::allocator::tpu::wait(index)?;
+        crate::runtime::stream::tpu::wait(index)?;
     }
 
     if unsafe { ffi::lumen_tpu_profiler_start() } != 0 {
@@ -60,7 +60,7 @@ pub(crate) fn stop(name_of: impl Fn(u64) -> Option<String>) -> Result<(), String
     devices.dedup();
 
     for &index in &devices {
-        crate::allocator::tpu::wait(index)?;
+        crate::runtime::stream::tpu::wait(index)?;
     }
 
     let (mut data, mut size) = (std::ptr::null(), 0);

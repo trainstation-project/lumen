@@ -1,9 +1,10 @@
-//! The TPU stream, synchronized through the TPU allocator, and the batches its launches collect in to run as one
+//! The TPU stream, synchronized on the device's buffer, and the batches its launches collect in to run as one
 //! executable.
 
 use std::cell::RefCell;
 
 use super::Stream;
+use crate::device::tpu::{error, ffi};
 use crate::runtime::kernel::tpu::{Lowered, run};
 
 /// lumen's stream on TPU device `index`.
@@ -14,7 +15,19 @@ pub struct TpuStream {
 impl Stream for TpuStream {
     /// Blocks until the TPU's queued work finishes, panicking if the wait fails.
     fn synchronize(&self) {
-        crate::allocator::tpu::wait(self.index).unwrap_or_else(|e| panic!("{e}"))
+        wait(self.index).unwrap_or_else(|e| panic!("{e}"))
+    }
+}
+
+/// Blocks until TPU `index`'s queued work finishes; a no-op when it has no allocator.
+pub(crate) fn wait(index: usize) -> Result<(), String> {
+    let Ok(allocator) = crate::allocator::tpu::allocated(index) else {
+        return Ok(());
+    };
+
+    match unsafe { ffi::lumen_tpu_wait(allocator.lock().as_ptr()) } {
+        0 => Ok(()),
+        _ => Err(error()),
     }
 }
 

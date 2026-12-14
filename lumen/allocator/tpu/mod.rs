@@ -87,42 +87,6 @@ impl TpuAllocator {
 
         ptrs.iter().map(row).collect()
     }
-
-    fn run(&self, executable: *mut c_void, scalars: &[i32], host: &[u8]) -> Result<(), String> {
-        let mut buffer = self.lock();
-        let mut region = buffer.as_ptr();
-
-        let failed = unsafe {
-            ffi::lumen_tpu_run(
-                executable,
-                self.index as i32,
-                scalars.as_ptr(),
-                scalars.len(),
-                host.as_ptr().cast(),
-                host.len(),
-                &mut region,
-            )
-        };
-
-        *buffer = NonNull::new(region).expect("a run's result is the region");
-
-        match failed {
-            0 => Ok(()),
-            _ => Err(error()),
-        }
-    }
-
-    fn wait(&self) -> Result<(), String> {
-        match unsafe { ffi::lumen_tpu_wait(self.lock().as_ptr()) } {
-            0 => Ok(()),
-            _ => Err(error()),
-        }
-    }
-
-    fn ready_event(&self) -> Result<NonNull<c_void>, String> {
-        let event = unsafe { ffi::lumen_tpu_ready_event(self.lock().as_ptr()) };
-        NonNull::new(event).ok_or_else(error)
-    }
 }
 
 impl Allocator for TpuAllocator {
@@ -150,25 +114,8 @@ pub(crate) fn allocated(index: usize) -> Result<Arc<TpuAllocator>, String> {
     allocator.ok_or_else(|| format!("nothing is allocated on tpu:{index}"))
 }
 
-pub(crate) fn run(
-    index: usize,
-    executable: *mut c_void,
-    scalars: &[i32],
-    host: &[u8],
-) -> Result<(), String> {
-    allocated(index)?.run(executable, scalars, host)
-}
-
 pub(crate) fn rows_of(index: usize, ptrs: &[*const u8]) -> Result<Vec<i32>, String> {
     allocated(index)?.rows_of(ptrs)
-}
-
-pub(crate) fn wait(index: usize) -> Result<(), String> {
-    allocated(index).map_or(Ok(()), |a| a.wait())
-}
-
-pub(crate) fn ready_event(index: usize) -> Result<Option<NonNull<c_void>>, String> {
-    allocated(index).map_or(Ok(None), |a| a.ready_event().map(Some))
 }
 
 pub(crate) fn rows(index: usize) -> Result<usize, String> {

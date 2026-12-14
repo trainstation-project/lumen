@@ -62,10 +62,13 @@ impl Event for TpuEvent {
         self.release();
         crate::runtime::stream::tpu::flush(self.index)?;
 
-        let Some(ready) = crate::allocator::tpu::ready_event(self.index)? else {
+        let Ok(allocator) = crate::allocator::tpu::allocated(self.index) else {
             self.marks = Some(Recorded::now());
             return Ok(());
         };
+
+        let ready = unsafe { ffi::lumen_tpu_ready_event(allocator.lock().as_ptr()) };
+        let ready = NonNull::new(ready).ok_or_else(error)?;
 
         let marks = Arc::new(Recorded::default());
         // The callback owns one reference to the marks; reclaim it if registration fails.
