@@ -1,4 +1,5 @@
-use crate::allocator::{ALIGNMENT, CudaAllocator};
+use super::CudaAllocator;
+use crate::allocator::ALIGNMENT;
 use crate::{Allocator, Device, Storage};
 
 macro_rules! require_cuda {

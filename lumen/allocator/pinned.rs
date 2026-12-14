@@ -5,7 +5,8 @@ use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};
 
 use super::config::PINNED_ALLOCATOR_BYTES;
-use super::{Allocator, CpuAllocator, Region};
+use super::cpu::CpuAllocator;
+use super::{Allocator, Region};
 use crate::device::Device;
 
 /// Host allocator handing out blocks of one `cudaHostAlloc`ed range, reserved on first use; a block that

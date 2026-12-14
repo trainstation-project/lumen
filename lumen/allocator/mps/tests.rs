@@ -1,6 +1,7 @@
 //! Metal allocator tests, run only when a Metal device is present.
 
-use crate::allocator::{ALIGNMENT, MpsAllocator};
+use super::MpsAllocator;
+use crate::allocator::ALIGNMENT;
 use crate::{Allocator, Device, Storage};
 
 /// Returns from the test early when Metal is unavailable.

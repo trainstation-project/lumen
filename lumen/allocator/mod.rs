@@ -1,9 +1,9 @@
 pub mod config;
-mod cpu;
+pub(crate) mod cpu;
 pub(crate) mod cuda;
 mod data_ptr;
-mod meta;
-mod mps;
+pub(crate) mod meta;
+pub(crate) mod mps;
 #[cfg(lumen_cuda_linked)]
 pub(crate) mod pinned;
 mod region;
@@ -13,17 +13,9 @@ mod tests;
 pub(crate) mod tpu;
 
 pub use config::ALIGNMENT;
-pub use cpu::CpuAllocator;
-#[cfg(lumen_cuda_linked)]
-pub use cuda::CudaAllocator;
 pub use data_ptr::DataPtr;
-pub use meta::MetaAllocator;
-#[cfg(lumen_mps_linked)]
-pub use mps::MpsAllocator;
 #[cfg(any(lumen_mps_linked, lumen_cuda_linked, lumen_tpu_linked, test))]
 pub(crate) use region::Region;
-#[cfg(lumen_tpu_linked)]
-pub use tpu::TpuAllocator;
 
 use std::ptr::NonNull;
 

@@ -6,9 +6,9 @@ pub mod mps;
 pub(crate) mod python;
 pub mod tpu;
 
+use crate::allocator::Allocator;
 use std::fmt;
 use std::sync::Arc;
-use crate::allocator::Allocator;
 
 pub trait DeviceBackend: Sync {
     fn name(&self) -> &'static str;

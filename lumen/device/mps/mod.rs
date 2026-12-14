@@ -49,7 +49,8 @@ impl DeviceBackend for Mps {
 
     #[cfg(lumen_mps_linked)]
     fn allocator(&self, _index: usize) -> Arc<dyn Allocator> {
-        use crate::allocator::{MpsAllocator, config};
+        use crate::allocator::config;
+        use crate::allocator::mps::MpsAllocator;
 
         static ALLOCATOR: OnceLock<Arc<dyn Allocator>> = OnceLock::new();
         let capacity = config::static_allocator_bytes();

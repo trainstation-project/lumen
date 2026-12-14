@@ -2,8 +2,9 @@
 
 use std::ptr::NonNull;
 
+use super::TpuAllocator;
+use crate::allocator::ALIGNMENT;
 use crate::allocator::tpu::copy_to_host;
-use crate::allocator::{ALIGNMENT, TpuAllocator};
 use crate::device::tpu::{ONE_AT_A_TIME, TPU, memory};
 use crate::{Allocator, DType, Device, Storage, Tensor, TensorOptions};
 

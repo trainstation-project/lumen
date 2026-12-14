@@ -1,5 +1,6 @@
+use super::CpuAllocator;
+use crate::Allocator;
 use crate::allocator::ALIGNMENT;
-use crate::{Allocator, CpuAllocator};
 
 #[test]
 fn can_write_and_read_back_through_the_pointer() {

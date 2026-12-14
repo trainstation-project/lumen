@@ -1,7 +1,8 @@
 use std::sync::{Arc, OnceLock};
 
 use super::DeviceBackend;
-use crate::allocator::{Allocator, MetaAllocator};
+use crate::allocator::Allocator;
+use crate::allocator::meta::MetaAllocator;
 
 pub struct Meta;
 pub static META: &dyn DeviceBackend = &Meta;

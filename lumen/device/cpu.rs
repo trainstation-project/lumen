@@ -1,7 +1,8 @@
 use std::sync::{Arc, OnceLock};
 
 use super::DeviceBackend;
-use crate::allocator::{Allocator, CpuAllocator};
+use crate::allocator::Allocator;
+use crate::allocator::cpu::CpuAllocator;
 
 pub struct Cpu;
 pub static CPU: &dyn DeviceBackend = &Cpu;

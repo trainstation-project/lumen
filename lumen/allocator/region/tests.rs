@@ -4,8 +4,9 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::allocator::cpu::CpuAllocator;
 use crate::allocator::{ALIGNMENT, Region};
-use crate::{Allocator, CpuAllocator, DataPtr, Device};
+use crate::{Allocator, DataPtr, Device};
 
 /// `Region` over CPU memory that counts how often its range is reserved and released.
 struct Host {

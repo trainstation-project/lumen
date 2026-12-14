@@ -37,7 +37,7 @@ pub mod runtime;
 pub mod safetensors;
 pub mod tensor;
 
-pub use allocator::{Allocator, CpuAllocator, DataPtr};
+pub use allocator::{Allocator, DataPtr};
 pub use device::Device;
 pub use tensor::Tensor;
 pub use tensor::dtype::{DType, Element};
