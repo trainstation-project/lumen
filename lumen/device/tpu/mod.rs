@@ -87,6 +87,23 @@ pub struct Tpu;
 pub static TPU: &dyn DeviceBackend = &Tpu;
 
 impl Tpu {
+    /// The TPU allocators created so far, by device index.
+    #[cfg(lumen_tpu_linked)]
+    pub(crate) fn allocators() -> std::sync::MutexGuard<
+        'static,
+        std::collections::HashMap<usize, Arc<crate::allocator::tpu::TpuAllocator>>,
+    > {
+        use crate::allocator::tpu::TpuAllocator;
+        use std::collections::HashMap;
+        use std::sync::{Mutex, OnceLock};
+
+        static ALLOCATORS: OnceLock<Mutex<HashMap<usize, Arc<TpuAllocator>>>> = OnceLock::new();
+
+        let allocators = ALLOCATORS.get_or_init(Default::default);
+        let allocators = allocators.lock();
+        allocators.unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Whether the TPU runtime is open; always false without TPU support.
     pub fn opened(&self) -> bool {
         #[cfg(lumen_tpu_linked)]
@@ -141,7 +158,17 @@ impl DeviceBackend for Tpu {
 
     #[cfg(lumen_tpu_linked)]
     fn allocator(&self, index: usize) -> Arc<dyn Allocator> {
-        crate::allocator::tpu::allocator(index)
+        use crate::allocator::config;
+        use crate::allocator::tpu::TpuAllocator;
+
+        let capacity = config::static_allocator_bytes();
+        let mut allocators = Tpu::allocators();
+
+        let allocator = allocators
+            .entry(index)
+            .or_insert_with(|| Arc::new(TpuAllocator::new(index, capacity)));
+
+        Arc::clone(allocator) as Arc<dyn Allocator>
     }
 
     #[cfg(not(lumen_tpu_linked))]

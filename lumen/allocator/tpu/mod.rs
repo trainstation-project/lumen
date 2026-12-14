@@ -3,14 +3,13 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use super::{Allocator, DataPtr, Region};
 use crate::device::Device;
-use crate::device::tpu::{error, ffi};
+use crate::device::tpu::{Tpu, error, ffi};
 
 /// Runtime buffer backing a TPU device's region.
 struct Reserved {
@@ -231,31 +230,9 @@ impl Drop for TpuAllocator {
     }
 }
 
-/// Locks the per-device TPU allocator table.
-fn allocators() -> std::sync::MutexGuard<'static, HashMap<usize, Arc<TpuAllocator>>> {
-    static ALLOCATORS: OnceLock<Mutex<HashMap<usize, Arc<TpuAllocator>>>> = OnceLock::new();
-
-    ALLOCATORS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-}
-
-/// Returns the shared allocator for TPU device `index`, creating it on first use.
-pub(crate) fn allocator(index: usize) -> Arc<dyn Allocator> {
-    let capacity = super::config::static_allocator_bytes();
-    let mut allocators = allocators();
-
-    let allocator = allocators
-        .entry(index)
-        .or_insert_with(|| Arc::new(TpuAllocator::new(index, capacity)));
-
-    Arc::clone(allocator) as Arc<dyn Allocator>
-}
-
 /// Allocator of device `index`, or an error if nothing was ever allocated there.
 fn allocated(index: usize) -> Result<Arc<TpuAllocator>, String> {
-    let allocator = allocators().get(&index).cloned();
+    let allocator = Tpu::allocators().get(&index).cloned();
     allocator.ok_or_else(|| format!("nothing is allocated on tpu:{index}"))
 }
 
@@ -276,13 +253,13 @@ pub(crate) fn rows_of(index: usize, ptrs: &[*const u8]) -> Result<Vec<i32>, Stri
 
 /// Waits for TPU `index`'s pending work; a no-op when it has no allocator.
 pub(crate) fn wait(index: usize) -> Result<(), String> {
-    let allocator = allocators().get(&index).cloned();
+    let allocator = Tpu::allocators().get(&index).cloned();
     allocator.map_or(Ok(()), |a| a.wait())
 }
 
 /// Readiness event of TPU `index`'s buffer, `None` when it has none.
 pub(crate) fn ready_event(index: usize) -> Result<Option<NonNull<c_void>>, String> {
-    let allocator = allocators().get(&index).cloned();
+    let allocator = Tpu::allocators().get(&index).cloned();
     allocator.map_or(Ok(None), |a| a.ready_event())
 }
 
