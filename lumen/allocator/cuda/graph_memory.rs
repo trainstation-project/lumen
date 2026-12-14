@@ -83,7 +83,6 @@ impl GraphMemory {
 
         for (block, (nbytes, alignment)) in freed {
             let ptr = NonNull::new(block as *mut u8).expect("a held block is not null");
-
             unsafe { allocator.deallocate(ptr, nbytes, alignment) };
         }
 

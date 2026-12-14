@@ -23,9 +23,5 @@ use std::ptr::NonNull;
 
 pub trait Allocator: Send + Sync {
     fn allocate(&self, nbytes: usize, alignment: usize) -> NonNull<u8>;
-    /// # Safety
-    ///
-    /// `ptr` must be `nbytes` bytes this allocator allocated at `alignment`, not yet given back, and unused
-    /// after the call.
     unsafe fn deallocate(&self, ptr: NonNull<u8>, nbytes: usize, alignment: usize);
 }
