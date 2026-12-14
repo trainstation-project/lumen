@@ -4,7 +4,7 @@ Device memory for tensors. Every `Storage` (see `lumen/tensor`) owns a `DataPtr`
 
 ## Files
 
-- `mod.rs` holds the `Allocator` trait and `allocator_for(device)`.
+- `mod.rs` holds the `Allocator` trait.
 - `region/` holds `Region`, the first-fit sub-allocator the accelerator backends share.
 - `data_ptr.rs` holds `DataPtr`, the owned buffer that gives its bytes back to its allocator when dropped.
 - `config.rs` holds the process-wide size of each accelerator's static region (`static_allocator_bytes`, default 1 GiB), `ALIGNMENT`, the alignment and granularity of every region block (256 bytes), and `PINNED_ALLOCATOR_BYTES`, the CUDA pinned pool's size (256 MiB). Python reads and sets it through `lumen.config` (`lumen/config/python.rs`).
@@ -15,11 +15,11 @@ Device memory for tensors. Every `Storage` (see `lumen/tensor`) owns a `DataPtr`
 - `mps/mps.mm` is the Objective-C side: it allocates shared buffers and maps raw pointers back to the `MTLBuffer` that contains them.
 - `pinned.rs` (CUDA only) is `PinnedAllocator`: host memory from one `cudaHostAlloc`ed range carved by `Region`, for asynchronous copies from the device (a copy into pageable memory blocks until it finishes); a block that doesn't fit comes from the host heap. `pinned()` returns it, `is_pinned(ptr)` tells its blocks apart.
 - `tpu/` is `TpuAllocator`: one PJRT runtime buffer per device holds every tensor, addressed in 512-byte rows (`ROW`). It also runs executables on that buffer (`run`), converts pointers to row indices (`rows_of`), waits on pending work and copies to the host.
-- `tests.rs` tests `allocator_for` across devices. Each of `cpu/`, `region/`, `cuda/`, `mps/` and `tpu/` keeps its own tests in a `tests.rs`; device tests return early when the device is missing.
+- `tests.rs` tests `Device::allocator` across devices. Each of `cpu/`, `region/`, `cuda/`, `mps/` and `tpu/` keeps its own tests in a `tests.rs`; device tests return early when the device is missing.
 
 ## Key types
 
-- `Allocator` (`allocate(nbytes, alignment)`, `deallocate(ptr, nbytes, alignment)`) is shared per device as `Arc<dyn Allocator>`; every allocator honors the alignment it is asked for (`Tensor` asks for `ALIGNMENT`, or a TPU layout's); `allocator_for(Device)` returns it or an error when the device is unavailable.
+- `Allocator` (`allocate(nbytes, alignment)`, `deallocate(ptr, nbytes, alignment)`) is shared per device as `Arc<dyn Allocator>`; every allocator honors the alignment it is asked for (`Tensor` asks for `ALIGNMENT`, or a TPU layout's); `Device::allocator()` returns it (each device backend keeps its own, `DeviceBackend::allocator`) or an error when the device is unavailable.
 - `DataPtr` records its size and alignment and gives its bytes back to its allocator when dropped.
 - `Region` reserves one contiguous range lazily, hands out blocks first-fit (`take`, or `try_take` without panicking) at the requested alignment, at least `ALIGNMENT` (256 bytes), and coalesces freed neighbours. When nothing fits it calls the backend's `synchronize` and retries once, then panics with a message pointing at `static_allocator_bytes`.
 

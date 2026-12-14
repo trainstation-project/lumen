@@ -1,13 +1,13 @@
-//! Tests of `allocator_for` across devices; each backend's own tests live in its folder.
+//! Tests of `Device::allocator` across devices; each backend's own tests live in its folder.
 
-use crate::allocator::{ALIGNMENT, allocator_for};
+use crate::allocator::ALIGNMENT;
 use crate::device::DeviceBackend;
 use crate::{Device, Storage, Tensor};
 
 /// CPU tensors and storage always allocate.
 #[test]
 fn cpu_is_always_available() {
-    assert!(allocator_for(Device::Cpu(0)).is_ok());
+    assert!(Device::Cpu(0).allocator().is_ok());
     let t = Tensor::zeros(&[2], Device::Cpu(0));
     assert_eq!(t.device(), Device::Cpu(0));
     assert_eq!(
@@ -36,14 +36,11 @@ fn each_device(test: impl Fn(Device)) {
     }
 }
 
-/// `allocator_for` returns the same allocator for repeated calls on every available device.
+/// `Device::allocator` returns the same allocator for repeated calls on every available device.
 #[test]
 fn every_device_has_one_shared_allocator() {
     each_device(|device| {
-        let (a, b) = (
-            allocator_for(device).unwrap(),
-            allocator_for(device).unwrap(),
-        );
+        let (a, b) = (device.allocator().unwrap(), device.allocator().unwrap());
 
         assert!(std::sync::Arc::ptr_eq(&a, &b), "{device}");
     });
@@ -53,7 +50,7 @@ fn every_device_has_one_shared_allocator() {
 #[test]
 fn allocations_are_aligned() {
     each_device(|device| {
-        let allocator = allocator_for(device).unwrap();
+        let allocator = device.allocator().unwrap();
         let ptr = allocator.allocate(256, ALIGNMENT);
 
         assert_eq!(ptr.as_ptr().addr() % ALIGNMENT, 0, "{device}");
@@ -79,15 +76,15 @@ fn storage_is_send_and_sync() {
 #[test]
 fn unavailable_devices_are_reported() {
     if !crate::device::cuda::CUDA.is_available() {
-        let err = allocator_for(Device::Cuda(0)).err().unwrap();
+        let err = Device::Cuda(0).allocator().err().unwrap();
         assert!(err.contains("CUDA device 0 is not available"), "{err}");
     }
 
     let past_last = Device::Cuda(crate::device::cuda::CUDA.device_count());
-    assert!(allocator_for(past_last).is_err());
+    assert!(past_last.allocator().is_err());
 
     if !crate::device::mps::MPS.is_available() {
-        assert!(allocator_for(Device::Mps(0)).is_err());
+        assert!(Device::Mps(0).allocator().is_err());
     }
 }
 
@@ -106,7 +103,11 @@ fn cuda_availability_matches_the_device_count() {
         crate::device::cuda::CUDA.device_count() > 0
     );
 
-    assert!(allocator_for(Device::Cuda(crate::device::cuda::CUDA.device_count())).is_err());
+    assert!(
+        Device::Cuda(crate::device::cuda::CUDA.device_count())
+            .allocator()
+            .is_err()
+    );
 }
 
 /// TPU reports available exactly when it has devices, and one past the last is rejected.
@@ -114,6 +115,6 @@ fn cuda_availability_matches_the_device_count() {
 fn tpu_availability_matches_the_device_count() {
     let tpu: &dyn DeviceBackend = crate::device::tpu::TPU;
     assert_eq!(tpu.is_available(), tpu.device_count() > 0);
-    let missing = allocator_for(Device::Tpu(tpu.device_count())).err();
+    let missing = Device::Tpu(tpu.device_count()).allocator().err();
     assert!(missing.is_some_and(|e| e.starts_with("TPU device")));
 }

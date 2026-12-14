@@ -1,20 +1,22 @@
-//! The host CPU device backend.
+use std::sync::{Arc, OnceLock};
 
 use super::DeviceBackend;
+use crate::allocator::{Allocator, CpuAllocator};
 
-/// The host CPU backend; always one device.
 pub struct Cpu;
-/// Shared handle to the CPU backend.
 pub static CPU: &dyn DeviceBackend = &Cpu;
 
 impl DeviceBackend for Cpu {
-    /// Returns `"cpu"`.
     fn name(&self) -> &'static str {
         "cpu"
     }
 
-    /// Always one CPU device.
     fn device_count(&self) -> usize {
         1
+    }
+
+    fn allocator(&self, _index: usize) -> Arc<dyn Allocator> {
+        static ALLOCATOR: OnceLock<Arc<dyn Allocator>> = OnceLock::new();
+        Arc::clone(ALLOCATOR.get_or_init(|| Arc::new(CpuAllocator)))
     }
 }

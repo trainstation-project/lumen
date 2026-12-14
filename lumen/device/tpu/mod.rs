@@ -1,6 +1,9 @@
 //! The TPU device backend, backed by the PJRT shim linked in with the `tpu` feature.
 
+use std::sync::Arc;
+
 use super::DeviceBackend;
+use crate::allocator::Allocator;
 
 pub mod layout;
 
@@ -134,5 +137,15 @@ impl DeviceBackend for Tpu {
         Err(format!(
             "TPU device {index} is not available ({count} device(s) found{why})"
         ))
+    }
+
+    #[cfg(lumen_tpu_linked)]
+    fn allocator(&self, index: usize) -> Arc<dyn Allocator> {
+        crate::allocator::tpu::allocator(index)
+    }
+
+    #[cfg(not(lumen_tpu_linked))]
+    fn allocator(&self, _index: usize) -> Arc<dyn Allocator> {
+        unreachable!("TPU is never available without its runtime")
     }
 }

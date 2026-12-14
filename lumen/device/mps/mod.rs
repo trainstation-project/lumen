@@ -1,4 +1,9 @@
+use std::sync::Arc;
+#[cfg(lumen_mps_linked)]
+use std::sync::OnceLock;
+
 use super::DeviceBackend;
+use crate::allocator::Allocator;
 
 #[cfg(lumen_mps_linked)]
 mod ffi {
@@ -40,5 +45,19 @@ impl DeviceBackend for Mps {
                     .to_owned(),
             ),
         }
+    }
+
+    #[cfg(lumen_mps_linked)]
+    fn allocator(&self, _index: usize) -> Arc<dyn Allocator> {
+        use crate::allocator::{MpsAllocator, config};
+
+        static ALLOCATOR: OnceLock<Arc<dyn Allocator>> = OnceLock::new();
+        let capacity = config::static_allocator_bytes();
+        Arc::clone(ALLOCATOR.get_or_init(|| Arc::new(MpsAllocator::new(capacity))))
+    }
+
+    #[cfg(not(lumen_mps_linked))]
+    fn allocator(&self, _index: usize) -> Arc<dyn Allocator> {
+        unreachable!("MPS is never available without Metal")
     }
 }

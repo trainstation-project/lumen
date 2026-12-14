@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::parameter::Parameter;
-use crate::allocator::{Allocator, DataPtr, allocator_for};
+use crate::allocator::{Allocator, DataPtr};
 use crate::device::Device;
 
 /// Next storage id; ids are never reused.
@@ -20,7 +20,7 @@ pub struct Storage {
 
 /// The allocator for `device`, panicking when the device has none.
 fn allocator_or_panic(device: Device) -> Arc<dyn Allocator> {
-    allocator_for(device).unwrap_or_else(|e| panic!("{e}"))
+    device.allocator().unwrap_or_else(|e| panic!("{e}"))
 }
 
 impl Storage {

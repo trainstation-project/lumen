@@ -167,7 +167,7 @@ pub(crate) fn release(index: usize, blocks: &[usize]) {
 
 /// Returns the shared allocator for CUDA device `index`, creating it on first use.
 #[cfg(lumen_cuda_linked)]
-pub(super) fn allocator(index: usize) -> Arc<dyn Allocator> {
+pub(crate) fn allocator(index: usize) -> Arc<dyn Allocator> {
     static ALLOCATORS: OnceLock<Mutex<HashMap<usize, Arc<dyn Allocator>>>> = OnceLock::new();
 
     let mut allocators = ALLOCATORS

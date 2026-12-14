@@ -3,7 +3,7 @@
 use std::ptr::NonNull;
 
 use crate::allocator::tpu::copy_to_host;
-use crate::allocator::{ALIGNMENT, TpuAllocator, allocator_for};
+use crate::allocator::{ALIGNMENT, TpuAllocator};
 use crate::device::tpu::{ONE_AT_A_TIME, TPU, memory};
 use crate::{Allocator, DType, Device, Storage, Tensor, TensorOptions};
 
@@ -68,7 +68,7 @@ fn the_allocator_reserves_device_memory_and_rewinds() {
 #[test]
 fn allocations_read_back_at_their_offsets() {
     require_tpu!();
-    let allocator = allocator_for(Device::Tpu(0)).unwrap();
+    let allocator = Device::Tpu(0).allocator().unwrap();
     let a = allocator.allocate(4096, ALIGNMENT);
     let b = allocator.allocate(300, ALIGNMENT);
     let whole = read(a, 4096);
@@ -87,7 +87,7 @@ fn allocations_read_back_at_their_offsets() {
 #[test]
 fn reads_past_the_region_fail() {
     require_tpu!();
-    let allocator = allocator_for(Device::Tpu(0)).unwrap();
+    let allocator = Device::Tpu(0).allocator().unwrap();
     let a = allocator.allocate(256, ALIGNMENT);
     let past = NonNull::new(a.as_ptr().wrapping_add(4 << 30)).unwrap();
     assert!(copy_to_host(0, past, &mut [0; 16]).is_err());

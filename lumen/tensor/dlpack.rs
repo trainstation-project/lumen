@@ -10,7 +10,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyCapsule;
 
 use super::tensor::contiguous_strides;
-use crate::allocator::{Allocator, DataPtr, allocator_for};
+use crate::allocator::{Allocator, DataPtr};
 use crate::tensor::dtype::DType;
 use crate::tensor::storage::Storage;
 use crate::{Device, Tensor};
@@ -391,7 +391,7 @@ struct DLLayout {
 /// Validates a `DLTensor` (device, dtype, non-negative sizes and strides, aligned offset) and converts its layout.
 fn read_layout(dl: &DLTensor) -> PyResult<DLLayout> {
     let device = device_of(dl.device)?;
-    allocator_for(device).map_err(PyBufferError::new_err)?;
+    device.allocator().map_err(PyBufferError::new_err)?;
     let dtype = dtype_of(dl.dtype)?;
 
     let ndim = usize::try_from(dl.ndim)
@@ -510,7 +510,7 @@ fn adopt<T: Managed>(managed: *mut T, layout: DLLayout) -> Tensor {
     let data = NonNull::new(layout.data).unwrap_or(NonNull::dangling());
 
     let allocator = Adopted {
-        device: allocator_for(layout.device).expect("checked in read_layout"),
+        device: layout.device.allocator().expect("checked in read_layout"),
         buffer: Mutex::new(Some((data.as_ptr().addr(), Producer(managed)))),
     };
 

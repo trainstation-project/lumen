@@ -19,7 +19,7 @@ Devices and the per-type backend queries: which device types exist (`cpu`, `mps`
 
 ## How it connects
 
-- `lumen/allocator` picks an allocator per `Device` (`allocator_for`).
+- Each backend owns its device's allocator (`DeviceBackend::allocator`, created on first use); `Device::allocator()` checks the device exists and returns it.
 - The TPU layout is used by the allocator (`lumen/allocator/tpu`), device transfers (`lumen/runtime/device_transfer/tpu`) and the Pallas kernels (`lumen/kernels/pallas`).
 
 ## Conventions

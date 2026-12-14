@@ -240,7 +240,7 @@ fn allocators() -> std::sync::MutexGuard<'static, HashMap<usize, Arc<TpuAllocato
 }
 
 /// Returns the shared allocator for TPU device `index`, creating it on first use.
-pub(super) fn allocator(index: usize) -> Arc<dyn Allocator> {
+pub(crate) fn allocator(index: usize) -> Arc<dyn Allocator> {
     let capacity = super::config::static_allocator_bytes();
     let mut allocators = allocators();
 
