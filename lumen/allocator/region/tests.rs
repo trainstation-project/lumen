@@ -4,9 +4,18 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::allocator::cpu::CpuAllocator;
 use crate::allocator::{ALIGNMENT, Region};
 use crate::{Allocator, DataPtr, Device};
+
+/// Layout of a host reservation of `nbytes`.
+fn layout(nbytes: usize) -> std::alloc::Layout {
+    std::alloc::Layout::from_size_align(nbytes, ALIGNMENT).unwrap()
+}
+
+/// Reserves `nbytes` of host memory.
+fn reserve(nbytes: usize) -> NonNull<u8> {
+    NonNull::new(unsafe { std::alloc::alloc(layout(nbytes)) }).unwrap()
+}
 
 /// `Region` over CPU memory that counts how often its range is reserved and released.
 struct Host {
@@ -15,14 +24,21 @@ struct Host {
     releases: Arc<AtomicUsize>,
 }
 
-impl Allocator for Host {
-    fn allocate(&self, nbytes: usize, alignment: usize) -> NonNull<u8> {
+impl Host {
+    fn block(&self, nbytes: usize, alignment: usize) -> NonNull<u8> {
         let reserve = |n| {
             self.reservations.fetch_add(1, Ordering::Relaxed);
-            CpuAllocator.allocate(n, ALIGNMENT)
+            reserve(n)
         };
 
         self.region.take(nbytes, alignment, reserve, || {})
+    }
+}
+
+impl Allocator for Host {
+    fn allocate(self: Arc<Self>, nbytes: usize, alignment: usize) -> DataPtr {
+        let ptr = self.block(nbytes, alignment);
+        DataPtr::new(ptr, nbytes, alignment, self)
     }
 
     unsafe fn deallocate(&self, ptr: NonNull<u8>, nbytes: usize, _alignment: usize) {
@@ -36,7 +52,7 @@ impl Drop for Host {
         if let Some(base) = self.region.base() {
             self.releases.fetch_add(1, Ordering::Relaxed);
 
-            unsafe { CpuAllocator.deallocate(base, self.region.capacity(), ALIGNMENT) }
+            unsafe { std::alloc::dealloc(base.as_ptr(), layout(self.region.capacity())) }
         }
     }
 }
@@ -80,8 +96,8 @@ fn the_region_is_reserved_once_and_released_with_the_allocator() {
     assert_eq!(reservations.load(Ordering::Relaxed), 0);
 
     let (a, b) = (
-        Allocator::allocate(&allocator, 100, ALIGNMENT),
-        Allocator::allocate(&allocator, 100, ALIGNMENT),
+        allocator.block(100, ALIGNMENT),
+        allocator.block(100, ALIGNMENT),
     );
 
     assert_eq!(reservations.load(Ordering::Relaxed), 1);
@@ -97,7 +113,7 @@ fn the_region_is_reserved_once_and_released_with_the_allocator() {
 #[test]
 fn a_data_ptr_gives_its_allocation_back_on_drop() {
     let allocator = Arc::new(allocator(4096));
-    let data = DataPtr::allocate(Arc::clone(&allocator) as Arc<dyn Allocator>, 100, ALIGNMENT);
+    let data = Arc::clone(&allocator).allocate(100, ALIGNMENT);
     assert_eq!((data.nbytes(), allocator.live_bytes()), (100, 100));
     drop(data);
     assert_eq!(allocator.live_bytes(), 0);
@@ -107,9 +123,9 @@ fn a_data_ptr_gives_its_allocation_back_on_drop() {
 #[test]
 fn allocations_are_aligned_bumps() {
     let allocator = allocator(1 << 20);
-    let a = Allocator::allocate(&allocator, 100, ALIGNMENT);
-    let b = Allocator::allocate(&allocator, 10, ALIGNMENT);
-    let c = Allocator::allocate(&allocator, 300, ALIGNMENT);
+    let a = allocator.block(100, ALIGNMENT);
+    let b = allocator.block(10, ALIGNMENT);
+    let c = allocator.block(300, ALIGNMENT);
     let base = a.as_ptr().addr();
     assert_eq!(b.as_ptr().addr() - base, 256);
     assert_eq!(c.as_ptr().addr() - base, 512);
@@ -121,12 +137,12 @@ fn allocations_are_aligned_bumps() {
 #[test]
 fn freed_memory_is_reused_while_others_are_live() {
     let allocator = allocator(1 << 20);
-    let a = Allocator::allocate(&allocator, 100, ALIGNMENT);
-    let b = Allocator::allocate(&allocator, 100, ALIGNMENT);
+    let a = allocator.block(100, ALIGNMENT);
+    let b = allocator.block(100, ALIGNMENT);
     free(&allocator, a, 100);
     assert_eq!(allocator.used(), 256 + 100);
     assert_eq!(allocator.live_bytes(), 100);
-    let c = Allocator::allocate(&allocator, 200, ALIGNMENT);
+    let c = allocator.block(200, ALIGNMENT);
     assert_eq!(c, a);
     free(&allocator, b, 100);
     free(&allocator, c, 200);
@@ -139,13 +155,13 @@ fn a_loop_with_live_inputs_does_not_grow() {
     let allocator = allocator(4096);
 
     let _inputs = (
-        Allocator::allocate(&allocator, 1000, ALIGNMENT),
-        Allocator::allocate(&allocator, 1000, ALIGNMENT),
+        allocator.block(1000, ALIGNMENT),
+        allocator.block(1000, ALIGNMENT),
     );
 
     for _ in 0..100 {
-        let workspace = Allocator::allocate(&allocator, 700, ALIGNMENT);
-        let output = Allocator::allocate(&allocator, 300, ALIGNMENT);
+        let workspace = allocator.block(700, ALIGNMENT);
+        let output = allocator.block(300, ALIGNMENT);
         free(&allocator, workspace, 700);
         free(&allocator, output, 300);
     }
@@ -158,50 +174,40 @@ fn a_loop_with_live_inputs_does_not_grow() {
 fn freed_neighbours_merge() {
     let allocator = allocator(1024);
 
-    let blocks: Vec<_> = (0..4)
-        .map(|_| Allocator::allocate(&allocator, 256, ALIGNMENT))
-        .collect();
+    let blocks: Vec<_> = (0..4).map(|_| allocator.block(256, ALIGNMENT)).collect();
 
     for i in [2, 0, 3, 1] {
         free(&allocator, blocks[i], 256);
     }
 
-    assert_eq!(Allocator::allocate(&allocator, 1024, ALIGNMENT), blocks[0]);
+    assert_eq!(allocator.block(1024, ALIGNMENT), blocks[0]);
 }
 
 /// `try_take` returns `None` when no free block fits.
 #[test]
 fn a_full_allocator_refuses_allocations() {
     let allocator = allocator(1024);
-    let _a = Allocator::allocate(&allocator, 1000, ALIGNMENT);
+    let _a = allocator.block(1000, ALIGNMENT);
 
     assert!(
-        allocator
-            .try_take(1, ALIGNMENT, |n| CpuAllocator.allocate(n, ALIGNMENT))
-            .is_none(),
+        allocator.try_take(1, ALIGNMENT, reserve).is_none(),
         "the next offset is past the end"
     );
 
-    assert!(
-        allocator
-            .try_take(1 << 20, ALIGNMENT, |n| CpuAllocator.allocate(n, ALIGNMENT))
-            .is_none()
-    );
+    assert!(allocator.try_take(1 << 20, ALIGNMENT, reserve).is_none());
 }
 
 /// An over-aligned block skips ahead and the skipped gap stays allocatable.
 #[test]
 fn aligned_allocations_start_at_their_alignment_and_leave_the_gap_free() {
     let allocator = allocator(1 << 16);
-    let a = Allocator::allocate(&allocator, 300, ALIGNMENT);
+    let a = allocator.block(300, ALIGNMENT);
     let base = a.as_ptr().addr();
 
-    let b = allocator
-        .try_take(4096, 4096, |n| CpuAllocator.allocate(n, ALIGNMENT))
-        .unwrap();
+    let b = allocator.try_take(4096, 4096, reserve).unwrap();
 
     assert_eq!(b.as_ptr().addr() - base, 4096);
-    let c = Allocator::allocate(&allocator, 1000, ALIGNMENT);
+    let c = allocator.block(1000, ALIGNMENT);
 
     assert_eq!(
         c.as_ptr().addr() - base,
@@ -213,7 +219,7 @@ fn aligned_allocations_start_at_their_alignment_and_leave_the_gap_free() {
     free(&allocator, c, 1000);
     free(&allocator, a, 300);
     assert_eq!(allocator.used(), 0);
-    let whole = Allocator::allocate(&allocator, 1 << 16, ALIGNMENT);
+    let whole = allocator.block(1 << 16, ALIGNMENT);
     assert_eq!(whole.as_ptr().addr(), base, "freed blocks merge back");
 }
 
@@ -221,15 +227,15 @@ fn aligned_allocations_start_at_their_alignment_and_leave_the_gap_free() {
 #[test]
 #[should_panic(expected = "static_allocator_bytes")]
 fn allocating_past_the_end_names_the_setting() {
-    Allocator::allocate(&allocator(1024), 2048, ALIGNMENT);
+    allocator(1024).block(2048, ALIGNMENT);
 }
 
 /// Zero-byte allocations take no space.
 #[test]
 fn zero_byte_allocations_are_fine() {
     let allocator = allocator(1024);
-    let a = Allocator::allocate(&allocator, 0, ALIGNMENT);
-    let b = Allocator::allocate(&allocator, 8, ALIGNMENT);
+    let a = allocator.block(0, ALIGNMENT);
+    let b = allocator.block(8, ALIGNMENT);
     assert_eq!(a, b, "an empty allocation takes no room");
     free(&allocator, a, 0);
     free(&allocator, b, 8);
@@ -240,7 +246,7 @@ fn zero_byte_allocations_are_fine() {
 #[test]
 fn the_memory_is_usable() {
     let allocator = allocator(4096);
-    let data = Allocator::allocate(&allocator, 1024, ALIGNMENT);
+    let data = allocator.block(1024, ALIGNMENT);
     let slice = unsafe { std::slice::from_raw_parts_mut(data.as_ptr(), 1024) };
     slice.fill(0xAB);
     assert!(slice.iter().all(|&b| b == 0xAB));
