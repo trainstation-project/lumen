@@ -1,13 +1,12 @@
+pub(crate) mod held;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
 
 use super::{Allocator, Region};
 use crate::device::Device;
+use held::Held;
 
 use crate::device::cuda::CUDA;
 
@@ -50,23 +49,13 @@ impl Allocator for CudaAllocator {
 
         let ptr = self.region.take(nbytes, alignment, reserve, || {});
 
-        if GRAPHS.load(Ordering::Acquire) > 0
-            && let Some(held) = holds().get_mut(&self.index)
-            && held.capturing
-        {
-            held.blocks.insert(ptr.as_ptr() as usize, None);
-            held.taken.push(ptr.as_ptr() as usize);
-        }
+        Held::taken(self.index, ptr);
 
         ptr
     }
 
     unsafe fn deallocate(&self, ptr: NonNull<u8>, nbytes: usize, alignment: usize) {
-        if GRAPHS.load(Ordering::Acquire) > 0
-            && let Some(held) = holds().get_mut(&self.index)
-            && let Some(freed) = held.blocks.get_mut(&(ptr.as_ptr() as usize))
-        {
-            *freed = Some((nbytes, alignment));
+        if Held::freed(self.index, ptr, nbytes, alignment) {
             return;
         }
 
@@ -81,65 +70,4 @@ impl Drop for CudaAllocator {
             unsafe { cudaFree(base.as_ptr().cast()) };
         }
     }
-}
-
-/// A device's blocks taken while a CUDA graph captured, each with its size and alignment once freed: the graph
-/// launches into them, so a freed one returns to the region only when its graph is dropped.
-#[derive(Default)]
-struct Held {
-    capturing: bool,
-    taken: Vec<usize>,
-    blocks: HashMap<usize, Option<(usize, usize)>>,
-}
-
-/// CUDA graphs capturing or alive, which hold blocks; while none is, freeing skips `holds`.
-static GRAPHS: AtomicUsize = AtomicUsize::new(0);
-
-/// Each device's held blocks.
-fn holds() -> std::sync::MutexGuard<'static, HashMap<usize, Held>> {
-    static HOLDS: OnceLock<Mutex<HashMap<usize, Held>>> = OnceLock::new();
-
-    HOLDS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-}
-
-/// Starts holding the blocks device `index` hands out, for a CUDA graph capturing.
-pub(crate) fn hold(index: usize) {
-    GRAPHS.fetch_add(1, Ordering::AcqRel);
-    holds().entry(index).or_default().capturing = true;
-}
-
-/// Stops holding new blocks on device `index`; returns those taken since `hold`, which stay held.
-pub(crate) fn held(index: usize) -> Vec<usize> {
-    let mut holds = holds();
-    let held = holds.entry(index).or_default();
-
-    held.capturing = false;
-    std::mem::take(&mut held.taken)
-}
-
-/// Lets go of `blocks` of device `index`: those already freed return to the region, the others
-/// when freed.
-pub(crate) fn release(index: usize, blocks: &[usize]) {
-    let freed: Vec<(usize, (usize, usize))> = {
-        let mut holds = holds();
-        let held = holds.entry(index).or_default();
-
-        blocks
-            .iter()
-            .filter_map(|b| held.blocks.remove(b).flatten().map(|n| (*b, n)))
-            .collect()
-    };
-
-    let allocator = CUDA.allocator(index);
-
-    for (block, (nbytes, alignment)) in freed {
-        let ptr = NonNull::new(block as *mut u8).expect("a held block is not null");
-
-        unsafe { allocator.deallocate(ptr, nbytes, alignment) };
-    }
-
-    GRAPHS.fetch_sub(1, Ordering::AcqRel);
 }

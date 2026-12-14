@@ -5,6 +5,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
+use crate::allocator::cuda::held::Held;
 use crate::device::cuda::CUDA;
 
 /// Bindings to the CUDA runtime calls used for streams and events.
@@ -146,7 +147,7 @@ impl CudaGraph {
             return Err(e);
         }
 
-        crate::allocator::cuda::hold(device);
+        Held::hold(device);
         CAPTURED.lock().unwrap_or_else(|e| e.into_inner()).clear();
         LAUNCH_STREAM.store(stream as usize, Ordering::Release);
 
@@ -168,7 +169,7 @@ impl CudaGraph {
     /// capturing could not be captured.
     pub fn end(&mut self) -> Result<(), String> {
         LAUNCH_STREAM.store(0, Ordering::Release);
-        self.held = crate::allocator::cuda::held(self.device);
+        self.held = Held::held(self.device);
         let steps = std::mem::take(&mut *CAPTURED.lock().unwrap_or_else(|e| e.into_inner()));
 
         let mut graph = std::ptr::null_mut();
@@ -269,7 +270,7 @@ impl Drop for CudaGraph {
 
         if LAUNCH_STREAM.load(Ordering::Acquire) == self.stream {
             LAUNCH_STREAM.store(0, Ordering::Release);
-            self.held = crate::allocator::cuda::held(self.device);
+            self.held = Held::held(self.device);
 
             let mut graph = std::ptr::null_mut();
 
@@ -288,7 +289,7 @@ impl Drop for CudaGraph {
         }
 
         unsafe { ffi::cudaStreamDestroy(self.stream as *mut c_void) };
-        crate::allocator::cuda::release(self.device, &self.held);
+        Held::release(self.device, &self.held);
     }
 }
 
