@@ -544,24 +544,11 @@ mod device_kernels {
 /// Tensors on Metal.
 #[cfg(lumen_mps_linked)]
 mod mps {
-    use crate::device::mps;
     use crate::{DType, Device, TensorOptions};
-
-    /// Returns from the test when no Metal device is available.
-    macro_rules! require_mps {
-        () => {
-            if !mps::MPS.is_available() {
-                eprintln!("Metal unavailable, skipping");
-                return;
-            }
-        };
-    }
 
     /// A Metal tensor reads, writes and makes views.
     #[test]
     fn tensor_on_mps_roundtrips() {
-        require_mps!();
-
         let t = crate::Tensor::arange(
             6,
             TensorOptions::new()
@@ -582,7 +569,6 @@ mod mps {
     /// A strided tensor moves to Metal and back with its layout.
     #[test]
     fn tensor_moves_between_cpu_and_mps() {
-        require_mps!();
         let cpu = crate::Tensor::from_slice(&[1i64, 2, 3, 4], Device::Cpu(0)).reshape(&[2, 2]);
         let on_mps = cpu.transpose(0, 1).to(Device::Mps(0));
         assert_eq!(on_mps.device(), Device::Mps(0));
@@ -598,8 +584,6 @@ mod mps {
     /// `zeros` on Metal gives all-false bools.
     #[test]
     fn zeros_on_mps_are_zero() {
-        require_mps!();
-
         let t = crate::Tensor::zeros(
             &[3, 5],
             TensorOptions::new()
@@ -613,7 +597,6 @@ mod mps {
     /// Metal fills work for 2-, 4- and 8-byte elements and row views.
     #[test]
     fn fill_on_mps_writes_every_element_size_on_the_gpu() {
-        require_mps!();
         use crate::tensor::dtype::f16;
         let on_mps = |dtype| TensorOptions::new().dtype(dtype).device(Device::Mps(0));
         let n = 3000;
@@ -635,8 +618,6 @@ mod mps {
     /// Metal fills respect views, also for bytes and bools.
     #[test]
     fn fill_on_mps_uses_metal_and_respects_views() {
-        require_mps!();
-
         let opts = TensorOptions::new()
             .dtype(DType::F32)
             .device(Device::Mps(0));
@@ -670,8 +651,6 @@ mod mps {
     /// Metal fills of overlapping regions apply in submission order.
     #[test]
     fn fills_on_mps_run_in_order() {
-        require_mps!();
-
         let t = crate::Tensor::zeros(
             &[1 << 20],
             TensorOptions::new()
@@ -692,7 +671,6 @@ mod mps {
     /// Metal fills of a permuted, narrowed view write only that view.
     #[test]
     fn strided_fills_on_mps_write_only_the_view() {
-        require_mps!();
         use crate::tensor::dtype::f16;
         let on_mps = |dtype| TensorOptions::new().dtype(dtype).device(Device::Mps(0));
         let view = |t: &crate::Tensor| t.permute(&[2, 0, 1]).narrow(0, 1, 2).narrow(2, 0, 3);
@@ -732,15 +710,6 @@ mod cuda {
     use crate::device::cuda;
     use crate::{DType, Device, Tensor, TensorOptions};
 
-    /// Returns from the test when no CUDA device is available.
-    macro_rules! require_cuda {
-        () => {
-            if !cuda::CUDA.is_available() {
-                eprintln!("no CUDA device, skipping");
-                return;
-            }
-        };
-    }
 
     /// Options for `dtype` on the first CUDA device.
     fn on_gpu(dtype: DType) -> TensorOptions {
@@ -750,7 +719,6 @@ mod cuda {
     /// A CUDA tensor reads, writes and makes views.
     #[test]
     fn tensor_on_cuda_roundtrips() {
-        require_cuda!();
         let t = Tensor::arange(6, on_gpu(DType::F32)).reshape(&[2, 3]);
         assert_eq!(t.device(), Device::Cuda(0));
         assert_eq!(t.get::<f32>(&[1, 2]), 5.0);
@@ -764,7 +732,6 @@ mod cuda {
     /// A strided tensor moves to CUDA and back with its layout.
     #[test]
     fn tensor_moves_between_cpu_and_cuda() {
-        require_cuda!();
         let cpu = Tensor::from_slice(&[1i64, 2, 3, 4], Device::Cpu(0)).reshape(&[2, 2]);
         let on_gpu = cpu.transpose(0, 1).to(Device::Cuda(0));
         assert_eq!(on_gpu.device(), Device::Cuda(0));
@@ -778,8 +745,6 @@ mod cuda {
     /// A tensor copies between two GPUs into new storage.
     #[test]
     fn tensor_moves_between_gpus() {
-        require_cuda!();
-
         if cuda::CUDA.device_count() < 2 {
             eprintln!("fewer than 2 CUDA devices, skipping");
             return;
@@ -969,7 +934,7 @@ mod to_dtype {
             (Device::Meta(0), DType::F16, &[2, 3][..])
         );
 
-        if crate::device::mps::MPS.is_available() {
+        if cfg!(lumen_mps_linked) {
             let m = x.to(Device::Mps(0)).to_dtype(DType::BF16).unwrap();
             assert_eq!(m.device(), Device::Mps(0));
             assert_eq!(m.to(Device::Cpu(0)).to_vec::<bf16>(), expected);

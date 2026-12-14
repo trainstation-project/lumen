@@ -1,4 +1,5 @@
 /target
+/target-cfgcheck
 __pycache__
 *.so
 .pytest_cache

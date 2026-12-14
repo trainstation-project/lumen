@@ -75,7 +75,7 @@ fn storage_is_send_and_sync() {
 /// Missing CUDA, MPS or out-of-range devices yield an error instead of an allocator.
 #[test]
 fn unavailable_devices_are_reported() {
-    if !crate::device::cuda::CUDA.is_available() {
+    if !cfg!(lumen_cuda_linked) {
         let err = Device::Cuda(0).allocator().err().unwrap();
         assert!(err.contains("CUDA device 0 is not available"), "{err}");
     }

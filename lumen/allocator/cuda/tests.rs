@@ -2,18 +2,8 @@ use super::CudaAllocator;
 use crate::allocator::ALIGNMENT;
 use crate::{Allocator, Device, Storage};
 
-macro_rules! require_cuda {
-    () => {
-        if !crate::device::cuda::CUDA.is_available() {
-            eprintln!("no CUDA device, skipping");
-            return;
-        }
-    };
-}
-
 #[test]
 fn reports_cuda_devices() {
-    require_cuda!();
     let last = crate::device::cuda::CUDA.device_count() - 1;
 
     assert_eq!(
@@ -24,7 +14,6 @@ fn reports_cuda_devices() {
 
 #[test]
 fn the_allocator_reserves_device_memory_and_rewinds() {
-    require_cuda!();
     let allocator = CudaAllocator::new(0, 1 << 20);
     let a = allocator.allocate(1000, ALIGNMENT);
     let b = allocator.allocate(1000, ALIGNMENT);

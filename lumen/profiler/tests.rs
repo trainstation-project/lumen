@@ -744,15 +744,10 @@ mod mps {
 mod cuda {
     use super::*;
     use crate::TensorOptions;
-    use crate::device::cuda;
 
     /// CUDA copies are timed as GPU events under the ops that issued them.
     #[test]
     fn cuda_copies_are_timed_on_the_gpu() {
-        if !cuda::CUDA.is_available() {
-            return eprintln!("no CUDA device, skipping");
-        }
-
         let config = ProfilerConfig {
             activities: vec![Activity::Cpu, Activity::Cuda],
             profile_memory: true,
@@ -790,10 +785,6 @@ mod cuda {
     /// CUDA copies are not timed without the CUDA activity.
     #[test]
     fn cuda_work_is_not_timed_without_the_cuda_activity() {
-        if !cuda::CUDA.is_available() {
-            return eprintln!("no CUDA device, skipping");
-        }
-
         let on_gpu = TensorOptions::new()
             .dtype(DType::U8)
             .device(Device::Cuda(0));
