@@ -710,7 +710,6 @@ mod cuda {
     use crate::device::cuda;
     use crate::{DType, Device, Tensor, TensorOptions};
 
-
     /// Options for `dtype` on the first CUDA device.
     fn on_gpu(dtype: DType) -> TensorOptions {
         TensorOptions::new().dtype(dtype).device(Device::Cuda(0))

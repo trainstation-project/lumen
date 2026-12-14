@@ -16,13 +16,6 @@ unsafe extern "C" {
 }
 
 #[cfg(lumen_mps_linked)]
-fn reserve(nbytes: usize) -> NonNull<u8> {
-    let ptr = unsafe { lumen_mps_alloc(nbytes) };
-    let ptr = NonNull::new(ptr);
-    ptr.unwrap_or_else(|| panic!("Metal out of memory: failed to allocate {nbytes} bytes"))
-}
-
-#[cfg(lumen_mps_linked)]
 pub struct MpsAllocator {
     region: Region,
 }
@@ -39,6 +32,12 @@ impl MpsAllocator {
 #[cfg(lumen_mps_linked)]
 impl Allocator for MpsAllocator {
     fn allocate(&self, nbytes: usize, alignment: usize) -> NonNull<u8> {
+        let reserve = |nbytes| {
+            let ptr = unsafe { lumen_mps_alloc(nbytes) };
+            let ptr = NonNull::new(ptr);
+            ptr.unwrap_or_else(|| panic!("Metal out of memory: failed to allocate {nbytes} bytes"))
+        };
+
         self.region.take(
             nbytes,
             alignment,
