@@ -1,4 +1,4 @@
-pub(crate) mod held;
+pub(crate) mod graph_memory;
 #[cfg(test)]
 mod tests;
 
@@ -6,7 +6,7 @@ use std::ptr::NonNull;
 
 use super::{Allocator, Region};
 use crate::device::Device;
-use held::Held;
+use graph_memory::GraphMemory;
 
 use crate::device::cuda::CUDA;
 
@@ -48,14 +48,13 @@ impl Allocator for CudaAllocator {
         };
 
         let ptr = self.region.take(nbytes, alignment, reserve, || {});
-
-        Held::taken(self.index, ptr);
+        GraphMemory::track(self.index, ptr);
 
         ptr
     }
 
     unsafe fn deallocate(&self, ptr: NonNull<u8>, nbytes: usize, alignment: usize) {
-        if Held::freed(self.index, ptr, nbytes, alignment) {
+        if GraphMemory::defer(self.index, ptr, nbytes, alignment) {
             return;
         }
 

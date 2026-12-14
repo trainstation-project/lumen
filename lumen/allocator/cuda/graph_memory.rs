@@ -5,21 +5,22 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::device::cuda::CUDA;
 
-/// CUDA graphs capturing or alive, which hold blocks; while none is, freeing skips `Held::all`.
+/// CUDA graphs capturing or alive, which hold blocks; while none is, freeing skips `GraphMemory::all`.
 static GRAPHS: AtomicUsize = AtomicUsize::new(0);
 
 /// A device's blocks taken while a CUDA graph captured, each with its size and alignment once freed: the graph
 /// launches into them, so a freed one returns to the region only when its graph is dropped.
 #[derive(Default)]
-pub(crate) struct Held {
+pub(crate) struct GraphMemory {
     capturing: bool,
     taken: Vec<usize>,
     blocks: HashMap<usize, Option<(usize, usize)>>,
 }
 
-impl Held {
-    fn all() -> std::sync::MutexGuard<'static, HashMap<usize, Held>> {
-        static HOLDS: OnceLock<Mutex<HashMap<usize, Held>>> = OnceLock::new();
+impl GraphMemory {
+    /// Each device's held blocks.
+    fn all() -> std::sync::MutexGuard<'static, HashMap<usize, GraphMemory>> {
+        static HOLDS: OnceLock<Mutex<HashMap<usize, GraphMemory>>> = OnceLock::new();
 
         let holds = HOLDS.get_or_init(Default::default);
         let holds = holds.lock();
@@ -27,7 +28,7 @@ impl Held {
     }
 
     /// Holds `ptr`, just taken on device `index`, if a CUDA graph is capturing there.
-    pub(crate) fn taken(index: usize, ptr: NonNull<u8>) {
+    pub(crate) fn track(index: usize, ptr: NonNull<u8>) {
         if GRAPHS.load(Ordering::Acquire) > 0
             && let Some(held) = Self::all().get_mut(&index)
             && held.capturing
@@ -38,7 +39,7 @@ impl Held {
     }
 
     /// Records `ptr` of device `index` as freed if a CUDA graph holds it; returns whether it does.
-    pub(crate) fn freed(index: usize, ptr: NonNull<u8>, nbytes: usize, alignment: usize) -> bool {
+    pub(crate) fn defer(index: usize, ptr: NonNull<u8>, nbytes: usize, alignment: usize) -> bool {
         if GRAPHS.load(Ordering::Acquire) > 0
             && let Some(held) = Self::all().get_mut(&index)
             && let Some(freed) = held.blocks.get_mut(&(ptr.as_ptr() as usize))
@@ -51,13 +52,13 @@ impl Held {
     }
 
     /// Starts holding the blocks device `index` hands out, for a CUDA graph capturing.
-    pub(crate) fn hold(index: usize) {
+    pub(crate) fn begin(index: usize) {
         GRAPHS.fetch_add(1, Ordering::AcqRel);
         Self::all().entry(index).or_default().capturing = true;
     }
 
-    /// Stops holding new blocks on device `index`; returns those taken since `hold`, which stay held.
-    pub(crate) fn held(index: usize) -> Vec<usize> {
+    /// Stops holding new blocks on device `index`; returns those taken since `begin`, which stay held.
+    pub(crate) fn end(index: usize) -> Vec<usize> {
         let mut holds = Self::all();
         let held = holds.entry(index).or_default();
 
