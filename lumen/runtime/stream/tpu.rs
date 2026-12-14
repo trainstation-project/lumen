@@ -19,13 +19,17 @@ impl Stream for TpuStream {
     }
 }
 
-/// Blocks until TPU `index`'s queued work finishes; a no-op when it has no allocator.
+/// Blocks until TPU `index`'s queued work finishes: its last run, which ran after every one before; a no-op when
+/// nothing ran.
 pub(crate) fn wait(index: usize) -> Result<(), String> {
-    let Ok(allocator) = crate::allocator::tpu::allocated(index) else {
+    let Some(last) = crate::allocator::tpu::allocated(index)
+        .ok()
+        .and_then(|a| a.last())
+    else {
         return Ok(());
     };
 
-    match unsafe { ffi::lumen_tpu_wait(allocator.lock().as_ptr()) } {
+    match unsafe { ffi::lumen_tpu_wait(last.lock().as_ptr()) } {
         0 => Ok(()),
         _ => Err(error()),
     }

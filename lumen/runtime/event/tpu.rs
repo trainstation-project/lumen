@@ -62,12 +62,16 @@ impl Event for TpuEvent {
         self.release();
         crate::runtime::stream::tpu::flush(self.index)?;
 
-        let Ok(allocator) = crate::allocator::tpu::allocated(self.index) else {
+        let last = crate::allocator::tpu::allocated(self.index)
+            .ok()
+            .and_then(|a| a.last());
+
+        let Some(last) = last else {
             self.marks = Some(Recorded::now());
             return Ok(());
         };
 
-        let ready = unsafe { ffi::lumen_tpu_ready_event(allocator.lock().as_ptr()) };
+        let ready = unsafe { ffi::lumen_tpu_ready_event(last.lock().as_ptr()) };
         let ready = NonNull::new(ready).ok_or_else(error)?;
 
         let marks = Arc::new(Recorded::default());

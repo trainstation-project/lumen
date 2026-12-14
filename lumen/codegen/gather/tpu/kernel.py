@@ -29,11 +29,17 @@ def _sparse_core(spec):
     cores, subcores = spec["mesh"]
     per = count // (cores * subcores)
     view, offsets = ("uint32", (rows, width)), ("int32", (count,))
+    # The table in a buffer of its own is a ref of its own, read; else it is read from the output's buffer.
+    separate = "table_rows_of_view" in spec
+    tables = [("uint32", (spec["table_rows_of_view"], width))] if separate else []
     last = n // k * k
     tail = -(-(n - last) // 8) * 8
 
-    def kernel(core, subcore, _, src, dst_or_rows, region, at, block, sem, *buffers):
-        """Gathers this worker's `per` indices from `region` into the output."""
+    def kernel(core, subcore, *refs):
+        """Gathers this worker's `per` indices from the table into the output."""
+        table, src, dst_or_rows, _, region, at, block, sem, *buffers = refs if separate else (refs[0], *refs)
+        if not separate:
+            table = region
         first = (core * subcores + subcore) * per
         if linear:
             shared, scalar = buffers
@@ -47,7 +53,7 @@ def _sparse_core(spec):
             """Moves chunk `i` of `k` indices: their rows into `block`, then out to the destination."""
             start = pl.multiple_of(first + i * k, k)
             pl.async_copy(src.at[pl.ds(start, k)], at, sem).wait()
-            pl.async_copy(region.at[at], block, sem).wait()
+            pl.async_copy(table.at[at], block, sem).wait()
             if not linear:
                 pl.async_copy(dst_or_rows.at[pl.ds(start, k)], at, sem).wait()
                 pl.async_copy(block, region.at[at], sem).wait()
@@ -71,7 +77,8 @@ def _sparse_core(spec):
     scratch = [pl.VMEM((k,), "int32"), pl.VMEM((k, width), "uint32"), pl.SemaphoreType.DMA]
     if linear:
         scratch += [pl.VMEM_SHARED((scalars,), "int32"), pl.SMEM((scalars,), "int32")]
-    return pl.sparse_core_kernel(kernel, refs=[view, offsets, second, view], mesh=(cores, subcores), scratch=scratch)
+    refs = [*tables, offsets, second, view, view]
+    return pl.sparse_core_kernel(kernel, refs=refs, mesh=(cores, subcores), scratch=scratch)
 
 
 def program(spec):

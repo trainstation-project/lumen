@@ -25,5 +25,5 @@ Devices and the per-type backend queries: which device types exist (`cpu`, `mps`
 ## Conventions
 
 - TPUs do not store 64-bit dtypes; `Layout::new` fails for them. Bools are stored as int32.
-- TPU tensors live TPU-tiled in the shared device region; anything reading or writing their bytes from the host must go through `Layout::tile`/`untile`.
+- TPU tensors live TPU-tiled in their storage's device buffer; anything reading or writing their bytes from the host must go through `Layout::tile`/`untile`.
 - A device type that is not linked into the build reports zero devices rather than failing.

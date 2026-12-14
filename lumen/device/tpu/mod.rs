@@ -36,9 +36,12 @@ pub(crate) mod ffi {
             count: usize,
             host: *const c_void,
             nbytes: usize,
-            region: *mut *mut c_void,
+            buffers: *mut *mut c_void,
+            num_buffers: usize,
+            num_written: usize,
         ) -> i32;
 
+        pub fn lumen_tpu_address(buffer: *mut c_void) -> usize;
         pub fn lumen_tpu_wait(buffer: *mut c_void) -> i32;
         pub fn lumen_tpu_ready_event(buffer: *mut c_void) -> *mut c_void;
 
@@ -158,15 +161,13 @@ impl DeviceBackend for Tpu {
 
     #[cfg(lumen_tpu_linked)]
     fn allocator(&self, index: usize) -> Arc<dyn Allocator> {
-        use crate::allocator::config;
         use crate::allocator::tpu::TpuAllocator;
 
-        let capacity = config::static_allocator_bytes();
         let mut allocators = Tpu::allocators();
 
         let allocator = allocators
             .entry(index)
-            .or_insert_with(|| Arc::new(TpuAllocator::new(index, capacity)));
+            .or_insert_with(|| Arc::new(TpuAllocator::new(index)));
 
         Arc::clone(allocator) as Arc<dyn Allocator>
     }

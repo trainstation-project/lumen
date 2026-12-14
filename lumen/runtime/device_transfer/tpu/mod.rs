@@ -86,7 +86,9 @@ fn copy_tiled(dst: &Tensor, host: &[u8]) {
         kernel: "copy_h2d",
         spec: String::new(),
         rows: &[dst.data_ptr().cast_const()],
+        written: &[0],
         scalars: &[],
+        prefetch: None,
         host,
         sparse: None,
         lowered: None,
@@ -113,7 +115,9 @@ pub(super) fn copy_d2d(dst: &Tensor, src: &Tensor) {
         kernel: "copy_d2d",
         spec: format!("\"device_rows\": {rows}"),
         rows: &[src.data_ptr().cast_const(), dst.data_ptr().cast_const()],
+        written: &[1],
         scalars: &[],
+        prefetch: None,
         host: &[],
         sparse: None,
         lowered: None,
@@ -153,22 +157,22 @@ pub(super) fn copy_d2h(dst: &Tensor, src: &Tensor) {
 
 /// Copies `dst.len()` bytes at `ptr` on TPU `index` into `dst`.
 fn copy_to_host(index: usize, ptr: NonNull<u8>, dst: &mut [u8]) -> Result<(), String> {
-    let allocator = allocated(index)?;
-    let (offset, size) = (allocator.offset(ptr.as_ptr()), allocator.size());
+    let (buffer, offset) = allocated(index)?.find(ptr.as_ptr())?;
+    let size = buffer.rows() * ROW;
 
     if offset.checked_add(dst.len()).is_none_or(|end| end > size) {
         return Err(format!(
-            "{} bytes at offset {offset} are outside tpu:{index}'s {size}",
+            "{} bytes at offset {offset} are outside their buffer's {size} on tpu:{index}",
             dst.len()
         ));
     }
 
-    // Held across the read: a run swaps the buffer.
-    let buffer = allocator.lock();
+    // Held across the read: a run swaps the buffer's handle.
+    let handle = buffer.lock();
 
     let failed = unsafe {
         ffi::lumen_tpu_read(
-            buffer.as_ptr(),
+            handle.as_ptr(),
             size,
             offset,
             dst.as_mut_ptr().cast(),

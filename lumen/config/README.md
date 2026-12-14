@@ -6,7 +6,7 @@ The global `lumen.config` object: process-wide runtime settings, with the compil
 
 - `mod.rs` declares the Python bindings module.
 - `python.rs` defines the `Config` singleton registered as `lumen.config._C.config`:
-  - `static_allocator_bytes` reads and writes the accelerator region size in `lumen/allocator/config.rs`.
+  - `static_allocator_bytes` reads and writes the MPS and CUDA region size in `lumen/allocator/config.rs`.
   - `compiler` returns the compiler config view (`CompilerConfig`) from `lumen/graph_compiler/config`.
   - `patch(**values)` returns a `Patch`; the shared `patch` helper is also used by `lumen.config.compiler.patch`.
 - `__init__.py` re-exports `config` and defines `Patch`, the context manager and decorator that sets settings and restores the old values on exit.

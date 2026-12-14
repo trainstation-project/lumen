@@ -287,15 +287,26 @@ int lumen_tpu_run(void *executable,
                   size_t count,
                   const void *host,
                   size_t nbytes,
-                  void **region) {
+                  void **buffers,
+                  size_t num_buffers,
+                  size_t num_written) {
     if (lumen_tpu_device_count() <= index || index < 0) {
         snprintf(error, sizeof error, "no TPU device %d", index);
         return 1;
     }
-    PJRT_Buffer *args[3];
+    PJRT_Buffer **args = malloc((2 + num_buffers) * sizeof *args);
+    PJRT_Buffer **results = calloc(num_written ? num_written : 1, sizeof *results);
+    if (!args || !results) {
+        free(args);
+        free(results);
+        snprintf(error, sizeof error, "out of host memory running a TPU program");
+        return 1;
+    }
     size_t num_args = 0;
     int owned;
     if (!(args[num_args++] = scalars_buffer(index, scalars, count, &owned))) {
+        free(args);
+        free(results);
         return 1;
     }
     int64_t rows[3] = {(int64_t)(nbytes / ROW), 1, ROW / 4};
@@ -303,11 +314,14 @@ int lumen_tpu_run(void *executable,
         if (owned) {
             lumen_tpu_free(args[0]);
         }
+        free(args);
+        free(results);
         return 1;
     }
-    args[num_args++] = (PJRT_Buffer *)*region;
-    PJRT_Buffer *result = NULL;
-    PJRT_Buffer **results = &result;
+    size_t first = num_args;
+    for (size_t i = 0; i < num_buffers; i++) {
+        args[num_args++] = (PJRT_Buffer *)buffers[i];
+    }
     PJRT_Buffer *const *lists = args;
     PJRT_ExecuteOptions options = {.struct_size = PJRT_ExecuteOptions_STRUCT_SIZE};
     PJRT_LoadedExecutable_Execute_Args execute = {.struct_size = PJRT_LoadedExecutable_Execute_Args_STRUCT_SIZE,
@@ -318,15 +332,25 @@ int lumen_tpu_run(void *executable,
                                                   .num_args = num_args,
                                                   .output_lists = &results};
     int bad = failed(api->PJRT_LoadedExecutable_Execute(&execute), "running a TPU program");
-    for (size_t i = owned ? 0 : 1; i + 1 < num_args; i++) {
+    for (size_t i = owned ? 0 : 1; i < first; i++) {
         lumen_tpu_free(args[i]);
     }
-    if (bad) {
-        return 1;
+    if (!bad) {
+        // The first `num_written` buffers were donated: each handle is spent and the run's result takes its place.
+        for (size_t i = 0; i < num_written; i++) {
+            lumen_tpu_free(buffers[i]);
+            buffers[i] = results[i];
+        }
     }
-    lumen_tpu_free(*region);
-    *region = result;
-    return 0;
+    free(args);
+    free(results);
+    return bad;
+}
+
+uintptr_t lumen_tpu_address(void *buffer) {
+    PJRT_Buffer_UnsafePointer_Args pointer = {.struct_size = PJRT_Buffer_UnsafePointer_Args_STRUCT_SIZE,
+                                              .buffer = (PJRT_Buffer *)buffer};
+    return failed(api->PJRT_Buffer_UnsafePointer(&pointer), "addressing TPU memory") ? 0 : pointer.buffer_pointer;
 }
 
 int lumen_tpu_wait(void *buffer) {

@@ -21,14 +21,16 @@ fn err(e: String) -> PyErr {
 
 #[pymethods]
 impl PyKernel {
-    /// A TensorCore kernel taking `scalars` SMEM int32s, `rows` rows of device memory and optional host rows; with
+    /// A TensorCore kernel taking `scalars` SMEM int32s, device buffers of `buffers` rows (writing those at `written`) and optional host
+    /// rows; with
     /// `carry_in` / `carry_out` (`(dtype, shape)`), a VMEM window and its two DMA semaphores carried in from the kernel
     /// before or out to the kernel after.
     #[new]
-    #[pyo3(signature = (scalars, rows, host_rows = None, carry_in = None, carry_out = None))]
+    #[pyo3(signature = (scalars, buffers, written, host_rows = None, carry_in = None, carry_out = None))]
     fn new(
         scalars: usize,
-        rows: usize,
+        buffers: Vec<usize>,
+        written: Vec<usize>,
         host_rows: Option<usize>,
         carry_in: Option<(String, Vec<usize>)>,
         carry_out: Option<(String, Vec<usize>)>,
@@ -45,7 +47,7 @@ impl PyKernel {
             inner: Kernel::carrying(
                 scalars,
                 host_rows,
-                rows,
+                (&buffers, &written),
                 carry_in.as_ref(),
                 carry_out.as_ref(),
             ),
