@@ -3,11 +3,9 @@ mod tests;
 
 #[cfg(lumen_mps_linked)]
 use std::ptr::NonNull;
-#[cfg(lumen_mps_linked)]
-use std::sync::{Arc, OnceLock};
 
 #[cfg(lumen_mps_linked)]
-use super::{ALIGNMENT, Allocator, DataPtr, Region};
+use super::{Allocator, Region};
 #[cfg(lumen_mps_linked)]
 use crate::device::Device;
 
@@ -60,28 +58,5 @@ impl Drop for MpsAllocator {
         if let Some(base) = self.region.base() {
             unsafe { lumen_mps_free(base.as_ptr()) }
         }
-    }
-}
-
-#[cfg(lumen_mps_linked)]
-pub(super) fn shared() -> &'static Arc<MpsAllocator> {
-    static ALLOCATOR: OnceLock<Arc<MpsAllocator>> = OnceLock::new();
-    let capacity = super::config::static_allocator_bytes();
-    ALLOCATOR.get_or_init(|| Arc::new(MpsAllocator::new(capacity)))
-}
-
-#[cfg(lumen_mps_linked)]
-pub(crate) fn zeroed(nbytes: usize) -> Option<DataPtr> {
-    let allocator = shared();
-    let ptr = allocator.region.try_take(nbytes, ALIGNMENT, reserve)?;
-
-    unsafe {
-        ptr.write_bytes(0, nbytes);
-        Some(DataPtr::from_raw_parts(
-            ptr,
-            nbytes,
-            ALIGNMENT,
-            allocator.clone(),
-        ))
     }
 }

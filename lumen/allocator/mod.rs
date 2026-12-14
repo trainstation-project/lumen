@@ -24,8 +24,6 @@ pub use data_ptr::DataPtr;
 pub use meta::MetaAllocator;
 #[cfg(lumen_mps_linked)]
 pub use mps::MpsAllocator;
-#[cfg(lumen_mps_linked)]
-pub(crate) use mps::zeroed;
 #[cfg(any(lumen_mps_linked, lumen_cuda_linked, lumen_tpu_linked, test))]
 pub(crate) use region::Region;
 #[cfg(lumen_tpu_linked)]
@@ -57,12 +55,16 @@ pub fn allocator_for(device: Device) -> Result<Arc<dyn Allocator>, String> {
 
     static CPU: OnceLock<Arc<dyn Allocator>> = OnceLock::new();
     static META: OnceLock<Arc<dyn Allocator>> = OnceLock::new();
+    #[cfg(lumen_mps_linked)]
+    static MPS: OnceLock<Arc<dyn Allocator>> = OnceLock::new();
 
     Ok(match device {
         Device::Cpu(_) => Arc::clone(CPU.get_or_init(|| Arc::new(CpuAllocator))),
         Device::Meta(_) => Arc::clone(META.get_or_init(|| Arc::new(MetaAllocator))),
         #[cfg(lumen_mps_linked)]
-        Device::Mps(_) => mps::shared().clone(),
+        Device::Mps(_) => Arc::clone(
+            MPS.get_or_init(|| Arc::new(MpsAllocator::new(config::static_allocator_bytes()))),
+        ),
         #[cfg(lumen_cuda_linked)]
         Device::Cuda(index) => cuda::allocator(index),
         #[cfg(lumen_tpu_linked)]

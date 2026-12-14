@@ -3,7 +3,6 @@
 //! kernels (host waits) beside the generated ones.
 
 use super::unsupported;
-use crate::allocator::{DataPtr, zeroed};
 use crate::autotune::{KernelStep, Timer};
 use crate::codegen::elementwise::mps::Tunable;
 use crate::codegen::kernel::Runner;
@@ -12,7 +11,7 @@ use crate::plan::run::Buffers;
 use crate::plan::{Buffer, Step, StepBase};
 use crate::runtime::kernel::mps::{Pointers, Prepared, Unprepared, capture, prepare, replay};
 use crate::runtime::wait::wait;
-use crate::{Device, Tensor};
+use crate::{DType, Device, Tensor, TensorOptions};
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, OnceLock};
 
@@ -320,7 +319,7 @@ impl Timer for MpsTimer {
 
     /// Allocates the timing buffers for `step`.
     fn buffers(&self, step: &MpsStep) -> Result<Option<TimerBuffers>, String> {
-        Ok(TimerBuffers::new(step))
+        Ok(Some(TimerBuffers::new(step)))
     }
 
     /// Encodes one launch, rotating through input copies so repeats read cold memory.
@@ -337,7 +336,7 @@ const MOST_COPIES: usize = 256;
 
 /// Zeroed device memory holding rotated input copies, the outputs and scratch for a timed step.
 pub(crate) struct TimerBuffers {
-    _memory: DataPtr,
+    _memory: Tensor,
     /// Per copy, the input pointers followed by the extra output pointers.
     copies: Vec<Vec<*const u8>>,
     output: *mut u8,
@@ -370,8 +369,8 @@ fn aligned(bytes: usize) -> usize {
 }
 
 impl TimerBuffers {
-    /// Lays out the buffers for `step`, halving the copy count until the allocation succeeds.
-    fn new(step: &MpsStep) -> Option<Self> {
+    /// Lays out zeroed buffers for `step`.
+    fn new(step: &MpsStep) -> Self {
         let inputs: Vec<usize> = step
             .inputs
             .iter()
@@ -395,18 +394,15 @@ impl TimerBuffers {
         let scratch = aligned(step.scratch.map_or(0, |(_, bytes)| bytes));
         let read: usize = inputs.iter().sum();
         let written: usize = outputs.iter().sum();
-        let mut copies = COLD_BYTES.div_ceil(read).clamp(2, MOST_COPIES);
-
-        let memory = loop {
-            match zeroed(read * copies + written + scratch) {
-                Some(memory) => break memory,
-                None if copies > 1 => copies /= 2,
-                None => return None,
-            }
-        };
+        let copies = COLD_BYTES.div_ceil(read).clamp(2, MOST_COPIES);
+        let bytes = read * copies + written + scratch;
+        let memory = Tensor::zeros(
+            &[bytes],
+            TensorOptions::new().dtype(DType::U8).device(Device::Mps(0)),
+        );
 
         // Layout: `copies` input sets back to back, then the outputs, then scratch.
-        let base = memory.as_ptr();
+        let base = memory.data_ptr();
         let mut at = read * copies;
         let mut outs = Vec::with_capacity(outputs.len());
 
@@ -430,11 +426,11 @@ impl TimerBuffers {
             })
             .collect();
 
-        Some(TimerBuffers {
+        TimerBuffers {
             output: outs[0],
             scratch: base.wrapping_add(at),
             _memory: memory,
             copies,
-        })
+        }
     }
 }

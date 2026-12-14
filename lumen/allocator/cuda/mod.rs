@@ -19,14 +19,10 @@ use crate::device::Device;
 use crate::device::cuda::CUDA;
 
 #[cfg(lumen_cuda_linked)]
-mod ffi {
-    use std::ffi::c_void;
-
-    #[link(name = "cudart")]
-    unsafe extern "C" {
-        pub fn cudaMalloc(devPtr: *mut *mut c_void, size: usize) -> i32;
-        pub fn cudaFree(devPtr: *mut c_void) -> i32;
-    }
+#[link(name = "cudart")]
+unsafe extern "C" {
+    fn cudaMalloc(devPtr: *mut *mut std::ffi::c_void, size: usize) -> i32;
+    fn cudaFree(devPtr: *mut std::ffi::c_void) -> i32;
 }
 
 #[cfg(lumen_cuda_linked)]
@@ -52,7 +48,7 @@ impl Allocator for CudaAllocator {
         let reserve = |n| {
             CUDA.set_device(self.index);
             let mut ptr = std::ptr::null_mut();
-            let err = unsafe { ffi::cudaMalloc(&mut ptr, n) };
+            let err = unsafe { cudaMalloc(&mut ptr, n) };
 
             NonNull::new(ptr.cast())
                 .filter(|_| err == 0)
@@ -97,7 +93,7 @@ impl Drop for CudaAllocator {
     fn drop(&mut self) {
         if let Some(base) = self.region.base() {
             CUDA.set_device(self.index);
-            unsafe { ffi::cudaFree(base.as_ptr().cast()) };
+            unsafe { cudaFree(base.as_ptr().cast()) };
         }
     }
 }
