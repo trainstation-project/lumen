@@ -4,7 +4,7 @@ mod tests;
 use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 use super::{Allocator, Region};
 use crate::device::Device;
@@ -32,7 +32,6 @@ impl CudaAllocator {
 }
 
 impl Allocator for CudaAllocator {
-    /// Takes a block of the device's region at `alignment`, held by a CUDA graph capturing now.
     fn allocate(&self, nbytes: usize, alignment: usize) -> NonNull<u8> {
         let reserve = |n| {
             CUDA.set_device(self.index);
@@ -63,7 +62,6 @@ impl Allocator for CudaAllocator {
     }
 
     unsafe fn deallocate(&self, ptr: NonNull<u8>, nbytes: usize, alignment: usize) {
-        // A block a CUDA graph launches into is given back when the graph goes, not when freed.
         if GRAPHS.load(Ordering::Acquire) > 0
             && let Some(held) = holds().get_mut(&self.index)
             && let Some(freed) = held.blocks.get_mut(&(ptr.as_ptr() as usize))
@@ -76,7 +74,6 @@ impl Allocator for CudaAllocator {
     }
 }
 
-/// Frees the device region if it was ever reserved.
 impl Drop for CudaAllocator {
     fn drop(&mut self) {
         if let Some(base) = self.region.base() {
@@ -136,7 +133,7 @@ pub(crate) fn release(index: usize, blocks: &[usize]) {
             .collect()
     };
 
-    let allocator = allocator(index);
+    let allocator = CUDA.allocator(index);
 
     for (block, (nbytes, alignment)) in freed {
         let ptr = NonNull::new(block as *mut u8).expect("a held block is not null");
@@ -145,22 +142,4 @@ pub(crate) fn release(index: usize, blocks: &[usize]) {
     }
 
     GRAPHS.fetch_sub(1, Ordering::AcqRel);
-}
-
-/// Returns the shared allocator for CUDA device `index`, creating it on first use.
-pub(crate) fn allocator(index: usize) -> Arc<dyn Allocator> {
-    static ALLOCATORS: OnceLock<Mutex<HashMap<usize, Arc<dyn Allocator>>>> = OnceLock::new();
-
-    let mut allocators = ALLOCATORS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-
-    let capacity = super::config::static_allocator_bytes();
-
-    Arc::clone(
-        allocators
-            .entry(index)
-            .or_insert_with(|| Arc::new(CudaAllocator::new(index, capacity))),
-    )
 }
