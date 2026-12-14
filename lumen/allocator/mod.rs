@@ -1,8 +1,10 @@
 pub mod config;
 pub(crate) mod cpu;
+#[cfg(lumen_cuda_linked)]
 pub(crate) mod cuda;
 mod data_ptr;
 pub(crate) mod meta;
+#[cfg(lumen_mps_linked)]
 pub(crate) mod mps;
 #[cfg(lumen_cuda_linked)]
 pub(crate) mod pinned;

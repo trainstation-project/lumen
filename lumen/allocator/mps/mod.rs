@@ -1,26 +1,20 @@
-#[cfg(all(test, lumen_mps_linked))]
+#[cfg(test)]
 mod tests;
 
-#[cfg(lumen_mps_linked)]
 use std::ptr::NonNull;
 
-#[cfg(lumen_mps_linked)]
 use super::{Allocator, Region};
-#[cfg(lumen_mps_linked)]
 use crate::device::Device;
 
-#[cfg(lumen_mps_linked)]
 unsafe extern "C" {
     fn lumen_mps_alloc(nbytes: usize) -> *mut u8;
     fn lumen_mps_free(ptr: *mut u8);
 }
 
-#[cfg(lumen_mps_linked)]
 pub struct MpsAllocator {
     region: Region,
 }
 
-#[cfg(lumen_mps_linked)]
 impl MpsAllocator {
     pub fn new(capacity: usize) -> Self {
         MpsAllocator {
@@ -29,7 +23,6 @@ impl MpsAllocator {
     }
 }
 
-#[cfg(lumen_mps_linked)]
 impl Allocator for MpsAllocator {
     fn allocate(&self, nbytes: usize, alignment: usize) -> NonNull<u8> {
         let reserve = |nbytes| {
@@ -51,7 +44,6 @@ impl Allocator for MpsAllocator {
     }
 }
 
-#[cfg(lumen_mps_linked)]
 impl Drop for MpsAllocator {
     fn drop(&mut self) {
         if let Some(base) = self.region.base() {

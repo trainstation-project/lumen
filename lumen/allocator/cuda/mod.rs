@@ -1,37 +1,27 @@
-#[cfg(all(test, lumen_cuda_linked))]
+#[cfg(test)]
 mod tests;
 
-#[cfg(lumen_cuda_linked)]
 use std::collections::HashMap;
-#[cfg(lumen_cuda_linked)]
 use std::ptr::NonNull;
-#[cfg(lumen_cuda_linked)]
 use std::sync::atomic::{AtomicUsize, Ordering};
-#[cfg(lumen_cuda_linked)]
 use std::sync::{Arc, Mutex, OnceLock};
 
-#[cfg(lumen_cuda_linked)]
 use super::{Allocator, Region};
-#[cfg(lumen_cuda_linked)]
 use crate::device::Device;
 
-#[cfg(lumen_cuda_linked)]
 use crate::device::cuda::CUDA;
 
-#[cfg(lumen_cuda_linked)]
 #[link(name = "cudart")]
 unsafe extern "C" {
     fn cudaMalloc(devPtr: *mut *mut std::ffi::c_void, size: usize) -> i32;
     fn cudaFree(devPtr: *mut std::ffi::c_void) -> i32;
 }
 
-#[cfg(lumen_cuda_linked)]
 pub struct CudaAllocator {
     index: usize,
     region: Region,
 }
 
-#[cfg(lumen_cuda_linked)]
 impl CudaAllocator {
     pub fn new(index: usize, capacity: usize) -> Self {
         CudaAllocator {
@@ -41,7 +31,6 @@ impl CudaAllocator {
     }
 }
 
-#[cfg(lumen_cuda_linked)]
 impl Allocator for CudaAllocator {
     /// Takes a block of the device's region at `alignment`, held by a CUDA graph capturing now.
     fn allocate(&self, nbytes: usize, alignment: usize) -> NonNull<u8> {
@@ -88,7 +77,6 @@ impl Allocator for CudaAllocator {
 }
 
 /// Frees the device region if it was ever reserved.
-#[cfg(lumen_cuda_linked)]
 impl Drop for CudaAllocator {
     fn drop(&mut self) {
         if let Some(base) = self.region.base() {
@@ -100,7 +88,6 @@ impl Drop for CudaAllocator {
 
 /// A device's blocks taken while a CUDA graph captured, each with its size and alignment once freed: the graph
 /// launches into them, so a freed one returns to the region only when its graph is dropped.
-#[cfg(lumen_cuda_linked)]
 #[derive(Default)]
 struct Held {
     capturing: bool,
@@ -109,11 +96,9 @@ struct Held {
 }
 
 /// CUDA graphs capturing or alive, which hold blocks; while none is, freeing skips `holds`.
-#[cfg(lumen_cuda_linked)]
 static GRAPHS: AtomicUsize = AtomicUsize::new(0);
 
 /// Each device's held blocks.
-#[cfg(lumen_cuda_linked)]
 fn holds() -> std::sync::MutexGuard<'static, HashMap<usize, Held>> {
     static HOLDS: OnceLock<Mutex<HashMap<usize, Held>>> = OnceLock::new();
 
@@ -124,14 +109,12 @@ fn holds() -> std::sync::MutexGuard<'static, HashMap<usize, Held>> {
 }
 
 /// Starts holding the blocks device `index` hands out, for a CUDA graph capturing.
-#[cfg(lumen_cuda_linked)]
 pub(crate) fn hold(index: usize) {
     GRAPHS.fetch_add(1, Ordering::AcqRel);
     holds().entry(index).or_default().capturing = true;
 }
 
 /// Stops holding new blocks on device `index`; returns those taken since `hold`, which stay held.
-#[cfg(lumen_cuda_linked)]
 pub(crate) fn held(index: usize) -> Vec<usize> {
     let mut holds = holds();
     let held = holds.entry(index).or_default();
@@ -142,7 +125,6 @@ pub(crate) fn held(index: usize) -> Vec<usize> {
 
 /// Lets go of `blocks` of device `index`: those already freed return to the region, the others
 /// when freed.
-#[cfg(lumen_cuda_linked)]
 pub(crate) fn release(index: usize, blocks: &[usize]) {
     let freed: Vec<(usize, (usize, usize))> = {
         let mut holds = holds();
@@ -166,7 +148,6 @@ pub(crate) fn release(index: usize, blocks: &[usize]) {
 }
 
 /// Returns the shared allocator for CUDA device `index`, creating it on first use.
-#[cfg(lumen_cuda_linked)]
 pub(crate) fn allocator(index: usize) -> Arc<dyn Allocator> {
     static ALLOCATORS: OnceLock<Mutex<HashMap<usize, Arc<dyn Allocator>>>> = OnceLock::new();
 
