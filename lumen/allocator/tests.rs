@@ -51,11 +51,9 @@ fn every_device_has_one_shared_allocator() {
 fn allocations_are_aligned() {
     each_device(|device| {
         let allocator = device.allocator().unwrap();
-        let ptr = allocator.allocate(256, ALIGNMENT);
+        let data = allocator.allocate(256, ALIGNMENT);
 
-        assert_eq!(ptr.as_ptr().addr() % ALIGNMENT, 0, "{device}");
-
-        unsafe { allocator.deallocate(ptr, 256, ALIGNMENT) };
+        assert_eq!(data.as_ptr().addr() % ALIGNMENT, 0, "{device}");
     });
 }
 

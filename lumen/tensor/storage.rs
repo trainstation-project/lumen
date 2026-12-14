@@ -38,7 +38,7 @@ impl Storage {
     ) -> Self {
         Storage {
             id: NEXT_STORAGE_ID.fetch_add(1, Ordering::Relaxed),
-            data: DataPtr::allocate(allocator, nbytes, alignment),
+            data: allocator.allocate(nbytes, alignment),
             device,
             parameter: Parameter::default(),
         }

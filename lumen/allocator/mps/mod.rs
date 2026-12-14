@@ -2,8 +2,9 @@
 mod tests;
 
 use std::ptr::NonNull;
+use std::sync::Arc;
 
-use super::{Allocator, Region};
+use super::{Allocator, DataPtr, Region};
 use crate::device::Device;
 
 unsafe extern "C" {
@@ -24,19 +25,17 @@ impl MpsAllocator {
 }
 
 impl Allocator for MpsAllocator {
-    fn allocate(&self, nbytes: usize, alignment: usize) -> NonNull<u8> {
+    fn allocate(self: Arc<Self>, nbytes: usize, alignment: usize) -> DataPtr {
         let reserve = |nbytes| {
             let ptr = unsafe { lumen_mps_alloc(nbytes) };
             let ptr = NonNull::new(ptr);
             ptr.unwrap_or_else(|| panic!("Metal out of memory: failed to allocate {nbytes} bytes"))
         };
 
-        self.region.take(
-            nbytes,
-            alignment,
-            reserve,
-            crate::runtime::stream::mps::synchronize,
-        )
+        let synchronize = crate::runtime::stream::mps::synchronize;
+        let ptr = self.region.take(nbytes, alignment, reserve, synchronize);
+
+        DataPtr::new(ptr, nbytes, alignment, self)
     }
 
     unsafe fn deallocate(&self, ptr: NonNull<u8>, nbytes: usize, _alignment: usize) {

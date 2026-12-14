@@ -486,8 +486,8 @@ struct Adopted<T> {
 
 impl<T: Managed> Allocator for Adopted<T> {
     /// A block of the device's own allocator.
-    fn allocate(&self, nbytes: usize, alignment: usize) -> NonNull<u8> {
-        self.device.allocate(nbytes, alignment)
+    fn allocate(self: Arc<Self>, nbytes: usize, alignment: usize) -> DataPtr {
+        Arc::clone(&self.device).allocate(nbytes, alignment)
     }
 
     unsafe fn deallocate(&self, ptr: NonNull<u8>, nbytes: usize, alignment: usize) {
@@ -515,7 +515,7 @@ fn adopt<T: Managed>(managed: *mut T, layout: DLLayout) -> Tensor {
     };
 
     // The producer's buffer goes back to the producer, not to an allocator: its alignment is no one's to keep.
-    let data = unsafe { DataPtr::from_raw_parts(data, layout.nbytes, 1, Arc::new(allocator)) };
+    let data = DataPtr::new(data, layout.nbytes, 1, Arc::new(allocator));
     let storage = Storage::from_data_ptr(data, layout.device);
 
     Tensor::from_storage(

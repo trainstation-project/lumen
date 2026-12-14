@@ -14,16 +14,7 @@ unsafe impl Send for DataPtr {}
 unsafe impl Sync for DataPtr {}
 
 impl DataPtr {
-    pub fn allocate(allocator: Arc<dyn Allocator>, nbytes: usize, alignment: usize) -> Self {
-        DataPtr {
-            ptr: allocator.allocate(nbytes, alignment),
-            nbytes,
-            alignment,
-            allocator,
-        }
-    }
-
-    pub unsafe fn from_raw_parts(
+    pub(crate) fn new(
         ptr: NonNull<u8>,
         nbytes: usize,
         alignment: usize,

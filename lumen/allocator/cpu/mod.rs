@@ -3,9 +3,10 @@ mod tests;
 
 use std::alloc::{self, Layout};
 use std::ptr::NonNull;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::Allocator;
+use super::{Allocator, DataPtr};
 use crate::device::Device;
 
 const MIN_ALIGNMENT: usize = 64;
@@ -21,11 +22,12 @@ fn layout(nbytes: usize, alignment: usize) -> Layout {
 }
 
 impl Allocator for CpuAllocator {
-    fn allocate(&self, nbytes: usize, alignment: usize) -> NonNull<u8> {
+    fn allocate(self: Arc<Self>, nbytes: usize, alignment: usize) -> DataPtr {
         let layout = layout(nbytes, alignment);
 
         if nbytes == 0 {
-            return NonNull::new(std::ptr::without_provenance_mut(layout.align())).unwrap();
+            let ptr = NonNull::new(std::ptr::without_provenance_mut(layout.align())).unwrap();
+            return DataPtr::new(ptr, nbytes, alignment, self);
         }
 
         let raw = unsafe { alloc::alloc(layout) };
@@ -35,7 +37,7 @@ impl Allocator for CpuAllocator {
         let addr = ptr.as_ptr().addr();
         crate::profiler::report_memory(Device::Cpu(0), addr, nbytes as i64, total, total);
 
-        ptr
+        DataPtr::new(ptr, nbytes, alignment, self)
     }
 
     unsafe fn deallocate(&self, ptr: NonNull<u8>, nbytes: usize, alignment: usize) {

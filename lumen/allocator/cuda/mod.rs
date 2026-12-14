@@ -3,8 +3,9 @@ pub(crate) mod graph_memory;
 mod tests;
 
 use std::ptr::NonNull;
+use std::sync::Arc;
 
-use super::{Allocator, Region};
+use super::{Allocator, DataPtr, Region};
 use crate::device::Device;
 use graph_memory::GraphMemory;
 
@@ -31,7 +32,7 @@ impl CudaAllocator {
 }
 
 impl Allocator for CudaAllocator {
-    fn allocate(&self, nbytes: usize, alignment: usize) -> NonNull<u8> {
+    fn allocate(self: Arc<Self>, nbytes: usize, alignment: usize) -> DataPtr {
         let reserve = |n| {
             CUDA.set_device(self.index);
             let mut ptr = std::ptr::null_mut();
@@ -50,7 +51,7 @@ impl Allocator for CudaAllocator {
         let ptr = self.region.take(nbytes, alignment, reserve, || {});
         GraphMemory::track(self.index, ptr);
 
-        ptr
+        DataPtr::new(ptr, nbytes, alignment, self)
     }
 
     unsafe fn deallocate(&self, ptr: NonNull<u8>, nbytes: usize, alignment: usize) {

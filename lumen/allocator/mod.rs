@@ -20,8 +20,9 @@ pub use data_ptr::DataPtr;
 pub(crate) use region::Region;
 
 use std::ptr::NonNull;
+use std::sync::Arc;
 
 pub trait Allocator: Send + Sync {
-    fn allocate(&self, nbytes: usize, alignment: usize) -> NonNull<u8>;
+    fn allocate(self: Arc<Self>, nbytes: usize, alignment: usize) -> DataPtr;
     unsafe fn deallocate(&self, ptr: NonNull<u8>, nbytes: usize, alignment: usize);
 }

@@ -1,6 +1,7 @@
 //! TPU allocator tests, run only with the TPU runtime linked and a TPU present.
 
 use std::ptr::NonNull;
+use std::sync::Arc;
 
 use super::TpuAllocator;
 use crate::allocator::ALIGNMENT;
@@ -49,18 +50,20 @@ fn the_allocator_reserves_device_memory_and_rewinds() {
     let (before, limit) = memory(0).unwrap();
     let capacity = 64 << 20;
     assert!(limit > capacity);
-    let allocator = TpuAllocator::new(0, capacity);
-    let a = allocator.allocate(1000, ALIGNMENT);
-    let b = allocator.allocate(1000, ALIGNMENT);
-    assert_eq!(b.as_ptr().addr() - a.as_ptr().addr(), 1024);
+    let allocator = Arc::new(TpuAllocator::new(0, capacity));
+    let a = Arc::clone(&allocator).allocate(1000, ALIGNMENT);
+    let b = Arc::clone(&allocator).allocate(1000, ALIGNMENT);
+    let at = a.as_ptr();
+    assert_eq!(b.as_ptr().addr() - at.addr(), 1024);
     assert!(memory(0).unwrap().0 >= before + capacity);
+    drop((b, a));
 
-    unsafe {
-        allocator.deallocate(b, 1000, ALIGNMENT);
-        allocator.deallocate(a, 1000, ALIGNMENT);
-    }
-
-    assert_eq!(allocator.allocate(ALIGNMENT, ALIGNMENT), a);
+    assert_eq!(
+        Arc::clone(&allocator)
+            .allocate(ALIGNMENT, ALIGNMENT)
+            .as_ptr(),
+        at
+    );
     drop(allocator);
     assert!(memory(0).unwrap().0 < before + capacity);
 }
@@ -70,18 +73,17 @@ fn the_allocator_reserves_device_memory_and_rewinds() {
 fn allocations_read_back_at_their_offsets() {
     require_tpu!();
     let allocator = Device::Tpu(0).allocator().unwrap();
-    let a = allocator.allocate(4096, ALIGNMENT);
+    let a = Arc::clone(&allocator).allocate(4096, ALIGNMENT);
     let b = allocator.allocate(300, ALIGNMENT);
+    let (a, b) = (
+        NonNull::new(a.as_ptr()).unwrap(),
+        NonNull::new(b.as_ptr()).unwrap(),
+    );
     let whole = read(a, 4096);
     assert_eq!(read(a, 4096), whole);
     let inside = NonNull::new(a.as_ptr().wrapping_add(100)).unwrap();
     assert_eq!(read(inside, 200), whole[100..300]);
     assert_eq!(read(b, 300).len(), 300);
-
-    unsafe {
-        allocator.deallocate(b, 300, ALIGNMENT);
-        allocator.deallocate(a, 4096, ALIGNMENT);
-    }
 }
 
 /// Reading beyond the reserved buffer is an error.
@@ -92,8 +94,6 @@ fn reads_past_the_region_fail() {
     let a = allocator.allocate(256, ALIGNMENT);
     let past = NonNull::new(a.as_ptr().wrapping_add(4 << 30)).unwrap();
     assert!(copy_to_host(0, past, &mut [0; 16]).is_err());
-
-    unsafe { allocator.deallocate(a, 256, ALIGNMENT) };
 }
 
 /// Copying a TPU tensor to the host matches its raw device bytes.

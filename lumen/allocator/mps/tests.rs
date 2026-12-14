@@ -1,9 +1,11 @@
+use std::sync::Arc;
+
 use super::MpsAllocator;
 use crate::allocator::ALIGNMENT;
 use crate::{Allocator, Device, Storage};
 
-fn fresh() -> MpsAllocator {
-    MpsAllocator::new(1 << 20)
+fn fresh() -> Arc<MpsAllocator> {
+    Arc::new(MpsAllocator::new(1 << 20))
 }
 
 #[test]
@@ -30,7 +32,7 @@ fn unified_memory_is_host_writable() {
 #[test]
 fn the_allocator_is_one_metal_buffer() {
     let allocator = fresh();
-    let a = allocator.allocate(1000, ALIGNMENT);
+    let a = Arc::clone(&allocator).allocate(1000, ALIGNMENT);
     let b = allocator.allocate(1000, ALIGNMENT);
     assert_eq!(a.as_ptr().addr() % ALIGNMENT, 0);
     assert_eq!(b.as_ptr().addr() - a.as_ptr().addr(), 1024);

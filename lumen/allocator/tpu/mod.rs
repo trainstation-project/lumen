@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::{Allocator, Region};
+use super::{Allocator, DataPtr, Region};
 use crate::device::Device;
 use crate::device::tpu::{error, ffi};
 
@@ -207,11 +207,13 @@ impl TpuAllocator {
 
 impl Allocator for TpuAllocator {
     /// Takes `nbytes` rounded up to whole rows at a multiple of `alignment` (at least a row).
-    fn allocate(&self, nbytes: usize, alignment: usize) -> NonNull<u8> {
-        let nbytes = nbytes.next_multiple_of(ROW);
+    fn allocate(self: Arc<Self>, nbytes: usize, alignment: usize) -> DataPtr {
+        let rows = nbytes.next_multiple_of(ROW);
+        let ptr = self
+            .region
+            .take(rows, alignment.max(ROW), |n| self.reserve(n), || {});
 
-        self.region
-            .take(nbytes, alignment.max(ROW), |n| self.reserve(n), || {})
+        DataPtr::new(ptr, nbytes, alignment, self)
     }
 
     /// Returns the rows of a block from `allocate`.

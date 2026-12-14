@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::config::PINNED_ALLOCATOR_BYTES;
 use super::cpu::CpuAllocator;
-use super::{Allocator, Region};
+use super::{Allocator, DataPtr, Region};
 use crate::device::Device;
 
 /// Host allocator handing out blocks of one `cudaHostAlloc`ed range, reserved on first use; a block that
@@ -51,18 +51,14 @@ fn reserve(nbytes: usize) -> NonNull<u8> {
 
 impl Allocator for PinnedAllocator {
     /// A pinned block at `alignment`, or a regular host one when the pool has no room.
-    fn allocate(&self, nbytes: usize, alignment: usize) -> NonNull<u8> {
+    fn allocate(self: Arc<Self>, nbytes: usize, alignment: usize) -> DataPtr {
         match self.region.try_take(nbytes, alignment, reserve) {
-            Some(ptr) => ptr,
-            None => CpuAllocator.allocate(nbytes, alignment),
+            Some(ptr) => DataPtr::new(ptr, nbytes, alignment, self),
+            None => Arc::new(CpuAllocator).allocate(nbytes, alignment),
         }
     }
 
-    /// Returns a block to the pool, or to the host heap when it came from there.
-    unsafe fn deallocate(&self, ptr: NonNull<u8>, nbytes: usize, alignment: usize) {
-        match self.region.contains(ptr) {
-            true => self.region.give(ptr, nbytes),
-            false => unsafe { CpuAllocator.deallocate(ptr, nbytes, alignment) },
-        }
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, nbytes: usize, _alignment: usize) {
+        self.region.give(ptr, nbytes)
     }
 }
