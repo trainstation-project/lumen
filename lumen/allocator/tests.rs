@@ -38,7 +38,7 @@ fn allocations_are_aligned() {
         // A TPU address is opaque: its blocks are aligned as whole rows of its buffer.
         #[cfg(lumen_tpu_linked)]
         if let Device::Tpu(index) = device {
-            let located = crate::allocator::tpu::locate(index, &[data.as_ptr()]);
+            let located = crate::runtime::kernel::tpu::locate(index, &[data.as_ptr()]);
             assert!(located.is_ok_and(|l| l.rows == [0]), "{device}");
             return;
         }

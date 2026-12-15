@@ -79,7 +79,7 @@ fn cached(key: String, lower: impl FnOnce() -> Result<String, String>) -> Result
 pub(crate) fn device(
     scalars: usize,
     host: Option<usize>,
-    (located, writes): (&crate::allocator::tpu::Located, &[usize]),
+    (located, writes): (&crate::runtime::kernel::tpu::Located, &[usize]),
     prefetch: bool,
 ) -> String {
     let rows: Vec<String> = located

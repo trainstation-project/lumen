@@ -7,7 +7,9 @@ void *lumen_tpu_alloc(int index, size_t nbytes) {
         snprintf(lumen_pjrt_error, sizeof lumen_pjrt_error, "no TPU device %d", index);
         return NULL;
     }
+
     int64_t dims[3] = {(int64_t)(nbytes / ROW), 1, ROW / 4};
+
     PJRT_Client_CreateUninitializedBuffer_Args create = {
         .struct_size = PJRT_Client_CreateUninitializedBuffer_Args_STRUCT_SIZE,
         .client = lumen_pjrt_client,
@@ -16,14 +18,17 @@ void *lumen_tpu_alloc(int index, size_t nbytes) {
         .shape_element_type = PJRT_Buffer_Type_U32,
         .device = lumen_pjrt_devices[index],
     };
+
     if (lumen_pjrt_failed(lumen_pjrt_api->PJRT_Client_CreateUninitializedBuffer(&create), "reserving TPU memory")) {
         return NULL;
     }
+
     return create.buffer;
 }
 
 void lumen_tpu_free(void *buffer) {
     PJRT_Buffer_Destroy_Args destroy = {.struct_size = PJRT_Buffer_Destroy_Args_STRUCT_SIZE,
                                         .buffer = (PJRT_Buffer *)buffer};
+
     lumen_pjrt_failed(lumen_pjrt_api->PJRT_Buffer_Destroy(&destroy), "freeing TPU memory");
 }

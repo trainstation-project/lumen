@@ -211,7 +211,7 @@ pub(crate) fn sparse_core(
     // The SparseCore views the table's and the output's buffers as rows `width` wide: each a whole number of tiles
     // of those rows, the table and output starting at one.
     let located =
-        crate::allocator::tpu::locate(index, &[inputs[1], inputs[0], output.cast_const()])?;
+        crate::runtime::kernel::tpu::locate(index, &[inputs[1], inputs[0], output.cast_const()])?;
 
     let (table_buffer, out) = (
         &located.buffers[located.at[1]],

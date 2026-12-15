@@ -7,9 +7,12 @@ use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::Launch;
+use crate::allocator::tpu::ROW;
+use crate::allocator::tpu::buffer::Buffer;
 use crate::codegen::devices::tpu::GENERATED;
 use crate::codegen::devices::tpu::Tpu;
 use crate::codegen::devices::tpu::lowering::{device, lowering};
+use crate::device::tpu::Tpu as TpuDevice;
 use crate::device::tpu::error;
 use crate::runtime::stream::tpu::BATCHES;
 
@@ -62,6 +65,67 @@ pub(crate) struct TpuLaunch<'a> {
     pub(crate) carry_out: Option<crate::graph::TensorType>,
 }
 
+/// Where pointers on a TPU are: the distinct buffers holding them and, for each pointer, its buffer's index there
+/// and its row in that buffer.
+#[derive(Default)]
+pub(crate) struct Located {
+    pub(crate) buffers: Vec<Arc<Buffer>>,
+    pub(crate) at: Vec<usize>,
+    pub(crate) rows: Vec<i32>,
+}
+
+impl Located {
+    /// The buffers (their positions in `buffers`) holding the pointers at `written`, in order, once each.
+    pub(crate) fn writes(&self, written: &[usize]) -> Vec<usize> {
+        let mut writes: Vec<usize> = written.iter().map(|&p| self.at[p]).collect();
+        writes.sort_unstable();
+        writes.dedup();
+        writes
+    }
+}
+
+/// Locates `ptrs` on TPU `index`; each must start a row of its buffer.
+pub(crate) fn locate(index: usize, ptrs: &[*const u8]) -> Result<Located, String> {
+    let allocator = TpuDevice::allocator_of(index);
+    let mut located = Located::default();
+
+    for &ptr in ptrs {
+        // An empty operand has no buffer: it reads nothing, so it is placed at the start of one the kernel has.
+        if ptr.is_null() {
+            located.at.push(0);
+            located.rows.push(0);
+            continue;
+        }
+
+        let (buffer, offset) = allocator.find(ptr)?;
+
+        if !offset.is_multiple_of(ROW) {
+            return Err(format!(
+                "TPU programs read and write whole rows of {} bytes: offset {offset} of a buffer on \
+                 tpu:{index} is not one",
+                ROW
+            ));
+        }
+
+        let at = match located.buffers.iter().position(|b| Arc::ptr_eq(b, &buffer)) {
+            Some(at) => at,
+            None => {
+                located.buffers.push(buffer);
+                located.buffers.len() - 1
+            }
+        };
+
+        located.at.push(at);
+        located.rows.push((offset / ROW) as i32);
+    }
+
+    if located.buffers.is_empty() && !ptrs.is_empty() {
+        return Err(format!("a launch on tpu:{index} has only empty operands"));
+    }
+
+    Ok(located)
+}
+
 /// A TPU lowers each kernel to Mosaic once and batches it into the program it runs on flush.
 impl Launch for Tpu {
     type Args<'a> = TpuLaunch<'a>;
@@ -73,11 +137,10 @@ impl Launch for Tpu {
         let rows = launch.rows.len();
         let prefetch = launch.prefetch.is_some();
         let scalars = rows + launch.scalars.len() + usize::from(prefetch);
-        let host =
-            (!launch.host.is_empty()).then_some(launch.host.len() / crate::allocator::tpu::ROW);
+        let host = (!launch.host.is_empty()).then_some(launch.host.len() / ROW);
 
         let pointers: Vec<*const u8> = launch.rows.iter().copied().chain(launch.prefetch).collect();
-        let located = crate::allocator::tpu::locate(index, &pointers)?;
+        let located = locate(index, &pointers)?;
         let writes = located.writes(launch.written);
         let device = device(scalars, host, (&located, &writes), prefetch);
 
@@ -792,7 +855,7 @@ pub(crate) struct Lowered {
         Option<crate::graph::TensorType>,
     ),
     /// The buffers it reads and writes, in its parameter order; held until it runs.
-    pub(crate) buffers: Vec<Arc<crate::allocator::tpu::buffer::Buffer>>,
+    pub(crate) buffers: Vec<Arc<Buffer>>,
     /// For each of its located pointers, the buffer (its index in `buffers`) it is in.
     pub(crate) at: Vec<usize>,
     /// The buffers it writes (their positions in `buffers`).
@@ -863,18 +926,14 @@ fn compiled(
 /// scalars; running it again with buffers of the same sizes is `execute`.
 pub(crate) struct Assembled {
     executable: Executable,
-    pub(crate) buffers: Vec<Arc<crate::allocator::tpu::buffer::Buffer>>,
+    pub(crate) buffers: Vec<Arc<Buffer>>,
     written: usize,
     scalars: Vec<i32>,
 }
 
 impl Assembled {
     /// Runs it on device `index` with `buffers` in place of its own: the same sizes, in its order.
-    pub(crate) fn execute(
-        &self,
-        index: usize,
-        buffers: &[&Arc<crate::allocator::tpu::buffer::Buffer>],
-    ) -> Result<(), String> {
+    pub(crate) fn execute(&self, index: usize, buffers: &[&Arc<Buffer>]) -> Result<(), String> {
         execute(
             index,
             self.executable,
@@ -902,7 +961,7 @@ pub(crate) fn run(
     };
 
     // The run's distinct buffers, in first use, and each launch's as indices into them.
-    let mut buffers: Vec<&Arc<crate::allocator::tpu::buffer::Buffer>> = Vec::new();
+    let mut buffers: Vec<&Arc<Buffer>> = Vec::new();
 
     let mut of: Vec<Vec<usize>> = launches
         .iter()
@@ -939,8 +998,7 @@ pub(crate) fn run(
         moved[old] = new;
     }
 
-    let buffers: Vec<&Arc<crate::allocator::tpu::buffer::Buffer>> =
-        order.iter().map(|&b| buffers[b]).collect();
+    let buffers: Vec<&Arc<Buffer>> = order.iter().map(|&b| buffers[b]).collect();
 
     for of in &mut of {
         for b in of.iter_mut() {
@@ -949,7 +1007,7 @@ pub(crate) fn run(
     }
 
     let rows: Vec<usize> = buffers.iter().map(|b| b.rows()).collect();
-    let host_rows = (!host.is_empty()).then_some(host.len() / crate::allocator::tpu::ROW);
+    let host_rows = (!host.is_empty()).then_some(host.len() / ROW);
 
     let executable = compiled(index, launches, host_rows, (&rows, written, &of))
         .map_err(|e| format!("{}: {e}", what()))?;
@@ -976,7 +1034,7 @@ pub(crate) fn run(
 fn execute(
     index: usize,
     executable: Executable,
-    (buffers, written): (&[&Arc<crate::allocator::tpu::buffer::Buffer>], usize),
+    (buffers, written): (&[&Arc<Buffer>], usize),
     scalars: &[i32],
     host: &[u8],
 ) -> Result<(), String> {
@@ -1018,7 +1076,7 @@ fn execute(
     drop(held);
 
     if let Some(first) = buffers[..written].first() {
-        crate::device::tpu::Tpu::allocator_of(index).ran(Arc::clone(first));
+        crate::runtime::stream::tpu::ran(index, Arc::clone(first));
     }
 
     Ok(())

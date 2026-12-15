@@ -2,8 +2,11 @@
 //! executable.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::Stream;
+use crate::allocator::tpu::buffer::Buffer;
 use crate::device::tpu::error;
 use crate::runtime::kernel::tpu::{Assembled, Lowered, run};
 
@@ -23,10 +26,27 @@ impl Stream for TpuStream {
     }
 }
 
+/// For each TPU, a buffer its last run wrote: it is ready once every run so far finished.
+fn runs() -> std::sync::MutexGuard<'static, HashMap<usize, Arc<Buffer>>> {
+    static LAST: OnceLock<Mutex<HashMap<usize, Arc<Buffer>>>> = OnceLock::new();
+    let last = LAST.get_or_init(Default::default);
+    last.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Records `buffer` as one TPU `index`'s last run wrote.
+pub(crate) fn ran(index: usize, buffer: Arc<Buffer>) {
+    runs().insert(index, buffer);
+}
+
+/// A buffer TPU `index`'s last run wrote, if any ran.
+pub(crate) fn last(index: usize) -> Option<Arc<Buffer>> {
+    runs().get(&index).cloned()
+}
+
 /// Blocks until TPU `index`'s queued work finishes: its last run, which ran after every one before; a no-op when
 /// nothing ran.
 pub(crate) fn wait(index: usize) -> Result<(), String> {
-    let Some(last) = crate::device::tpu::Tpu::allocator_of(index).last() else {
+    let Some(last) = last(index) else {
         return Ok(());
     };
 

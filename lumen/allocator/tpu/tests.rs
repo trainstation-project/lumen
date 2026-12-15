@@ -1,5 +1,3 @@
-//! TPU allocator tests, run only with the TPU runtime linked.
-
 use std::sync::Arc;
 
 use super::TpuAllocator;
@@ -12,7 +10,6 @@ fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Each allocation is a device buffer of its own, starting at its first row, and freeing it returns its memory.
 #[test]
 fn each_allocation_is_a_buffer_of_its_own() {
     let _one = one_at_a_time();

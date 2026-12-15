@@ -311,7 +311,7 @@ impl crate::codegen::kernel::Kernel for Pallas {
         let prefetch = p.prefetch.is_some();
         let scalars = rows.len() + extra.len() + usize::from(prefetch);
         let pointers: Vec<*const u8> = rows.iter().copied().chain(p.prefetch).collect();
-        let located = crate::allocator::tpu::locate(index, &pointers)?;
+        let located = crate::runtime::kernel::tpu::locate(index, &pointers)?;
         let writes = located.writes(&written);
         let device = device(scalars, None, (&located, &writes), prefetch);
 
