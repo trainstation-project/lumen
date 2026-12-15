@@ -549,6 +549,7 @@ impl CpuPlan {
                 interleaved: Vec::new(),
             },
             steps: steps.into_iter().map(CpuStep::new).collect(),
+            replay: Default::default(),
         }
     }
 }

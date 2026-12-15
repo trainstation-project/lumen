@@ -24,7 +24,7 @@ fn constant(k: &mut Kernel, v: i64) -> usize {
 /// A host-to-memory copy loads its row from SMEM and lowers to a DMA start and wait.
 #[test]
 fn a_copy_kernel_lowers_to_a_dma_at_a_scalar_row() {
-    let mut k = Kernel::new(1, Some(4), 64);
+    let mut k = Kernel::new(1, Some(4), &[64], &[0]);
 
     let [scalars, host, _, result] = k.params()[..] else {
         unreachable!()
@@ -67,7 +67,7 @@ fn a_copy_kernel_lowers_to_a_dma_at_a_scalar_row() {
 /// A for loop with a first-step `if` accumulates a matmul in a VMEM ref.
 #[test]
 fn a_loop_accumulates_a_matmul_in_vmem() {
-    let mut k = Kernel::new(1, None, 64);
+    let mut k = Kernel::new(1, None, &[64], &[0]);
     let f32 = |shape: &[usize]| TensorType::new(DType::F32, shape);
     let x = k.alloc(Type::Ref(f32(&[8, 128]), Space::Vmem)).unwrap();
     let y = k.alloc(Type::Ref(f32(&[256, 128]), Space::Vmem)).unwrap();
@@ -130,7 +130,7 @@ fn a_loop_accumulates_a_matmul_in_vmem() {
 /// Shifts and bitcasts unpack a bfloat16 from a 32-bit word.
 #[test]
 fn bit_ops_unpack_a_bfloat16_word() {
-    let mut k = Kernel::new(1, None, 64);
+    let mut k = Kernel::new(1, None, &[64], &[0]);
 
     let words = k
         .alloc(Type::Ref(
@@ -180,7 +180,7 @@ fn bit_ops_unpack_a_bfloat16_word() {
 /// Integer and float constants lower bit-exactly, including -inf.
 #[test]
 fn constants_are_exact() {
-    let mut k = Kernel::new(1, None, 64);
+    let mut k = Kernel::new(1, None, &[64], &[0]);
 
     let full = |v, dtype| Primitive::Full {
         shape: vec![],
@@ -210,7 +210,7 @@ fn constants_are_exact() {
 /// Loads from HBM or whole SMEM, HBM allocations, out-of-range slices and unclosed regions fail.
 #[test]
 fn kernels_refuse_what_tpus_cannot_do() {
-    let mut k = Kernel::new(1, None, 64);
+    let mut k = Kernel::new(1, None, &[64], &[0]);
 
     let [scalars, memory, _] = k.params()[..] else {
         unreachable!()
@@ -304,7 +304,7 @@ fn a_sparse_core_kernel_gathers_rows_by_their_offsets() {
 /// `pow` with an integer exponent lowers via `|x|` and restores the sign from the exponent's parity.
 #[test]
 fn an_integer_power_takes_its_sign_from_the_exponents_parity() {
-    let mut k = Kernel::new(1, None, 64);
+    let mut k = Kernel::new(1, None, &[64], &[0]);
     let shape = [8, 128];
 
     let base = k

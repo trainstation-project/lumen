@@ -8,6 +8,7 @@ pub(crate) mod meta;
 pub(crate) mod mps;
 #[cfg(lumen_cuda_linked)]
 pub(crate) mod pinned;
+#[cfg(any(lumen_mps_linked, lumen_cuda_linked, test))]
 mod region;
 #[cfg(test)]
 mod tests;
@@ -16,7 +17,7 @@ pub(crate) mod tpu;
 
 pub use config::ALIGNMENT;
 pub use data_ptr::DataPtr;
-#[cfg(any(lumen_mps_linked, lumen_cuda_linked, lumen_tpu_linked, test))]
+#[cfg(any(lumen_mps_linked, lumen_cuda_linked, test))]
 pub(crate) use region::Region;
 
 use std::ptr::NonNull;

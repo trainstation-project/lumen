@@ -3,14 +3,33 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::Launch;
+use crate::allocator::tpu::ROW;
+use crate::allocator::tpu::buffer::Buffer;
 use crate::codegen::devices::tpu::GENERATED;
 use crate::codegen::devices::tpu::Tpu;
-use crate::codegen::devices::tpu::lowering::lowering;
-use crate::device::tpu::{error, ffi};
+use crate::codegen::devices::tpu::lowering::{device, lowering};
+use crate::device::tpu::error;
 use crate::runtime::stream::tpu::BATCHES;
+
+unsafe extern "C" {
+    fn lumen_tpu_compile(code: *const std::ffi::c_char, size: usize, index: i32) -> *mut c_void;
+
+    fn lumen_tpu_run(
+        executable: *mut c_void,
+        index: i32,
+        scalars: *const i32,
+        count: usize,
+        host: *const c_void,
+        nbytes: usize,
+        buffers: *mut *mut c_void,
+        num_buffers: usize,
+        num_written: usize,
+    ) -> i32;
+}
 
 /// One TPU launch: the device it runs on, the kernel's lowering module (or generated program) and spec, its
 /// buffers, extra scalars and host data.
@@ -24,10 +43,14 @@ pub(crate) struct TpuLaunch<'a> {
     /// JSON object fields describing the kernel (without braces), to which the device fields are added; a
     /// generated program's source.
     pub(crate) spec: String,
-    /// Buffers the kernel reads and writes, passed as their row offsets.
-    pub(crate) rows: &'a [*const u8],
+    /// Operands the kernel reads and writes, passed as their buffers and their rows in them.
+    pub(crate) operands: &'a [Operand],
+    /// Which of `operands` it writes (their positions there); their buffers alone are its results.
+    pub(crate) written: &'a [usize],
     /// Extra `i32` scalars after the row offsets.
     pub(crate) scalars: &'a [i32],
+    /// An operand whose row the kernel reads as its last scalar (the next kernel's operand it prefetches), if any.
+    pub(crate) prefetch: Option<Operand>,
     /// Host bytes passed as whole extra rows.
     pub(crate) host: &'a [u8],
     /// Runs on the SparseCore when set.
@@ -41,6 +64,89 @@ pub(crate) struct TpuLaunch<'a> {
     pub(crate) carry_out: Option<crate::graph::TensorType>,
 }
 
+/// A launch operand: a buffer and the byte offset in it it starts at; `None` for an empty one, which has no buffer.
+pub(crate) type Operand = Option<(Arc<Buffer>, usize)>;
+
+/// TPU tensor `t`'s operand, `bytes` past its start: its storage's buffer, at its offset there.
+pub(crate) fn operand(t: &crate::Tensor, bytes: usize) -> Operand {
+    if t.numel() == 0 {
+        return None;
+    }
+
+    let buffer = t
+        .storage()
+        .buffer()
+        .expect("a TPU tensor's storage has a buffer");
+    Some((
+        Arc::clone(buffer),
+        t.storage_offset() * t.dtype().size_of() + bytes,
+    ))
+}
+
+/// Whether `a` and `b` are one operand: the same buffer at the same offset.
+pub(crate) fn same(a: &Operand, b: &Operand) -> bool {
+    match (a, b) {
+        (Some((a, i)), Some((b, j))) => Arc::ptr_eq(a, b) && i == j,
+        _ => false,
+    }
+}
+
+/// A launch's operands as its kernel takes them: their distinct buffers and, for each operand, its buffer's index
+/// there and its row in that buffer.
+#[derive(Default)]
+pub(crate) struct Located {
+    pub(crate) buffers: Vec<Arc<Buffer>>,
+    pub(crate) at: Vec<usize>,
+    pub(crate) rows: Vec<i32>,
+}
+
+impl Located {
+    /// The buffers (their positions in `buffers`) holding the operands at `written`, in order, once each.
+    pub(crate) fn writes(&self, written: &[usize]) -> Vec<usize> {
+        let mut writes: Vec<usize> = written.iter().map(|&p| self.at[p]).collect();
+        writes.sort_unstable();
+        writes.dedup();
+        writes
+    }
+}
+
+/// Locates `operands`, each of which must start a row of its buffer.
+pub(crate) fn locate(operands: &[Operand]) -> Result<Located, String> {
+    let mut located = Located::default();
+
+    for operand in operands {
+        // An empty operand has no buffer: it reads nothing, so it is placed at the start of one the kernel has.
+        let Some((buffer, offset)) = operand else {
+            located.at.push(0);
+            located.rows.push(0);
+            continue;
+        };
+
+        if !offset.is_multiple_of(ROW) {
+            return Err(format!(
+                "TPU programs read and write whole rows of {ROW} bytes: offset {offset} of a buffer is not one"
+            ));
+        }
+
+        let at = match located.buffers.iter().position(|b| Arc::ptr_eq(b, buffer)) {
+            Some(at) => at,
+            None => {
+                located.buffers.push(Arc::clone(buffer));
+                located.buffers.len() - 1
+            }
+        };
+
+        located.at.push(at);
+        located.rows.push((offset / ROW) as i32);
+    }
+
+    if located.buffers.is_empty() && !operands.is_empty() {
+        return Err("a TPU launch has only empty operands".into());
+    }
+
+    Ok(located)
+}
+
 /// A TPU lowers each kernel to Mosaic once and batches it into the program it runs on flush.
 impl Launch for Tpu {
     type Args<'a> = TpuLaunch<'a>;
@@ -49,13 +155,24 @@ impl Launch for Tpu {
     /// with host data runs on its own after flushing the batch.
     fn launch(launch: TpuLaunch<'_>) -> Result<(), String> {
         let index = launch.device;
-        let scalars = launch.rows.len() + launch.scalars.len();
-        let host =
-            (!launch.host.is_empty()).then_some(launch.host.len() / crate::allocator::tpu::ROW);
+        let rows = launch.operands.len();
+        let prefetch = launch.prefetch.is_some();
+        let scalars = rows + launch.scalars.len() + usize::from(prefetch);
+        let host = (!launch.host.is_empty()).then_some(launch.host.len() / ROW);
+
+        let operands: Vec<Operand> = launch
+            .operands
+            .iter()
+            .cloned()
+            .chain(launch.prefetch)
+            .collect();
+        let located = locate(&operands)?;
+        let writes = located.writes(launch.written);
+        let device = device(scalars, host, (&located, &writes), prefetch);
 
         let (mosaic, spec) = match launch.lowered {
             Some(lowered) => lowered,
-            None => lowering(index, launch.module, &launch.spec, scalars, host, "")
+            None => lowering(launch.module, &launch.spec, &device, "")
                 .map_err(|e| format!("{}: {e}", launch.kernel))?,
         };
 
@@ -63,13 +180,12 @@ impl Launch for Tpu {
             mosaic,
             module: launch.module,
             spec,
-            scalars: [
-                crate::allocator::tpu::rows_of(index, launch.rows)?.as_slice(),
-                launch.scalars,
-            ]
-            .concat(),
+            scalars: [&located.rows[..rows], launch.scalars, &located.rows[rows..]].concat(),
             sparse: launch.sparse.map(Box::new),
             carry: (launch.carry_in, launch.carry_out),
+            buffers: located.buffers,
+            at: located.at,
+            writes,
         };
 
         let (kernel, host) = (launch.kernel, launch.host);
@@ -79,17 +195,8 @@ impl Launch for Tpu {
             // A generated program's script is its source, run on this device's memory.
             let template = match lowered.module {
                 GENERATED => {
-                    let rows = crate::allocator::tpu::rows(index).unwrap_or_default();
-                    let host =
-                        (!host.is_empty()).then_some(host.len() / crate::allocator::tpu::ROW);
-                    let host = host.map_or("None".to_string(), |h| h.to_string());
-                    let scalars = lowered.scalars.len();
-
-                    let device = format!(
-                        "{{\"scalars\": {scalars}, \"host_rows\": {host}, \"rows\": {rows}}}"
-                    );
-
-                    let script = format!("{}\nmosaic = program({device})\n", lowered.spec);
+                    let device = device.replace("null", "None");
+                    let script = format!("{}\nmosaic = program({{{device}}})\n", lowered.spec);
                     (GENERATED.to_owned(), script)
                 }
                 _ => (lowered.module.to_owned(), lowered.spec.to_string()),
@@ -99,12 +206,15 @@ impl Launch for Tpu {
         });
 
         let batched = BATCHES.with(|b| match b.borrow_mut().last_mut() {
-            Some((i, launches)) if *i == index => match host.is_empty() {
+            Some(open) if open.index == index => match host.is_empty() {
                 true => {
-                    launches.push(lowered);
+                    open.launches.push(lowered);
                     Ok(None)
                 }
-                false => Ok(Some((std::mem::take(launches), lowered))),
+                false => {
+                    open.split = true;
+                    Ok(Some((std::mem::take(&mut open.launches), lowered)))
+                }
             },
             _ => Err(Box::new(lowered)),
         });
@@ -113,9 +223,9 @@ impl Launch for Tpu {
             Ok(None) => Ok(()),
             Ok(Some((before, lowered))) => {
                 run(index, &before, &[])?;
-                run(index, std::slice::from_ref(&lowered), host)
+                run(index, std::slice::from_ref(&lowered), host).map(drop)
             }
-            Err(lowered) => run(index, std::slice::from_ref(&*lowered), host),
+            Err(lowered) => run(index, std::slice::from_ref(&*lowered), host).map(drop),
         }
     }
 }
@@ -230,11 +340,10 @@ impl Hlo {
 }
 
 /// Emits the row offsets (in rows of the SparseCore view) one index operand of `sparse` reads, padded
-/// to `sparse.count`.
+/// to `sparse.count`; read indices are in `buffer(scalar)`: the buffer value and rows the row in scalar `scalar` is of.
 fn indices(
     h: &mut Hlo,
-    memory: &str,
-    rows: usize,
+    buffer: &dyn Fn(usize) -> (String, usize),
     scalar: &dyn Fn(&mut Hlo, usize) -> String,
     sparse: &SparseCore,
     of: &Indices,
@@ -258,8 +367,9 @@ fn indices(
             };
 
             let total = lead * mp * sp;
+            let (memory, rows) = buffer(*j);
             let flat_t = format!("tensor<{}xui32>", rows * 128);
-            let flat = h.reshape(memory, &format!("tensor<{rows}x1x128xui32>"), &flat_t);
+            let flat = h.reshape(&memory, &format!("tensor<{rows}x1x128xui32>"), &flat_t);
             let row = scalar(h, *j);
             let words = h.constant(128, "tensor<i32>");
             let start = h.binary("multiply", &row, &words, "tensor<i32>");
@@ -387,55 +497,71 @@ fn indices(
     out
 }
 
-/// Emits a SparseCore custom call on `memory` viewed as `[x, width]` rows, with its index operands;
-/// returns the updated memory region.
+/// Emits a SparseCore custom call of a kernel whose buffers' values and rows are `buffers`, its pointers (an index
+/// operand's buffer, the table, then the output) at those buffers (`at`), with its index operands. The table and
+/// output buffers are viewed as `[x, width]` rows, the table read and the output written in place; returns the
+/// output buffer (its index in `buffers`) and its value after.
 fn sparse_core_call(
     h: &mut Hlo,
-    memory: &str,
-    rows: usize,
+    (buffers, at): (&[(String, usize)], &[usize]),
     (scalars, count): (&str, usize),
     sparse: &SparseCore,
     (name, mosaic): (&str, &str),
-) -> String {
+) -> (usize, String) {
     let column = sparse.width / 128;
-    let x = rows * 128 / sparse.width;
     let scalar = |h: &mut Hlo, j: usize| h.scalar(scalars, count, j);
+    let buffer = |j: usize| buffers[at[j]].clone();
 
     let offsets: Vec<String> = sparse
         .indices
         .iter()
-        .map(|of| indices(h, memory, rows, &scalar, sparse, of))
+        .map(|of| indices(h, &buffer, &scalar, sparse, of))
         .collect();
 
-    let region = format!("tensor<{rows}x1x128xui32>");
-    let tiles = format!("tensor<{}x{column}x8x128xui32>", x / 8);
-    let rows_t = format!("tensor<{}x8x{column}x128xui32>", x / 8);
-    let view_t = format!("tensor<{x}x{}xui32>", sparse.width);
-    // The memory region holds (8, 128) word tiles; view it as plain rows of `width` words and back.
-    let t = h.reshape(memory, &region, &tiles);
-    let t = h.transpose(&t, &tiles, &rows_t, "0, 2, 1, 3");
-    let view = h.reshape(&t, &rows_t, &view_t);
+    // A buffer holds (8, 128) word tiles; view it as plain rows of `width` words, and back.
+    let shapes = |rows: usize| {
+        let x = rows * 128 / sparse.width;
+
+        [
+            format!("tensor<{rows}x1x128xui32>"),
+            format!("tensor<{}x{column}x8x128xui32>", x / 8),
+            format!("tensor<{}x8x{column}x128xui32>", x / 8),
+            format!("tensor<{x}x{}xui32>", sparse.width),
+        ]
+    };
+
+    let view = |h: &mut Hlo, (value, rows): &(String, usize)| {
+        let [region, tiles, rows_t, view_t] = shapes(*rows);
+        let t = h.reshape(value, &region, &tiles);
+        let t = h.transpose(&t, &tiles, &rows_t, "0, 2, 1, 3");
+        (h.reshape(&t, &rows_t, &view_t), view_t)
+    };
+
+    let (table, out) = (at[1], at[2]);
+    let separate = table != out;
+    let read = separate.then(|| view(h, &buffers[table]));
+    let (written, written_t) = view(h, &buffers[out]);
     let offsets_t = format!("tensor<{}xi32>", sparse.count);
     let scalars_t = format!("tensor<{count}xi32>");
     let passed = sparse.scalars.then_some(scalars);
 
-    let operand_types: Vec<String> = std::iter::once(view_t.clone())
-        .chain(offsets.iter().map(|_| offsets_t.clone()))
-        .chain(passed.map(|_| scalars_t.clone()))
+    // The table's view (when it isn't the output's), the index operands, the scalars if passed, then the output's.
+    let operands: Vec<(String, String)> = read
+        .into_iter()
+        .chain(offsets.into_iter().map(|o| (o, offsets_t.clone())))
+        .chain(passed.map(|p| (p.to_owned(), scalars_t.clone())))
+        .chain([(written, written_t.clone())])
         .collect();
 
-    let layouts: Vec<&str> = std::iter::once("dense<[1, 0]> : tensor<2xindex>")
-        .chain(
-            operand_types[1..]
-                .iter()
-                .map(|_| "dense<0> : tensor<1xindex>"),
-        )
+    let layouts: Vec<&str> = operands
+        .iter()
+        .map(|(_, t)| match t.matches('x').count() {
+            2 => "dense<[1, 0]> : tensor<2xindex>",
+            _ => "dense<0> : tensor<1xindex>",
+        })
         .collect();
 
-    let operands: Vec<String> = std::iter::once(view)
-        .chain(offsets)
-        .chain(passed.map(str::to_owned))
-        .collect();
+    let (values, types): (Vec<String>, Vec<String>) = operands.into_iter().unzip();
 
     let called = h.op(
         &format!(
@@ -444,18 +570,20 @@ fn sparse_core_call(
              \\22sparse_core_config\\22: {{\\22tiling\\22: \\22TILING_COMPACT\\22}}, \
              \\22device_type\\22: \\22DEVICE_TYPE_SPARSECORE\\22}}\", kernel_name = \"{name}\", \
              operand_layouts = [{}], output_operand_aliases = [#stablehlo.output_operand_alias<output_tuple_indices = [], \
-             operand_index = 0, operand_tuple_indices = []>], result_layouts = [dense<[1, 0]> : tensor<2xindex>]}} : ({})",
-            operands.join(", "),
+             operand_index = {}, operand_tuple_indices = []>], result_layouts = [dense<[1, 0]> : tensor<2xindex>]}} : ({})",
+            values.join(", "),
             base64(mosaic.as_bytes()),
             layouts.join(", "),
-            operand_types.join(", "),
+            values.len() - 1,
+            types.join(", "),
         ),
-        &view_t,
+        &written_t,
     );
 
+    let [region, tiles, rows_t, view_t] = shapes(buffers[out].1);
     let t = h.reshape(&called, &view_t, &rows_t);
     let t = h.transpose(&t, &rows_t, &tiles, "0, 2, 1, 3");
-    h.reshape(&t, &tiles, &region)
+    (out, h.reshape(&t, &tiles, &region))
 }
 
 /// A kernel chained into a program: its module, Mosaic, scalar count, SparseCore config, and the VMEM windows it is
@@ -464,6 +592,12 @@ struct Chained<'a> {
     name: &'a str,
     mosaic: &'a str,
     scalars: usize,
+    /// The program's buffers it reads and writes, in its parameter order.
+    buffers: &'a [usize],
+    /// Those it writes (their positions in `buffers`), each a result.
+    writes: &'a [usize],
+    /// For each of its located pointers, the buffer (its index in `buffers`) it is in.
+    at: &'a [usize],
     sparse: Option<&'a SparseCore>,
     carry: (
         Option<&'a crate::graph::TensorType>,
@@ -492,24 +626,28 @@ fn layout(rank: usize) -> String {
     format!("dense<[{}]> : tensor<{rank}xindex>", dims.join(", "))
 }
 
-/// StableHLO module chaining `kernels` on the memory region of `rows` rows: each reads its slice of the scalars, the
-/// optional `host` rows, and updates memory in place. A kernel handing a window on returns it and its semaphores with
-/// the memory (colored VMEM and semaphore memory, as Pallas's async kernels do), and the next kernel reads them after
-/// the memory.
-fn program(kernels: &[Chained], host: Option<usize>, rows: usize) -> String {
-    let rows_of = |n| format!("tensor<{n}x1x128xui32>");
+/// StableHLO module chaining `kernels` on `buffers` (each of its rows): each reads its slice of the scalars, the
+/// optional `host` rows, and updates its buffers in place. Every buffer is donated and returned. A kernel handing a
+/// window on returns it and its semaphores after its buffers (colored VMEM and semaphore memory, as Pallas's async
+/// kernels do), and the next kernel reads them after its buffers.
+fn program(
+    kernels: &[Chained],
+    host: Option<usize>,
+    (buffers, written): (&[usize], usize),
+) -> String {
+    let rows_of = |n: usize| format!("tensor<{n}x1x128xui32>");
     let total: usize = kernels.iter().map(|k| k.scalars).sum();
     let mut types = vec![format!("tensor<{total}xi32>")];
     types.extend(host.map(rows_of));
-    types.push(rows_of(rows));
-    let memory = types.len() - 1;
+    let first = types.len();
+    types.extend(buffers.iter().map(|&n| rows_of(n)));
 
     let params: Vec<String> = types
         .iter()
         .enumerate()
-        .map(|(i, t)| match i == memory {
-            true => format!("%arg{i}: {t} {{tf.aliasing_output = 0 : i32}}"),
-            false => format!("%arg{i}: {t}"),
+        .map(|(i, t)| match i.checked_sub(first) {
+            Some(b) if b < written => format!("%arg{i}: {t} {{tf.aliasing_output = {b} : i32}}"),
+            _ => format!("%arg{i}: {t}"),
         })
         .collect();
 
@@ -520,9 +658,11 @@ fn program(kernels: &[Chained], host: Option<usize>, rows: usize) -> String {
         })
         .collect();
 
-    let result = rows_of(rows);
     let mut body = String::new();
-    let (mut start, mut value) = (0, format!("%arg{memory}"));
+    let mut start = 0;
+    let mut values: Vec<String> = (0..buffers.len())
+        .map(|b| format!("%arg{}", first + b))
+        .collect();
 
     let mut hlo = Hlo {
         body: String::new(),
@@ -553,16 +693,23 @@ fn program(kernels: &[Chained], host: Option<usize>, rows: usize) -> String {
         start += count;
 
         if let Some(sparse) = sparse {
+            let mine: Vec<(String, usize)> = c
+                .buffers
+                .iter()
+                .map(|&b| (values[b].clone(), buffers[b]))
+                .collect();
+
             hlo.body = std::mem::take(&mut body);
 
-            value = sparse_core_call(
+            let (out, value) = sparse_core_call(
                 &mut hlo,
-                &value,
-                rows,
+                (&mine, c.at),
                 (&operands[0], count),
                 sparse,
                 (name, mosaic),
             );
+
+            values[c.buffers[out]] = value;
 
             body = std::mem::take(&mut hlo.body);
             continue;
@@ -578,11 +725,14 @@ fn program(kernels: &[Chained], host: Option<usize>, rows: usize) -> String {
         }
 
         let memory_at = operands.len();
-        operands.push(value);
-        operand_types.push(result.clone());
-        operand_layouts.push(layout(3));
 
-        // The window handed in follows the memory.
+        for &b in c.buffers {
+            operands.push(values[b].clone());
+            operand_types.push(rows_of(buffers[b]));
+            operand_layouts.push(layout(3));
+        }
+
+        // The window handed in follows the buffers.
         if let Some(window) = c.carry.0 {
             let (buffer, sems) = handed
                 .take()
@@ -592,28 +742,66 @@ fn program(kernels: &[Chained], host: Option<usize>, rows: usize) -> String {
             operand_layouts.extend([layout(window.shape.len()), layout(1)]);
         }
 
-        let (results, result_layouts, aliased, colors) = match c.carry.1 {
-            Some(window) => {
-                handed = Some((format!("%m{k}#1"), format!("%m{k}#2")));
-                value = format!("%m{k}#0");
+        // Its results are the buffers it writes, then any window it hands on.
+        let n = c.writes.len();
 
-                (
-                    format!("({result}, {}, {semaphores})", tensor_type(window)),
-                    [layout(3), layout(window.shape.len()), layout(1)].join(", "),
-                    "[0]",
-                    ", \\22output_memory_space_colors\\22: [{\\22color\\22:1,\\22shape_index\\22:[1]},\
-                     {\\22color\\22:2,\\22shape_index\\22:[2]}]",
+        let mut results: Vec<String> = c
+            .writes
+            .iter()
+            .map(|&w| rows_of(buffers[c.buffers[w]]))
+            .collect();
+
+        let mut result_layouts = vec![layout(3); n];
+        let mut colors = String::new();
+
+        if let Some(window) = c.carry.1 {
+            results.extend([tensor_type(window), semaphores.to_string()]);
+            result_layouts.extend([layout(window.shape.len()), layout(1)]);
+
+            colors = format!(
+                ", \\22output_memory_space_colors\\22: [{{\\22color\\22:1,\\22shape_index\\22:[{n}]}},\
+                 {{\\22color\\22:2,\\22shape_index\\22:[{}]}}]",
+                n + 1
+            );
+        }
+
+        // One result is a plain value; several are a tuple whose first `n` are the buffers.
+        let tuple = results.len() > 1;
+
+        let aliases: Vec<String> = c
+            .writes
+            .iter()
+            .enumerate()
+            .map(|(j, &w)| {
+                let at = if tuple { format!("[{j}]") } else { "[]".to_string() };
+
+                format!(
+                    "#stablehlo.output_operand_alias<output_tuple_indices = {at}, operand_index = {}, \
+                     operand_tuple_indices = []>",
+                    memory_at + w
                 )
-            }
-            None => {
-                value = format!("%m{k}");
-                (result.clone(), layout(3), "[]", "")
-            }
+            })
+            .collect();
+
+        let defined = match tuple {
+            true => format!("%m{k}:{}", results.len()),
+            false => format!("%m{k}"),
         };
 
-        let defined = match c.carry.1 {
-            Some(_) => format!("%m{k}:3"),
-            None => format!("%m{k}"),
+        for (j, &w) in c.writes.iter().enumerate() {
+            values[c.buffers[w]] = match tuple {
+                true => format!("%m{k}#{j}"),
+                false => format!("%m{k}"),
+            };
+        }
+
+        if c.carry.1.is_some() {
+            handed = Some((format!("%m{k}#{n}"), format!("%m{k}#{}", n + 1)));
+        }
+
+        let results = match tuple {
+            true => format!("({})", results.join(", ")),
+            false => results.remove(0),
         };
 
         body += &format!(
@@ -621,12 +809,12 @@ fn program(kernels: &[Chained], host: Option<usize>, rows: usize) -> String {
              \"{{\\22custom_call_config\\22: {{\\22body\\22: \\22{}\\22, \\22serialization_format\\22: 1, \
              \\22needs_layout_passes\\22: true{colors}}}, \\22scoped_memory_configs\\22: [{{\\22memory_space\\22: 1, \
              \\22offset\\22: 0, \\22size\\22: {VMEM_LIMIT}}}]}}\", kernel_name = \"{name}\", operand_layouts = [{}], \
-             output_operand_aliases = [#stablehlo.output_operand_alias<output_tuple_indices = {aliased}, \
-             operand_index = {memory_at}, operand_tuple_indices = []>], result_layouts = [{result_layouts}]}} : \
-             ({}) -> {results}\n",
+             output_operand_aliases = [{}], result_layouts = [{}]}} : ({}) -> {results}\n",
             operands.join(", "),
             base64(mosaic.as_bytes()),
             operand_layouts.join(", "),
+            aliases.join(", "),
+            result_layouts.join(", "),
             operand_types.join(", "),
         );
     }
@@ -636,10 +824,14 @@ fn program(kernels: &[Chained], host: Option<usize>, rows: usize) -> String {
         "every window handed on is read by the next kernel"
     );
 
+    let returned: Vec<String> = buffers[..written].iter().map(|&n| rows_of(n)).collect();
+    let returned = returned.join(", ");
+
     format!(
         "module @lumen attributes {{mhlo.num_partitions = 1 : i32, mhlo.num_replicas = 1 : i32}} {{\n  \
-         func.func public @main({}) -> {result} {{\n{body}    return {value} : {result}\n  }}\n}}\n",
+         func.func public @main({}) -> ({returned}) {{\n{body}    return {} : {returned}\n  }}\n}}\n",
         params.join(", "),
+        values[..written].join(", "),
     )
 }
 
@@ -688,6 +880,12 @@ pub(crate) struct Lowered {
         Option<crate::graph::TensorType>,
         Option<crate::graph::TensorType>,
     ),
+    /// The buffers it reads and writes, in its parameter order; held until it runs.
+    pub(crate) buffers: Vec<Arc<Buffer>>,
+    /// For each of its located pointers, the buffer (its index in `buffers`) it is in.
+    pub(crate) at: Vec<usize>,
+    /// The buffers it writes (their positions in `buffers`).
+    pub(crate) writes: Vec<usize>,
 }
 
 /// The executable running `launches` on device `index`, compiled once per launch sequence.
@@ -695,20 +893,22 @@ fn compiled(
     index: usize,
     launches: &[Lowered],
     host: Option<usize>,
-    rows: usize,
+    (buffers, written, of): (&[usize], usize, &[Vec<usize>]),
 ) -> Result<Executable, String> {
     static CACHE: OnceLock<Mutex<HashMap<String, Executable>>> = OnceLock::new();
-    let mut key = format!("{index} {host:?} {rows}");
+    let mut key = format!("{index} {host:?} {buffers:?} {written}");
 
     // Lowering is cached per kernel, so one Mosaic is one allocation: its address names it.
-    for l in launches {
+    for (l, of) in launches.iter().zip(of) {
         key += &format!(
-            "\n{} {:p} {} {:?} {:?}",
+            "\n{} {:p} {} {:?} {:?} {of:?} {:?} {:?}",
             l.module,
             Arc::as_ptr(&l.mosaic),
             l.scalars.len(),
             l.sparse,
-            l.carry
+            l.carry,
+            l.at,
+            l.writes
         );
     }
 
@@ -723,19 +923,22 @@ fn compiled(
 
     let kernels: Vec<Chained> = launches
         .iter()
-        .map(|l| Chained {
+        .zip(of)
+        .map(|(l, of)| Chained {
             name: l.module,
             mosaic: &l.mosaic,
             scalars: l.scalars.len(),
             sparse: l.sparse.as_deref(),
             carry: (l.carry.0.as_ref(), l.carry.1.as_ref()),
+            buffers: of,
+            writes: &l.writes,
+            at: &l.at,
         })
         .collect();
 
-    let code = program(&kernels, host, rows);
+    let code = program(&kernels, host, (buffers, written));
 
-    let executable =
-        unsafe { ffi::lumen_tpu_compile(code.as_ptr().cast(), code.len(), index as i32) };
+    let executable = unsafe { lumen_tpu_compile(code.as_ptr().cast(), code.len(), index as i32) };
 
     if executable.is_null() {
         return Err(error());
@@ -745,10 +948,37 @@ fn compiled(
     Ok(Executable(executable))
 }
 
-/// Runs `launches` as one executable on device `index`, with `host` bytes as extra rows.
-pub(crate) fn run(index: usize, launches: &[Lowered], host: &[u8]) -> Result<(), String> {
+/// A program as it ran: its executable, its buffers (the written ones first) and how many it writes, and its
+/// scalars; running it again with buffers of the same sizes is `execute`.
+pub(crate) struct Assembled {
+    executable: Executable,
+    pub(crate) buffers: Vec<Arc<Buffer>>,
+    written: usize,
+    scalars: Vec<i32>,
+}
+
+impl Assembled {
+    /// Runs it on device `index` with `buffers` in place of its own: the same sizes, in its order.
+    pub(crate) fn execute(&self, index: usize, buffers: &[&Arc<Buffer>]) -> Result<(), String> {
+        execute(
+            index,
+            self.executable,
+            (buffers, self.written),
+            &self.scalars,
+            &[],
+        )
+    }
+}
+
+/// Runs `launches` as one executable on device `index`, with `host` bytes as extra rows; the program it ran, if
+/// any.
+pub(crate) fn run(
+    index: usize,
+    launches: &[Lowered],
+    host: &[u8],
+) -> Result<Option<Assembled>, String> {
     if launches.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
 
     let what = || {
@@ -756,11 +986,57 @@ pub(crate) fn run(index: usize, launches: &[Lowered], host: &[u8]) -> Result<(),
         modules.join(", ")
     };
 
-    let rows = crate::allocator::tpu::rows(index)?;
-    let host_rows = (!host.is_empty()).then_some(host.len() / crate::allocator::tpu::ROW);
+    // The run's distinct buffers, in first use, and each launch's as indices into them.
+    let mut buffers: Vec<&Arc<Buffer>> = Vec::new();
 
-    let executable =
-        compiled(index, launches, host_rows, rows).map_err(|e| format!("{}: {e}", what()))?;
+    let mut of: Vec<Vec<usize>> = launches
+        .iter()
+        .map(|l| {
+            l.buffers
+                .iter()
+                .map(|b| match buffers.iter().position(|d| Arc::ptr_eq(d, b)) {
+                    Some(i) => i,
+                    None => {
+                        buffers.push(b);
+                        buffers.len() - 1
+                    }
+                })
+                .collect()
+        })
+        .collect();
+
+    // Those any launch writes go first: donated, each comes back as a result in its place. The others (weights,
+    // mostly) are only read, passed as they are.
+    let mut writes = vec![false; buffers.len()];
+
+    for (l, of) in launches.iter().zip(&of) {
+        for &w in &l.writes {
+            writes[of[w]] = true;
+        }
+    }
+
+    let mut order: Vec<usize> = (0..buffers.len()).collect();
+    order.sort_by_key(|&b| !writes[b]);
+    let written = writes.iter().filter(|&&w| w).count();
+    let mut moved = vec![0; buffers.len()];
+
+    for (new, &old) in order.iter().enumerate() {
+        moved[old] = new;
+    }
+
+    let buffers: Vec<&Arc<Buffer>> = order.iter().map(|&b| buffers[b]).collect();
+
+    for of in &mut of {
+        for b in of.iter_mut() {
+            *b = moved[*b];
+        }
+    }
+
+    let rows: Vec<usize> = buffers.iter().map(|b| b.rows()).collect();
+    let host_rows = (!host.is_empty()).then_some(host.len() / ROW);
+
+    let executable = compiled(index, launches, host_rows, (&rows, written, &of))
+        .map_err(|e| format!("{}: {e}", what()))?;
 
     let scalars: Vec<i32> = launches
         .iter()
@@ -768,7 +1044,141 @@ pub(crate) fn run(index: usize, launches: &[Lowered], host: &[u8]) -> Result<(),
         .collect();
 
     crate::profiler::tpu::ran(index, launches.len());
+    execute(index, executable, (&buffers, written), &scalars, host)
+        .map_err(|e| format!("{}: {e}", what()))?;
 
-    crate::allocator::tpu::run(index, executable.0, &scalars, host)
-        .map_err(|e| format!("{}: {e}", what()))
+    Ok(Some(Assembled {
+        executable,
+        buffers: buffers.into_iter().cloned().collect(),
+        written,
+        scalars,
+    }))
+}
+
+/// Runs `executable` on device `index` with `buffers`, the first `written` of them donated, `scalars` and `host`
+/// bytes.
+fn execute(
+    index: usize,
+    executable: Executable,
+    (buffers, written): (&[&Arc<Buffer>], usize),
+    scalars: &[i32],
+    host: &[u8],
+) -> Result<(), String> {
+    // Hold each handle (locked in one order, so runs can't deadlock) through the run, until a written one's result
+    // takes its place.
+    let mut by_address: Vec<usize> = (0..buffers.len()).collect();
+    by_address.sort_by_key(|&b| Arc::as_ptr(buffers[b]));
+    let mut held: Vec<_> = (0..buffers.len()).map(|_| None).collect();
+
+    for b in by_address {
+        held[b] = Some(buffers[b].lock());
+    }
+
+    let mut held: Vec<_> = held.into_iter().flatten().collect();
+    let mut handles: Vec<*mut c_void> = held.iter().map(|h| h.as_ptr()).collect();
+
+    let failed = unsafe {
+        lumen_tpu_run(
+            executable.0,
+            index as i32,
+            scalars.as_ptr(),
+            scalars.len(),
+            host.as_ptr().cast(),
+            host.len(),
+            handles.as_mut_ptr(),
+            handles.len(),
+            written,
+        )
+    };
+
+    for (h, handle) in held.iter_mut().zip(&handles).take(written) {
+        **h = NonNull::new(*handle).expect("a run's result is its buffer");
+    }
+
+    if failed != 0 {
+        return Err(error());
+    }
+
+    drop(held);
+
+    if let Some(first) = buffers[..written].first() {
+        crate::runtime::stream::tpu::ran(index, Arc::clone(first));
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::c_void;
+
+    use super::{lumen_tpu_compile, lumen_tpu_run};
+    use crate::device::tpu::{ONE_AT_A_TIME, error};
+
+    unsafe extern "C" {
+        fn lumen_tpu_alloc(index: i32, nbytes: usize) -> *mut c_void;
+        fn lumen_tpu_free(buffer: *mut c_void);
+        fn lumen_tpu_read(
+            buffer: *mut c_void,
+            size: usize,
+            offset: usize,
+            dst: *mut c_void,
+            nbytes: usize,
+        ) -> i32;
+    }
+
+    /// A program over two donated buffers writes one and passes the other through.
+    #[test]
+    fn a_program_updates_two_buffers_in_place() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let ty = "tensor<8x1x128xui32>";
+
+        let first = unsafe { lumen_tpu_alloc(0, 8 * 512) };
+        let second = unsafe { lumen_tpu_alloc(0, 8 * 512) };
+        assert!(!first.is_null() && !second.is_null(), "{}", error());
+
+        let code = format!(
+            "module @lumen attributes {{mhlo.num_partitions = 1 : i32, mhlo.num_replicas = 1 : i32}} {{\n  \
+             func.func public @main(%arg0: tensor<1xi32>, %arg1: {ty} {{tf.aliasing_output = 0 : i32}}, \
+             %arg2: {ty} {{tf.aliasing_output = 1 : i32}}) -> ({ty}, {ty}) {{\n    \
+             %0 = stablehlo.constant dense<7> : {ty}\n    \
+             return %0, %arg2 : {ty}, {ty}\n  }}\n}}\n"
+        );
+
+        let executable = unsafe { lumen_tpu_compile(code.as_ptr().cast(), code.len(), 0) };
+        assert!(!executable.is_null(), "{}", error());
+
+        let mut buffers: [*mut c_void; 2] = [first, second];
+        let scalars = [0i32];
+
+        let failed = unsafe {
+            lumen_tpu_run(
+                executable,
+                0,
+                scalars.as_ptr(),
+                1,
+                std::ptr::null(),
+                0,
+                buffers.as_mut_ptr(),
+                2,
+                2,
+            )
+        };
+
+        assert_eq!(failed, 0, "{}", error());
+
+        let mut written = vec![0u8; 8 * 512];
+        let read =
+            unsafe { lumen_tpu_read(buffers[0], 8 * 512, 0, written.as_mut_ptr().cast(), 8 * 512) };
+        assert_eq!(read, 0, "{}", error());
+        assert!(
+            written
+                .chunks(4)
+                .all(|w| u32::from_ne_bytes(w.try_into().unwrap()) == 7)
+        );
+
+        for buffer in buffers {
+            unsafe { lumen_tpu_free(buffer) };
+        }
+    }
 }

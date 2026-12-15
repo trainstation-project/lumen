@@ -38,6 +38,82 @@ fn every_device_has_a_backend() {
     assert!(super::cpu::Cpu.check(1).is_err());
 }
 
+/// CPU tensors and storage always allocate.
+#[test]
+fn cpu_is_always_available() {
+    assert!(Device::Cpu(0).allocator().is_ok());
+    let t = crate::Tensor::zeros(&[2], Device::Cpu(0));
+    assert_eq!(t.device(), Device::Cpu(0));
+    assert_eq!(
+        crate::Storage::new(8, crate::allocator::ALIGNMENT, Device::Cpu(0)).device(),
+        Device::Cpu(0)
+    );
+}
+
+/// CUDA reports available exactly when it has devices, and one past the last is rejected.
+#[test]
+fn cuda_availability_matches_the_device_count() {
+    assert_eq!(
+        super::cuda::CUDA.is_available(),
+        super::cuda::CUDA.device_count() > 0
+    );
+
+    assert!(
+        Device::Cuda(super::cuda::CUDA.device_count())
+            .allocator()
+            .is_err()
+    );
+}
+
+/// TPU reports available exactly when it has devices, and one past the last is rejected.
+#[test]
+fn tpu_availability_matches_the_device_count() {
+    let tpu: &dyn DeviceBackend = super::tpu::TPU;
+    assert_eq!(tpu.is_available(), tpu.device_count() > 0);
+    let missing = Device::Tpu(tpu.device_count()).allocator().err();
+    assert!(missing.is_some_and(|e| e.starts_with("TPU device")));
+}
+
+/// Storage on MPS reports that device.
+#[cfg(lumen_mps_linked)]
+#[test]
+fn reports_mps_device() {
+    assert_eq!(
+        crate::Storage::new(8, crate::allocator::ALIGNMENT, Device::Mps(0)).device(),
+        Device::Mps(0)
+    );
+}
+
+/// Storage on the last CUDA device reports that device.
+#[cfg(lumen_cuda_linked)]
+#[test]
+fn reports_cuda_devices() {
+    let last = super::cuda::CUDA.device_count() - 1;
+
+    assert_eq!(
+        crate::Storage::new(8, crate::allocator::ALIGNMENT, Device::Cuda(last)).device(),
+        Device::Cuda(last)
+    );
+}
+
+/// Storage on the last TPU reports that device, and TPU devices parse and print.
+#[cfg(lumen_tpu_linked)]
+#[test]
+fn reports_tpu_devices() {
+    let _one = super::tpu::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let last = super::tpu::TPU.device_count() - 1;
+
+    assert_eq!(
+        crate::Storage::new(8, crate::allocator::ALIGNMENT, Device::Tpu(last)).device(),
+        Device::Tpu(last)
+    );
+
+    assert_eq!(Device::of_type("tpu", 1), Some(Device::Tpu(1)));
+    assert_eq!(Device::Tpu(1).to_string(), "tpu:1");
+}
+
 /// Tests of the TPU tiled memory layout.
 mod tpu_layout {
     use crate::DType;

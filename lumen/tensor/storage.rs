@@ -77,6 +77,12 @@ impl Storage {
     pub fn data_ptr(&self) -> *mut u8 {
         self.data.as_ptr()
     }
+
+    /// A TPU storage's runtime buffer; `None` on other devices.
+    #[cfg(lumen_tpu_linked)]
+    pub(crate) fn buffer(&self) -> Option<&Arc<crate::allocator::tpu::buffer::Buffer>> {
+        self.data.buffer()
+    }
 }
 
 /// The raw bytes of a slice of elements.

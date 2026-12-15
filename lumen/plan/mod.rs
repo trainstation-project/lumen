@@ -132,6 +132,34 @@ pub trait Plan:
 pub struct DevicePlan<S> {
     base: PlanBase,
     steps: Vec<S>,
+    /// Its device's record of its last run, to run it again as that (`Step::batched`).
+    replay: Replay,
+}
+
+/// A device's record of a plan's last run, which it runs again when the plan runs on tensors laid out the same;
+/// a copy of the plan (whose steps may change) starts without one.
+#[derive(Default)]
+#[cfg_attr(not(lumen_tpu_linked), allow(dead_code))]
+pub struct Replay(std::sync::Mutex<Option<Box<dyn std::any::Any + Send>>>);
+
+impl Replay {
+    /// The record, locked.
+    #[cfg_attr(not(lumen_tpu_linked), allow(dead_code))]
+    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, Option<Box<dyn std::any::Any + Send>>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Clone for Replay {
+    fn clone(&self) -> Self {
+        Replay::default()
+    }
+}
+
+impl fmt::Debug for Replay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Replay")
+    }
 }
 
 /// A plan the CPU runs with the reference kernels; a device's codegen lowers it to its own plan.
@@ -169,9 +197,15 @@ impl<S: Step> DevicePlan<S> {
         &self.steps
     }
 
-    /// Mutable steps.
+    /// Mutable steps; the plan forgets its last run.
     pub(crate) fn steps_mut(&mut self) -> &mut [S] {
+        self.replay = Replay::default();
         &mut self.steps
+    }
+
+    /// Its device's record of its last run.
+    pub(crate) fn replay(&self) -> &Replay {
+        &self.replay
     }
 
     /// The plan with each step made into another device's by `f`, in order.
@@ -182,6 +216,7 @@ impl<S: Step> DevicePlan<S> {
         Ok(DevicePlan {
             base: self.base,
             steps: self.steps.into_iter().map(f).collect::<Result<_, _>>()?,
+            replay: Replay::default(),
         })
     }
 }

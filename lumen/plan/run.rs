@@ -76,6 +76,21 @@ impl Buffers<'_> {
         }
     }
 
+    /// The TPU operand holding a value in `buffer`: its tensor's buffer at its offset (`None` when it is empty).
+    #[cfg(lumen_tpu_linked)]
+    pub(crate) fn operand(
+        &self,
+        &(buffer, ref ty): &(Buffer, TensorType),
+    ) -> crate::runtime::kernel::tpu::Operand {
+        let offset = match buffer {
+            _ if ty.numel() == 0 => return None,
+            Buffer::Workspace(offset) => offset,
+            _ => 0,
+        };
+
+        crate::runtime::kernel::tpu::operand(self.tensor(buffer), offset)
+    }
+
     /// `step`'s operand addresses, offset by their views, then its extra outputs'.
     pub(crate) fn args(&self, step: &StepBase) -> Vec<*const u8> {
         step.inputs
@@ -344,6 +359,18 @@ impl<S: Step + Clone> Plan for DevicePlan<S> {
                 {
                     params.push(copied(t, ty)?)
                 }
+                // A contiguous TPU argument that is part of a larger storage (another plan's result, say) is copied into
+                // one of its own: the plan's program takes each storage whole, so it then sees the same buffers every call.
+                _ if self.arguments[i]
+                    && matches!(device, Device::Tpu(_))
+                    && read(i)
+                    && t.is_contiguous()
+                    && (t.storage_offset() != 0
+                        || t.storage().nbytes()
+                            > crate::tensor::device_bytes(device, t.dtype(), t.shape())) =>
+                {
+                    params.push(copied(t, ty)?)
+                }
                 _ if t.device() != device => {
                     return Err(format!(
                         "parameters must be on {device}, got {}",
@@ -448,7 +475,17 @@ impl<S: Step + Clone> DevicePlan<S> {
             viewed: false,
         };
 
-        S::batched(device, &mut || {
+        // A plan of only device kernels on contiguous tensors may run again as its last run did.
+        let custom = self
+            .steps
+            .iter()
+            .any(|s| matches!(s.primitive, Primitive::CustomCall { .. }));
+
+        let tensors: Vec<&Tensor> = inputs.iter().chain(outputs).chain([workspace]).collect();
+        let contiguous = tensors.iter().all(|t| t.is_contiguous());
+        let replay = (!custom && contiguous).then_some((self.replay(), tensors.as_slice()));
+
+        S::batched(device, replay, &mut || {
             for (at, step) in self.steps.iter().enumerate() {
                 crate::profiler::launched::step(at, step.label);
 
@@ -523,15 +560,21 @@ fn call_custom_op(
 
     let mut args: Vec<Tensor> = step.inputs.iter().map(view).collect();
 
+    // Whether two tensors start at one place of one storage (TPU tensors have no addresses to compare).
+    let same = |a: &Tensor, b: &Tensor| {
+        a.shares_storage_with(b)
+            && a.storage_offset() * a.dtype().size_of() == b.storage_offset() * b.dtype().size_of()
+    };
+
     for (k, &m) in mutated.iter().enumerate() {
         let out = view(outputs[k]);
         let src = &args[m];
 
         let overlapped = overlappable
             .iter()
-            .any(|&(o, j)| o == m && args[j].data_ptr() == out.data_ptr());
+            .any(|&(o, j)| o == m && same(&args[j], &out));
 
-        if out.data_ptr() != src.data_ptr() && !overlapped {
+        if !same(&out, src) && !overlapped {
             let ty = &outputs[k].1;
 
             match buffers.device {

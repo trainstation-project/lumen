@@ -6,7 +6,17 @@ use std::sync::Arc;
 
 use super::{Event, Recorded, host_seconds};
 use crate::device::Device;
-use crate::device::tpu::{error, ffi};
+use crate::device::tpu::error;
+
+unsafe extern "C" {
+    fn lumen_tpu_ready_event(buffer: *mut c_void) -> *mut c_void;
+    fn lumen_tpu_on_ready(
+        event: *mut c_void,
+        done: unsafe extern "C" fn(*mut c_void, i32),
+        user: *mut c_void,
+    ) -> i32;
+    fn lumen_tpu_event_free(event: *mut c_void);
+}
 
 /// Event on one TPU device.
 pub(super) struct TpuEvent {
@@ -35,7 +45,7 @@ impl TpuEvent {
     /// Frees the held PJRT ready event, if any.
     fn release(&mut self) {
         if let Some(ready) = self.ready.take() {
-            unsafe { ffi::lumen_tpu_event_free(ready.as_ptr()) };
+            unsafe { lumen_tpu_event_free(ready.as_ptr()) };
         }
     }
 }
@@ -62,19 +72,24 @@ impl Event for TpuEvent {
         self.release();
         crate::runtime::stream::tpu::flush(self.index)?;
 
-        let Some(ready) = crate::allocator::tpu::ready_event(self.index)? else {
+        let last = crate::runtime::stream::tpu::last(self.index);
+
+        let Some(last) = last else {
             self.marks = Some(Recorded::now());
             return Ok(());
         };
+
+        let ready = unsafe { lumen_tpu_ready_event(last.lock().as_ptr()) };
+        let ready = NonNull::new(ready).ok_or_else(error)?;
 
         let marks = Arc::new(Recorded::default());
         // The callback owns one reference to the marks; reclaim it if registration fails.
         let user = Arc::into_raw(marks.clone()).cast_mut().cast::<c_void>();
 
-        if unsafe { ffi::lumen_tpu_on_ready(ready.as_ptr(), finished, user) } != 0 {
+        if unsafe { lumen_tpu_on_ready(ready.as_ptr(), finished, user) } != 0 {
             drop(unsafe { Arc::from_raw(user.cast::<Recorded>()) });
 
-            unsafe { ffi::lumen_tpu_event_free(ready.as_ptr()) };
+            unsafe { lumen_tpu_event_free(ready.as_ptr()) };
 
             return Err(error());
         }

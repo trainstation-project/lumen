@@ -66,6 +66,8 @@ def program(spec):
     # Ref order: operand, `count` updates, runtime start indices, output, then constant starts.
     indices = 0 if fixed else count * (1 if flat else rank)
     output = 1 + count + indices
+    # Updates in several buffers are each read by a loop unrolled over them: a traced index picks no buffer.
+    spread = len({spec["at"][1 + m] for m in range(count)}) > 1
 
     def kernel(refs, memory, result):
         """Kernel body: copies the operand to the output if needed, then applies each update."""
@@ -82,7 +84,8 @@ def program(spec):
 
         def updated(m):
             """Update `m` viewed as (leading slabs, padded rows, padded cols)."""
-            return pallas.view(memory, refs[1 + m], (math.prod(ulead), urp, ucp), dtype)
+            row = refs[1 + m] if isinstance(m, int) else refs.within(1, 1 + count)[1 + m]
+            return pallas.view(memory, row, (math.prod(ulead), urp, ucp), dtype)
 
         def source(m, k, i, slot):
             """DMA of row block `i` of slab `k` of update `m` into source buffer `slot`."""
@@ -91,7 +94,7 @@ def program(spec):
 
         if small and not (resident and resident[6]):
             for j in range(min(depth, count)):
-                source(_int(j), 0, _int(0), _int(j)).start()
+                source(j, 0, _int(0), _int(j)).start()
 
         if copied:
 
@@ -361,7 +364,7 @@ def program(spec):
 
             if direct and lag == 0:
 
-                @pl.loop(0, count)
+                @pl.loop(0, count, unroll=spread)
                 def _(m):
                     """Places update `m` and waits before the next."""
                     placed_directly(m).start()
@@ -369,12 +372,12 @@ def program(spec):
 
             elif direct:
 
-                @pl.loop(0, count)
+                @pl.loop(0, count, unroll=spread)
                 def _(m):
                     """Starts placing update `m`."""
                     placed_directly(m).start()
 
-                @pl.loop(0, count)
+                @pl.loop(0, count, unroll=spread)
                 def _(m):
                     """Waits for update `m`'s placement."""
                     placed_directly(m).wait()
@@ -422,7 +425,7 @@ def program(spec):
                     slow()
                 refill(m)
 
-            @pl.loop(0, count)
+            @pl.loop(0, count, unroll=spread)
             def _(m):
                 """Merges update `m`."""
                 kept(m)
@@ -430,7 +433,7 @@ def program(spec):
             pl.async_copy(kept_box, box, sem).wait()
             return
 
-        @pl.loop(0, count)
+        @pl.loop(0, count, unroll=spread)
         def _(m):
             """Applies update `m`, waiting on the previous (or this) one's store before reusing its buffer."""
             one(m)
@@ -448,6 +451,6 @@ def program(spec):
                 refill(m - 1)
 
         if small and lag:
-            one(_int(count - 1), waiting=True)
+            one(count - 1, waiting=True)
 
     return pallas.program(kernel, spec)

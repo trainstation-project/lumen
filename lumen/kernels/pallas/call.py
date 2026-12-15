@@ -70,11 +70,10 @@ def pallas_call(
 
         def build(spec):
             """Traces the kernel into a Mosaic program for the launch ``spec``."""
-            from . import kernel as trace
+            from lumen.codegen.devices.tpu.pallas import program, view
 
             def body(scalars, memory, result):
                 """Views the scalar-addressed rows as refs, applies aliases, then runs the kernel."""
-                from lumen.codegen.devices.tpu.pallas import view
 
                 refs = [
                     view(memory if i < len(args) else result, scalars[i], shape, dtype)
@@ -95,7 +94,7 @@ def pallas_call(
                 finally:
                     _NAMES.pop()
 
-            return trace(body, scalars=spec["scalars"], rows=spec["rows"], host_rows=spec["host_rows"], name=label)
+            return program(body, spec, name=label)
 
         handle = len(_CALLS)
         _CALLS.append(build)

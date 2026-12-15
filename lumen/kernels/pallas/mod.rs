@@ -159,19 +159,20 @@ fn words(rows: usize) -> Type {
 
 impl Kernel {
     /// A TensorCore kernel whose parameters are an SMEM ref of `scalars` int32s, optional host
-    /// rows, then the device memory read and written (`rows` rows each).
-    pub fn new(scalars: usize, host: Option<usize>, rows: usize) -> Self {
-        Kernel::carrying(scalars, host, rows, None, None)
+    /// rows, then each of its device buffers read (of `buffers` rows), then each it writes (`written`, their
+    /// positions in `buffers`).
+    pub fn new(scalars: usize, host: Option<usize>, buffers: &[usize], written: &[usize]) -> Self {
+        Kernel::carrying(scalars, host, (buffers, written), None, None)
     }
 
     /// A TensorCore kernel as [`Kernel::new`] that also takes `carry_in` and gives `carry_out`: a VMEM window of that
     /// type and its two DMA semaphores, carried from the kernel before it to the kernel after it (a prefetched
-    /// operand's double-buffered blocks). They follow the memory read and the memory written: the custom call's
+    /// operand's double-buffered blocks). They follow the buffers read and the buffers written: the custom call's
     /// operands, then its results.
     pub fn carrying(
         scalars: usize,
         host: Option<usize>,
-        rows: usize,
+        (buffers, written): (&[usize], &[usize]),
         carry_in: Option<&TensorType>,
         carry_out: Option<&TensorType>,
     ) -> Self {
@@ -193,9 +194,9 @@ impl Kernel {
             |t: &TensorType| [Type::Ref(t.clone(), Space::Vmem), Type::Semaphore(vec![2])];
 
         params.extend(host.map(words));
-        params.push(words(rows));
+        params.extend(buffers.iter().map(|&rows| words(rows)));
         params.extend(carry_in.into_iter().flat_map(carried));
-        params.push(words(rows));
+        params.extend(written.iter().map(|&w| words(buffers[w])));
         params.extend(carry_out.into_iter().flat_map(carried));
         k.params = params.into_iter().map(|t| k.var(t)).collect();
         k
@@ -483,15 +484,17 @@ impl Kernel {
         Ok(self.push(op, &inputs, vec![ty])[0])
     }
 
-    /// A tiled view of type `ty` over the kernel's memory starting at int32 row `row`.
+    /// A tiled view of type `ty` over one of the kernel's buffers, `memory`, starting at int32 row `row`.
     pub fn view(&mut self, memory: Var, row: Var, ty: TensorType) -> Result<Var, String> {
         self.check(&[memory, row])?;
 
-        if self.mesh.is_some()
-            || !self.params.contains(&memory)
-            || self.types[memory] != words(self.rows())
-        {
-            return Err("a view is of the kernel's memory".into());
+        let buffer = match &self.types[memory] {
+            Type::Ref(t, Space::Any) => *t == TensorType::new(DType::U32, &[t.shape[0], 1, 128]),
+            _ => false,
+        };
+
+        if self.mesh.is_some() || !self.params.contains(&memory) || !buffer {
+            return Err("a view is of one of the kernel's buffers".into());
         }
 
         if *self.value(row)? != TensorType::new(DType::I32, &[]) {
@@ -512,18 +515,6 @@ impl Kernel {
         );
 
         Ok(self.push(Op::View, &[memory, row], vec![ty])[0])
-    }
-
-    /// Rows of the kernel's device memory: its last HBM ref (a window it hands on follows it in VMEM).
-    fn rows(&self) -> usize {
-        self.params
-            .iter()
-            .rev()
-            .find_map(|&p| match &self.types[p] {
-                Type::Ref(t, Space::Any) => Some(t.shape[0]),
-                _ => None,
-            })
-            .expect("the memory is a ref")
     }
 
     /// Ref `src` reshaped to `shape` (same element count); tiled views can't be reshaped.

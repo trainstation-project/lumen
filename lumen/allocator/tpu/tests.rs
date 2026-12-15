@@ -1,107 +1,28 @@
-//! TPU allocator tests, run only with the TPU runtime linked.
-
-use std::ptr::NonNull;
 use std::sync::Arc;
 
 use super::TpuAllocator;
+use crate::Allocator;
 use crate::allocator::ALIGNMENT;
-use crate::allocator::tpu::copy_to_host;
-use crate::device::tpu::{ONE_AT_A_TIME, TPU, memory};
-use crate::{Allocator, DType, Device, Storage, Tensor, TensorOptions};
+use crate::device::tpu::{ONE_AT_A_TIME, memory};
 
 /// Holds the TPU for one test at a time.
 fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn read(ptr: NonNull<u8>, nbytes: usize) -> Vec<u8> {
-    let mut bytes = vec![0; nbytes];
-    copy_to_host(0, ptr, &mut bytes).unwrap();
-    bytes
-}
-
 #[test]
-fn reports_tpu_devices() {
+fn each_allocation_is_a_buffer_of_its_own() {
     let _one = one_at_a_time();
-    let last = TPU.device_count() - 1;
-
-    assert_eq!(
-        Storage::new(8, ALIGNMENT, Device::Tpu(last)).device(),
-        Device::Tpu(last)
-    );
-
-    assert_eq!(Device::of_type("tpu", 1), Some(Device::Tpu(1)));
-    assert_eq!(Device::Tpu(1).to_string(), "tpu:1");
-}
-
-#[test]
-fn the_allocator_reserves_device_memory_and_rewinds() {
-    let _one = one_at_a_time();
-    let (before, limit) = memory(0).unwrap();
-    let capacity = 64 << 20;
-    assert!(limit > capacity);
-    let allocator = Arc::new(TpuAllocator::new(0, capacity));
-    let a = Arc::clone(&allocator).allocate(1000, ALIGNMENT);
+    let before = memory(0).unwrap().0;
+    let allocator = Arc::new(TpuAllocator::new(0));
+    let a = Arc::clone(&allocator).allocate(1 << 20, ALIGNMENT);
     let b = Arc::clone(&allocator).allocate(1000, ALIGNMENT);
-    let at = a.as_ptr();
-    assert_eq!(b.as_ptr().addr() - at.addr(), 1024);
-    assert!(memory(0).unwrap().0 >= before + capacity);
-    drop((b, a));
+    assert!(memory(0).unwrap().0 >= before + (1 << 20));
 
-    assert_eq!(
-        Arc::clone(&allocator)
-            .allocate(ALIGNMENT, ALIGNMENT)
-            .as_ptr(),
-        at
-    );
-    drop(allocator);
-    assert!(memory(0).unwrap().0 < before + capacity);
-}
-
-#[test]
-fn allocations_read_back_at_their_offsets() {
-    let _one = one_at_a_time();
-    let allocator = Device::Tpu(0).allocator().unwrap();
-    let a = Arc::clone(&allocator).allocate(4096, ALIGNMENT);
-    let b = allocator.allocate(300, ALIGNMENT);
-    let (a, b) = (
-        NonNull::new(a.as_ptr()).unwrap(),
-        NonNull::new(b.as_ptr()).unwrap(),
-    );
-    let whole = read(a, 4096);
-    assert_eq!(read(a, 4096), whole);
-    let inside = NonNull::new(a.as_ptr().wrapping_add(100)).unwrap();
-    assert_eq!(read(inside, 200), whole[100..300]);
-    assert_eq!(read(b, 300).len(), 300);
-}
-
-#[test]
-fn reads_past_the_region_fail() {
-    let _one = one_at_a_time();
-    let allocator = Device::Tpu(0).allocator().unwrap();
-    let a = allocator.allocate(256, ALIGNMENT);
-    let past = NonNull::new(a.as_ptr().wrapping_add(4 << 30)).unwrap();
-    assert!(copy_to_host(0, past, &mut [0; 16]).is_err());
-}
-
-#[test]
-fn a_tpu_tensor_copies_to_the_host() {
-    let _one = one_at_a_time();
-
-    let options = TensorOptions::new()
-        .dtype(DType::F32)
-        .device(Device::Tpu(0));
-
-    let t = unsafe { Tensor::empty(&[64, 3], options) };
-    let host = t.to(Device::Cpu(0));
-    assert_eq!(host.shape(), &[64, 3]);
-    let ptr = NonNull::new(t.data_ptr()).unwrap();
-
-    let bytes: Vec<u8> = host
-        .to_vec::<f32>()
-        .iter()
-        .flat_map(|x| x.to_ne_bytes())
-        .collect();
-
-    assert_eq!(bytes, read(ptr, 64 * 3 * 4));
+    let (first, second) = (a.buffer().unwrap(), b.buffer().unwrap());
+    assert_eq!((first.rows(), second.rows()), (2048, 2));
+    assert!(!Arc::ptr_eq(first, second));
+    assert!(a.as_ptr().is_null(), "a TPU storage has no address");
+    drop((a, b));
+    assert!(memory(0).unwrap().0 < before + (1 << 20));
 }

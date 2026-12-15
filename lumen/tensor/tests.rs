@@ -290,6 +290,29 @@ mod storage_semantics {
 
     use crate::{DType, Tensor};
 
+    /// `Storage` can move to another thread.
+    #[test]
+    fn storage_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+
+        assert_send_sync::<crate::Storage>();
+        let storage = crate::Storage::new(16, crate::allocator::ALIGNMENT, crate::Device::Cpu(0));
+
+        std::thread::spawn(move || assert!(!storage.data_ptr().is_null()))
+            .join()
+            .unwrap();
+    }
+
+    /// Creating a tensor on a missing device panics.
+    #[test]
+    #[should_panic(expected = "is not available")]
+    fn tensor_on_unavailable_device_panics() {
+        Tensor::zeros(
+            &[1],
+            crate::Device::Cuda(crate::device::cuda::CUDA.device_count()),
+        );
+    }
+
     /// A new tensor has the expected size and device.
     #[test]
     fn storage_is_created_with_correct_size() {

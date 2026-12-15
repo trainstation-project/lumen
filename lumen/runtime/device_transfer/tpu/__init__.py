@@ -12,13 +12,15 @@ def program(spec):
 
         def kernel(rows, memory, result, sem):
             """DMAs `n` rows from row `rows[0]` to row `rows[1]`."""
-            pl.async_copy(memory.at[pl.ds(rows[0], n)], result.at[pl.ds(rows[1], n)], sem).wait()
+            src, dst = rows[0], rows[1]
+            pl.async_copy(memory.of(src).at[pl.ds(src, n)], result.of(dst).at[pl.ds(dst, n)], sem).wait()
 
         return pallas.program(kernel, spec, scratch=[pl.SemaphoreType.DMA])
 
     n = spec["host_rows"]
 
     def kernel(rows, host, memory, result, sem):
-        pl.async_copy(host, result.at[pl.ds(rows[0], n)], sem).wait()
+        dst = rows[0]
+        pl.async_copy(host, result.of(dst).at[pl.ds(dst, n)], sem).wait()
 
     return pallas.program(kernel, spec, scratch=[pl.SemaphoreType.DMA])

@@ -29,10 +29,12 @@ without waiting. Codegen generates and compiles the kernels; the `Kernel` implem
   kind (`Launch`: attention, GEMM epilogue, row, reduction, transpose, elementwise, updates). `mps.mm` is the
   Objective-C++ side: library compilation, the pipeline cache and dispatch.
 - `tpu.rs` — `TpuLaunch`: a kernel is lowered to Mosaic once (unless its step already did) and added to the open
-  batch on its device; on flush the batch's kernels are chained into one StableHLO program over the device memory
-  region, compiled once per launch sequence and run as one executable. A kernel handing a VMEM window on
-  (`carry_out`) returns `(region, window, semaphores)` with memory-space colors, and the next kernel takes the
-  window and semaphores as operands (`carry_in`). Also SparseCore launches (`SparseCore`, `Indices`).
+  batch on its device. A launch's pointers are located in their storages' buffers (`locate`): each
+  kernel takes its buffers and their rows. On flush the batch's kernels are chained into one StableHLO program over
+  the batch's distinct buffers, each donated and returned, compiled once per launch sequence and buffer sizes and
+  run as one executable. A kernel handing a VMEM window on (`carry_out`) returns `(buffers..., window, semaphores)`
+  with memory-space colors, and the next kernel takes the window and semaphores as operands (`carry_in`). Also
+  SparseCore launches (`SparseCore`, `Indices`): the table's and output's buffers are viewed as rows `width` wide.
 
 ## Invariants
 

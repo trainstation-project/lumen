@@ -19,7 +19,7 @@ fn kernels(key: DispatchKey) -> Option<WaitKernel> {
                 unreachable!("a TPU tensor")
             };
 
-            crate::allocator::tpu::wait(index).unwrap_or_else(|e| panic!("{e}"))
+            crate::runtime::stream::tpu::wait(index).unwrap_or_else(|e| panic!("{e}"))
         }),
         #[cfg(not(lumen_tpu_linked))]
         DispatchKey::Tpu => Some(|_| {}),
