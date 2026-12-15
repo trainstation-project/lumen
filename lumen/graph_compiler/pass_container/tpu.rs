@@ -36,7 +36,7 @@ impl Passes for Tpu {
         let target = Target {
             reads: |_, _| true,
             views: false,
-            lanes: crate::codegen::devices::tpu::LANES,
+            lanes: crate::device::tpu::layout::lanes(),
             columns: 1,
         };
         let updates = Updates {

@@ -2,13 +2,14 @@
 
 #include "../../device/tpu/pjrt.h"
 
-void *lumen_tpu_alloc(int index, size_t nbytes) {
+// A buffer of `rows` rows of `lanes` 32-bit lanes, `uint32[rows, 1, lanes]`.
+void *lumen_tpu_alloc(int index, size_t rows, size_t lanes) {
     if (lumen_tpu_device_count() <= index || index < 0) {
         snprintf(lumen_pjrt_error, sizeof lumen_pjrt_error, "no TPU device %d", index);
         return NULL;
     }
 
-    int64_t dims[3] = {(int64_t)(nbytes / ROW), 1, ROW / 4};
+    int64_t dims[3] = {(int64_t)rows, 1, (int64_t)lanes};
 
     PJRT_Client_CreateUninitializedBuffer_Args create = {
         .struct_size = PJRT_Client_CreateUninitializedBuffer_Args_STRUCT_SIZE,

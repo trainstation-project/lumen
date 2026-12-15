@@ -217,3 +217,38 @@ mod tpu_layout {
         assert_eq!(at(128 + 5, 1), 3 * 128 + 5);
     }
 }
+
+/// The TPU generations' numbers.
+mod tpu_chip {
+    use crate::device::tpu::chip::Chip;
+
+    /// A v6e has SparseCores and gives kernels 100 MiB of its 128 MiB VMEM and GEMMs 88 MiB.
+    #[test]
+    fn a_v6e_is_measured() {
+        let chip = Chip::of("TPU v6 lite");
+        assert_eq!(chip.sparse_core, Some([2, 16]));
+        assert_eq!(
+            (chip.scoped_vmem(), chip.gemm_vmem()),
+            (100 << 20, 88 << 20)
+        );
+    }
+
+    /// The attached TPU reports its name, HBM and generation's numbers.
+    #[cfg(lumen_tpu_linked)]
+    #[test]
+    fn the_attached_tpu_has_properties() {
+        let p = crate::device::tpu::chip::properties(0).unwrap();
+        assert!(p.name.starts_with("TPU"), "{p:?}");
+        assert!(p.total_memory > p.vmem, "{p:?}");
+        assert_eq!((p.lanes, p.sublanes), (128, 8));
+        assert!(crate::device::tpu::chip::properties(1 << 20).is_err());
+    }
+
+    /// Another TPU plans with half a v6e's VMEM and no SparseCore.
+    #[test]
+    fn an_unmeasured_tpu_is_planned_conservatively() {
+        let chip = Chip::of("TPU v7");
+        assert_eq!((chip.vmem, chip.sparse_core), (64 << 20, None));
+        assert!(chip.gemm_vmem() > 0);
+    }
+}

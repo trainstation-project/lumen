@@ -1,5 +1,3 @@
-//! `Region`, the first-fit sub-allocator the accelerator backends carve their tensors from.
-
 #[cfg(test)]
 mod tests;
 
@@ -10,46 +8,27 @@ use std::sync::Mutex;
 use super::config::ALIGNMENT;
 use crate::device::Device;
 
-/// First-fit sub-allocator over one contiguous device range reserved on first use.
-#[cfg_attr(
-    not(any(lumen_mps_linked, lumen_cuda_linked, lumen_tpu_linked)),
-    allow(dead_code)
-)]
 pub(crate) struct Region {
     device: Device,
-    /// Bytes reserved for the range.
     capacity: usize,
     state: Mutex<State>,
 }
 
-#[cfg_attr(
-    not(any(lumen_mps_linked, lumen_cuda_linked, lumen_tpu_linked)),
-    allow(dead_code)
-)]
 /// Bookkeeping of a `Region`; offsets are relative to the reserved base.
 struct State {
     /// Start of the reserved range, `None` until the first allocation.
     base: Option<Base>,
     /// Free blocks as offset -> length, coalesced on release.
     free: BTreeMap<usize, usize>,
-    /// Allocated blocks as offset -> requested bytes.
-    live: BTreeMap<usize, usize>,
+    /// Bytes handed out.
     live_bytes: usize,
 }
 
 /// Base pointer of a reserved device range.
-#[cfg_attr(
-    not(any(lumen_mps_linked, lumen_cuda_linked, lumen_tpu_linked)),
-    allow(dead_code)
-)]
 struct Base(NonNull<u8>);
 
 unsafe impl Send for Base {}
 
-#[cfg_attr(
-    not(any(lumen_mps_linked, lumen_cuda_linked, lumen_tpu_linked)),
-    allow(dead_code)
-)]
 impl Region {
     /// Region of `capacity` bytes on `device`, rounded down to `ALIGNMENT`, not yet reserved.
     pub(crate) fn new(device: Device, capacity: usize) -> Self {
@@ -59,7 +38,6 @@ impl Region {
             state: Mutex::new(State {
                 base: None,
                 free: BTreeMap::from([(0, capacity - capacity % ALIGNMENT)]),
-                live: BTreeMap::new(),
                 live_bytes: 0,
             }),
         }
@@ -83,12 +61,15 @@ impl Region {
     }
 
     #[cfg(test)]
-    /// End offset of the highest live block, 0 when nothing is live.
+    /// End offset of the highest block handed out, 0 when none is: where the free tail starts.
     pub(crate) fn used(&self) -> usize {
-        self.lock()
-            .live
-            .last_key_value()
-            .map_or(0, |(offset, nbytes)| offset + nbytes)
+        let state = self.lock();
+        let end = self.capacity - self.capacity % ALIGNMENT;
+
+        match state.free.last_key_value() {
+            Some((&offset, &len)) if offset + len == end => offset,
+            _ => end,
+        }
     }
 
     #[cfg(test)]
@@ -171,7 +152,6 @@ impl Region {
                 state.free.insert(start + block, free + len - start - block);
             }
 
-            state.live.insert(offset, nbytes);
             state.live_bytes += nbytes;
         }
 
@@ -197,7 +177,6 @@ impl Region {
 
         let addr = ptr.as_ptr().addr();
         let offset = addr - base;
-        state.live.remove(&offset);
         state.live_bytes -= nbytes;
         // Coalesce with the free block ending at `start` and the one starting at its end.
         let (mut start, mut len) = (offset, self.block(nbytes));
@@ -226,7 +205,6 @@ impl Region {
         );
     }
 
-    #[cfg_attr(not(any(lumen_mps_linked, lumen_cuda_linked)), allow(dead_code))]
     /// Takes the reserved base out so the owning allocator can free it on drop.
     pub(crate) fn base(&mut self) -> Option<NonNull<u8>> {
         let state = self.state.get_mut().unwrap_or_else(|e| e.into_inner());

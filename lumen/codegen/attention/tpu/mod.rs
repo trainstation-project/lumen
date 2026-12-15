@@ -11,6 +11,7 @@ use crate::codegen::devices::tpu::Tpu;
 #[cfg(lumen_tpu_linked)]
 use crate::codegen::devices::tpu::{Kernel, Rows};
 use crate::device::tpu::layout::Layout;
+use crate::device::tpu::layout::lanes;
 use crate::graph::{Graph, Node, Primitive, TensorType, Var};
 use crate::graph_compiler::elementwise;
 use crate::graph_compiler::passes::attention::{
@@ -20,9 +21,6 @@ use crate::graph_compiler::passes::attention::{
 use crate::plan::StepBase;
 use crate::tensor::contiguous_strides;
 use config::blocks;
-
-/// Lanes of a TPU vreg; head widths are whole multiples of it unless a head spans its rows.
-const LANES: usize = 128;
 
 /// An attention operand or output as the kernel addresses it.
 struct Operand {
@@ -90,14 +88,15 @@ fn view(
         None => 1,
     };
 
-    let narrow = op.width < LANES && LANES.is_multiple_of(op.width) && width.is_multiple_of(LANES);
+    let narrow =
+        op.width < lanes() && lanes().is_multiple_of(op.width) && width.is_multiple_of(lanes());
 
     let pack = match matrix {
-        Some(_) if shared && narrow => LANES / op.width,
+        Some(_) if shared && narrow => lanes() / op.width,
         _ => 1,
     };
 
-    if matrix.is_some() && pack == 1 && !(op.width.is_multiple_of(LANES) || op.width == width) {
+    if matrix.is_some() && pack == 1 && !(op.width.is_multiple_of(lanes()) || op.width == width) {
         return failed("a head dimension that is neither a multiple of 128 nor its rows' width");
     }
 
@@ -142,12 +141,12 @@ fn view(
         }
 
         // A run's first head opens a block no other run writes; the rest join it at the next lanes.
-        let block = (at.0, at.2 / LANES);
+        let block = (at.0, at.2 / lanes());
         let first = g.is_multiple_of(pack);
         let joins = blocks.last() == Some(&block);
         let opens = first && !blocks.contains(&block);
 
-        if (at.2 % LANES) / unit != g % pack || (first && !opens) || (!first && !joins) {
+        if (at.2 % lanes()) / unit != g % pack || (first && !opens) || (!first && !joins) {
             return failed("heads that don't fill their shared 128-lane blocks in order");
         }
 
@@ -894,7 +893,7 @@ pub(crate) fn step_kernel(step: &StepBase) -> Result<Kernel, String> {
 fn decode_block(sk: usize) -> usize {
     (1..=4)
         .rev()
-        .map(|i| i * LANES)
+        .map(|i| i * lanes())
         .find(|&b| b <= sk && sk.is_multiple_of(b))
         .unwrap_or(sk)
 }

@@ -24,7 +24,6 @@ fn each_device(test: impl Fn(Device)) {
 fn every_device_has_one_shared_allocator() {
     each_device(|device| {
         let (a, b) = (device.allocator().unwrap(), device.allocator().unwrap());
-
         assert!(std::sync::Arc::ptr_eq(&a, &b), "{device}");
     });
 }

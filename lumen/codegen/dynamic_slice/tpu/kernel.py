@@ -9,11 +9,10 @@ from lumen.codegen.devices.tpu import pallas
 from lumen.graph.tracing import prims
 from lumen.kernels import pallas as pl
 
-# Lane width of a TPU tile.
-LANES = 128
+LANES = pallas.LANES
 
 # Length of the SMEM row holding each fetched start index.
-SCALARS = 128
+SCALARS = pallas.LANES
 
 # Buffers for pipelining the staged pieces of an aligned update.
 SLOTS = 2

@@ -4,6 +4,7 @@ import importlib
 import json
 
 from lumen.kernels import pallas as pl
+from lumen.kernels.pallas._C import LANES, SUBLANES
 
 
 def lower(module: str, spec: str) -> str:

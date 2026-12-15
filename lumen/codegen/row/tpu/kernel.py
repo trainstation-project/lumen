@@ -5,7 +5,7 @@ from lumen.graph.tracing import prims
 from lumen.kernels import pallas as pl
 
 # 32-bit words a TPU tile holds per lane: 8 rows of a 32-bit table, 16 of a 16-bit one in pairs.
-SUBLANES = 8
+SUBLANES = pallas.SUBLANES
 
 
 def _gathered(gather, table, ids, tiles, picked, sems, n, bm):

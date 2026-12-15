@@ -129,7 +129,7 @@ fn allocations_are_aligned_bumps() {
     let base = a.as_ptr().addr();
     assert_eq!(b.as_ptr().addr() - base, 256);
     assert_eq!(c.as_ptr().addr() - base, 512);
-    assert_eq!(allocator.used(), 512 + 300);
+    assert_eq!(allocator.used(), 512 + 512);
     assert_eq!(allocator.live_bytes(), 410);
 }
 
@@ -140,7 +140,7 @@ fn freed_memory_is_reused_while_others_are_live() {
     let a = allocator.block(100, ALIGNMENT);
     let b = allocator.block(100, ALIGNMENT);
     free(&allocator, a, 100);
-    assert_eq!(allocator.used(), 256 + 100);
+    assert_eq!(allocator.used(), 256 + 256);
     assert_eq!(allocator.live_bytes(), 100);
     let c = allocator.block(200, ALIGNMENT);
     assert_eq!(c, a);
@@ -166,7 +166,7 @@ fn a_loop_with_live_inputs_does_not_grow() {
         free(&allocator, output, 300);
     }
 
-    assert_eq!(allocator.used(), 1024 + 1000);
+    assert_eq!(allocator.used(), 1024 + 1024);
 }
 
 /// Freeing neighbours in any order merges them back into one block.

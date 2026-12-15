@@ -101,7 +101,7 @@ fn split<D: FusesDots>(graph: &Graph, dot: &Node) -> Option<(usize, Vec<(usize, 
             && parts.last().is_some_and(|p| p.1 == shape[axis])
             && parts
                 .iter()
-                .all(|p| p.0.is_multiple_of(D::LANES) && p.1.is_multiple_of(D::LANES));
+                .all(|p| p.0.is_multiple_of(D::lanes()) && p.1.is_multiple_of(D::lanes()));
 
         covers.then(|| {
             (
@@ -149,7 +149,7 @@ fn stacked<D: FusesDots>(
         && graph.nodes()[k]
             .inputs
             .iter()
-            .all(|&v| graph.type_of(v).shape[dimension].is_multiple_of(D::LANES));
+            .all(|&v| graph.type_of(v).shape[dimension].is_multiple_of(D::lanes()));
 
     fits.then_some(k)
 }
@@ -339,7 +339,7 @@ fn heads<D: FusesDots>(
 
         let width = *to.last()?;
 
-        if !D::LANES.is_multiple_of(width)
+        if !D::lanes().is_multiple_of(width)
             || !n.is_multiple_of(width)
             || w.is_some_and(|w| w != width)
         {
@@ -464,7 +464,7 @@ fn fused<D: FusesDots>(graph: &Graph, epilogues: bool) -> Vec<Option<Fused>> {
         let mut read_by: HashMap<Var, usize> = HashMap::new();
 
         // A pair swap whose partners share a block of lanes (twice its distance dividing them) runs in the epilogue too.
-        let swaps = |p: &Primitive| matches!(p, Primitive::SwapPairs { distance } if D::LANES.is_multiple_of(2 * distance));
+        let swaps = |p: &Primitive| matches!(p, Primitive::SwapPairs { distance } if D::lanes().is_multiple_of(2 * distance));
 
         // Claim later elementwise readers of fusion values as epilogues, greedily in node order.
         for (u, un) in nodes.iter().enumerate().skip(d + 1) {
@@ -655,7 +655,7 @@ fn fused<D: FusesDots>(graph: &Graph, epilogues: bool) -> Vec<Option<Fused>> {
 /// pass, with its vector lanes and which producers write a concatenation's slots.
 pub(crate) trait FusesDots {
     /// Lanes a vector holds: stacked and split parts are whole multiples of it.
-    const LANES: usize;
+    fn lanes() -> usize;
     /// Whether `producer` can write operand `k` of `concat` into its slot.
     fn slot_writes(
         graph: &crate::graph::Graph,

@@ -6,17 +6,13 @@ use crate::DType;
 use crate::codegen::devices::tpu::{Kernel, Rows};
 #[cfg(lumen_tpu_linked)]
 use crate::codegen::dot_general::tpu::block;
+#[cfg(lumen_tpu_linked)]
+use crate::device::tpu::layout::lanes;
+#[cfg(lumen_tpu_linked)]
+use crate::device::tpu::layout::sublanes;
 use crate::graph::{Primitive, TensorType};
 #[cfg(lumen_tpu_linked)]
 use crate::plan::StepBase;
-
-/// TPU lane width.
-#[cfg(lumen_tpu_linked)]
-const LANES: usize = 128;
-
-/// 32-bit rows a TPU tile holds.
-#[cfg(lumen_tpu_linked)]
-const SUBLANES: usize = 8;
 
 /// Most indices the kernel reads into scalar memory.
 const INDICES: usize = 8192;
@@ -57,8 +53,8 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Kernel, String> {
     }
 
     let vocab = operand.shape[0];
-    let width = operand.shape[1].div_ceil(LANES) * LANES;
-    let tiles = vocab.div_ceil(SUBLANES);
+    let width = operand.shape[1].div_ceil(lanes()) * lanes();
+    let tiles = vocab.div_ceil(sublanes());
 
     // Indices `[lead, picks]` (one row of them when rank 1); each row's updates padded to whole tiles.
     let (lead, picks) = match indices.shape[..] {
@@ -67,19 +63,19 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Kernel, String> {
         _ => unreachable!("indices of rank 1 or 2"),
     };
 
-    let groups = picks.div_ceil(SUBLANES);
+    let groups = picks.div_ceil(sublanes());
     let failed = |what: &str| format!("scatter_add on TPU: {what}");
 
     // Columns a pass takes: as many whole lanes as the table's and the updates' blocks hold, so updates are read fewest
     // times; then the table's tiles and the updates' groups each block of them takes.
-    let tile_bytes = |columns: usize| SUBLANES * columns * 4;
+    let tile_bytes = |columns: usize| sublanes() * columns * 4;
     let fits = |columns: usize| tiles.min(groups) * tile_bytes(columns) <= BLOCK_BYTES;
 
-    let bn = (1..=width / LANES)
+    let bn = (1..=width / lanes())
         .rev()
-        .map(|k| k * LANES)
+        .map(|k| k * lanes())
         .find(|&b| width.is_multiple_of(b) && fits(b))
-        .unwrap_or(LANES);
+        .unwrap_or(lanes());
 
     let cap = (BLOCK_BYTES / tile_bytes(bn)).max(1);
     let tb = block(tiles, 1, cap).ok_or_else(|| failed("no block of the table's rows"))?;

@@ -1,7 +1,6 @@
 //! Query and key block sizes of the Pallas flash-attention kernels.
 
-/// TPU lane width; attention block sizes are multiples of it.
-const LANES: usize = 128;
+use crate::device::tpu::layout::lanes;
 
 /// Largest query block.
 const QUERIES: usize = 1024;
@@ -11,9 +10,9 @@ const KEYS: usize = 4096;
 
 /// Largest multiple of `LANES` up to `cap` that divides `n`, or `n` itself when none does.
 fn block(n: usize, cap: usize) -> usize {
-    (1..=cap / LANES)
+    (1..=cap / lanes())
         .rev()
-        .map(|k| k * LANES)
+        .map(|k| k * lanes())
         .find(|&b| n.is_multiple_of(b))
         .unwrap_or(n)
 }

@@ -26,7 +26,4 @@ int lumen_pjrt_awaited(PJRT_Event *event, const char *what);
 int lumen_tpu_device_count(void);
 void lumen_tpu_free(void *buffer);
 
-// Bytes per row of a TPU buffer, `uint32[rows, 1, 128]`.
-#define ROW 512
-
 #endif

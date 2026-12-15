@@ -120,3 +120,22 @@ int lumen_tpu_memory(int index, int64_t *in_use, int64_t *limit) {
     *limit = stats.bytes_limit;
     return 0;
 }
+
+int lumen_tpu_kind(int index, char *dst, size_t size) {
+    if (lumen_tpu_device_count() <= index || index < 0 || !HAS(PJRT_DeviceDescription_Kind)) {
+        snprintf(lumen_pjrt_error, sizeof lumen_pjrt_error, "no kind for TPU device %d", index);
+        return 1;
+    }
+    PJRT_Device_GetDescription_Args describe = {.struct_size = PJRT_Device_GetDescription_Args_STRUCT_SIZE,
+                                                .device = lumen_pjrt_devices[index]};
+    if (lumen_pjrt_failed(lumen_pjrt_api->PJRT_Device_GetDescription(&describe), "describing a TPU device")) {
+        return 1;
+    }
+    PJRT_DeviceDescription_Kind_Args kind = {.struct_size = PJRT_DeviceDescription_Kind_Args_STRUCT_SIZE,
+                                             .device_description = describe.device_description};
+    if (lumen_pjrt_failed(lumen_pjrt_api->PJRT_DeviceDescription_Kind(&kind), "naming a TPU device")) {
+        return 1;
+    }
+    snprintf(dst, size, "%.*s", (int)kind.device_kind_size, kind.device_kind);
+    return 0;
+}

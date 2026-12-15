@@ -7,12 +7,12 @@ use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::Launch;
-use crate::allocator::tpu::ROW;
 use crate::allocator::tpu::buffer::Buffer;
 use crate::codegen::devices::tpu::GENERATED;
 use crate::codegen::devices::tpu::Tpu;
 use crate::codegen::devices::tpu::lowering::{device, lowering};
 use crate::device::tpu::error;
+use crate::device::tpu::layout::{lanes, row};
 use crate::runtime::stream::tpu::BATCHES;
 
 unsafe extern "C" {
@@ -25,6 +25,7 @@ unsafe extern "C" {
         count: usize,
         host: *const c_void,
         nbytes: usize,
+        lanes: usize,
         buffers: *mut *mut c_void,
         num_buffers: usize,
         num_written: usize,
@@ -122,9 +123,11 @@ pub(crate) fn locate(operands: &[Operand]) -> Result<Located, String> {
             continue;
         };
 
-        if !offset.is_multiple_of(ROW) {
+        let row = row();
+
+        if !offset.is_multiple_of(row) {
             return Err(format!(
-                "TPU programs read and write whole rows of {ROW} bytes: offset {offset} of a buffer is not one"
+                "TPU programs read and write whole rows of {row} bytes: offset {offset} of a buffer is not one"
             ));
         }
 
@@ -137,7 +140,7 @@ pub(crate) fn locate(operands: &[Operand]) -> Result<Located, String> {
         };
 
         located.at.push(at);
-        located.rows.push((offset / ROW) as i32);
+        located.rows.push((offset / row) as i32);
     }
 
     if located.buffers.is_empty() && !operands.is_empty() {
@@ -158,7 +161,7 @@ impl Launch for Tpu {
         let rows = launch.operands.len();
         let prefetch = launch.prefetch.is_some();
         let scalars = rows + launch.scalars.len() + usize::from(prefetch);
-        let host = (!launch.host.is_empty()).then_some(launch.host.len() / ROW);
+        let host = (!launch.host.is_empty()).then_some(launch.host.len() / row());
 
         let operands: Vec<Operand> = launch
             .operands
@@ -229,12 +232,6 @@ impl Launch for Tpu {
         }
     }
 }
-
-/// Scoped VMEM bytes granted to each TensorCore kernel.
-const VMEM_LIMIT: usize = 100 << 20;
-
-/// SparseCore mesh: cores by subcores.
-pub(crate) const SPARSE_CORE_MESH: [usize; 2] = [2, 16];
 
 /// Where a SparseCore kernel's indices come from.
 #[derive(Clone, Debug)]
@@ -635,6 +632,7 @@ fn program(
     host: Option<usize>,
     (buffers, written): (&[usize], usize),
 ) -> String {
+    let vmem = crate::device::tpu::chip::chip().scoped_vmem();
     let rows_of = |n: usize| format!("tensor<{n}x1x128xui32>");
     let total: usize = kernels.iter().map(|k| k.scalars).sum();
     let mut types = vec![format!("tensor<{total}xi32>")];
@@ -808,7 +806,7 @@ fn program(
             "    {defined} = stablehlo.custom_call @tpu_custom_call({}) {{backend_config = \
              \"{{\\22custom_call_config\\22: {{\\22body\\22: \\22{}\\22, \\22serialization_format\\22: 1, \
              \\22needs_layout_passes\\22: true{colors}}}, \\22scoped_memory_configs\\22: [{{\\22memory_space\\22: 1, \
-             \\22offset\\22: 0, \\22size\\22: {VMEM_LIMIT}}}]}}\", kernel_name = \"{name}\", operand_layouts = [{}], \
+             \\22offset\\22: 0, \\22size\\22: {vmem}}}]}}\", kernel_name = \"{name}\", operand_layouts = [{}], \
              output_operand_aliases = [{}], result_layouts = [{}]}} : ({}) -> {results}\n",
             operands.join(", "),
             base64(mosaic.as_bytes()),
@@ -1033,7 +1031,7 @@ pub(crate) fn run(
     }
 
     let rows: Vec<usize> = buffers.iter().map(|b| b.rows()).collect();
-    let host_rows = (!host.is_empty()).then_some(host.len() / ROW);
+    let host_rows = (!host.is_empty()).then_some(host.len() / row());
 
     let executable = compiled(index, launches, host_rows, (&rows, written, &of))
         .map_err(|e| format!("{}: {e}", what()))?;
@@ -1085,6 +1083,7 @@ fn execute(
             scalars.len(),
             host.as_ptr().cast(),
             host.len(),
+            lanes(),
             handles.as_mut_ptr(),
             handles.len(),
             written,
@@ -1116,7 +1115,7 @@ mod tests {
     use crate::device::tpu::{ONE_AT_A_TIME, error};
 
     unsafe extern "C" {
-        fn lumen_tpu_alloc(index: i32, nbytes: usize) -> *mut c_void;
+        fn lumen_tpu_alloc(index: i32, rows: usize, lanes: usize) -> *mut c_void;
         fn lumen_tpu_free(buffer: *mut c_void);
         fn lumen_tpu_read(
             buffer: *mut c_void,
@@ -1133,8 +1132,8 @@ mod tests {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let ty = "tensor<8x1x128xui32>";
 
-        let first = unsafe { lumen_tpu_alloc(0, 8 * 512) };
-        let second = unsafe { lumen_tpu_alloc(0, 8 * 512) };
+        let first = unsafe { lumen_tpu_alloc(0, 8, 128) };
+        let second = unsafe { lumen_tpu_alloc(0, 8, 128) };
         assert!(!first.is_null() && !second.is_null(), "{}", error());
 
         let code = format!(
@@ -1159,6 +1158,7 @@ mod tests {
                 1,
                 std::ptr::null(),
                 0,
+                128,
                 buffers.as_mut_ptr(),
                 2,
                 2,
