@@ -1,20 +1,23 @@
-//! The meta device backend: tensors with types and shapes but no data.
+use std::sync::{Arc, OnceLock};
 
 use super::DeviceBackend;
+use crate::allocator::Allocator;
+use crate::allocator::meta::MetaAllocator;
 
-/// The meta backend; always one device.
 pub struct Meta;
-/// Shared handle to the meta backend.
 pub static META: &dyn DeviceBackend = &Meta;
 
 impl DeviceBackend for Meta {
-    /// Returns `"meta"`.
     fn name(&self) -> &'static str {
         "meta"
     }
 
-    /// Always one meta device.
     fn device_count(&self) -> usize {
         1
+    }
+
+    fn allocator(&self, _index: usize) -> Arc<dyn Allocator> {
+        static ALLOCATOR: OnceLock<Arc<dyn Allocator>> = OnceLock::new();
+        Arc::clone(ALLOCATOR.get_or_init(|| Arc::new(MetaAllocator)))
     }
 }

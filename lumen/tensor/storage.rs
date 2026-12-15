@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::parameter::Parameter;
-use crate::allocator::{Allocator, DataPtr, allocator_for};
+use crate::allocator::{Allocator, DataPtr};
 use crate::device::Device;
 
 /// Next storage id; ids are never reused.
@@ -20,7 +20,7 @@ pub struct Storage {
 
 /// The allocator for `device`, panicking when the device has none.
 fn allocator_or_panic(device: Device) -> Arc<dyn Allocator> {
-    allocator_for(device).unwrap_or_else(|e| panic!("{e}"))
+    device.allocator().unwrap_or_else(|e| panic!("{e}"))
 }
 
 impl Storage {
@@ -38,7 +38,7 @@ impl Storage {
     ) -> Self {
         Storage {
             id: NEXT_STORAGE_ID.fetch_add(1, Ordering::Relaxed),
-            data: DataPtr::allocate(allocator, nbytes, alignment),
+            data: allocator.allocate(nbytes, alignment),
             device,
             parameter: Parameter::default(),
         }
@@ -76,6 +76,12 @@ impl Storage {
     /// Address of the first byte.
     pub fn data_ptr(&self) -> *mut u8 {
         self.data.as_ptr()
+    }
+
+    /// A TPU storage's runtime buffer; `None` on other devices.
+    #[cfg(lumen_tpu_linked)]
+    pub(crate) fn buffer(&self) -> Option<&Arc<crate::allocator::tpu::buffer::Buffer>> {
+        self.data.buffer()
     }
 }
 

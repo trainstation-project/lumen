@@ -376,19 +376,22 @@ class Ref:
         return Ref(self.kernel, self.kernel.ref_bitcast(self.var, dtype))
 
 
-def kernel(body, *, scalars, rows, host_rows=None, scratch=(), name="kernel", carry_in=None, carry_out=None):
-    """``body`` traced as a kernel on a device's memory, lowered to Mosaic:
-    ``body(scalars, [host,] memory, [window, sems,] result, [window, sems,]
+def kernel(
+    body, *, scalars, buffers, written, host_rows=None, scratch=(), name="kernel", carry_in=None, carry_out=None
+):
+    """``body`` traced as a kernel on device buffers, lowered to Mosaic:
+    ``body(scalars, [host,] *memory, [window, sems,] *result, [window, sems,]
     *scratch)``. ``scalars`` is an SMEM ref of that many int32s; ``host``
-    (if ``host_rows``) host bytes copied to the TPU and ``memory`` the
-    device's ``rows`` rows of memory, both ``uint32[n, 1, 128]`` in HBM;
-    ``result`` the memory as the kernel writes it; then a ref of each
+    (if ``host_rows``) host bytes copied to the TPU and ``memory`` a ref of
+    each buffer (of each of ``buffers`` rows), all ``uint32[n, 1, 128]`` in
+    HBM; ``result`` each buffer it writes (``written``: their positions in
+    ``buffers``) as it writes it; then a ref of each
     ``scratch`` (``VMEM``, ``SemaphoreType``). ``carry_in`` / ``carry_out``
     (``(dtype, shape)``) add a VMEM window and its two DMA semaphores the
-    kernel before hands this one, after the memory read, or this one hands
-    the kernel after, after the memory written.
+    kernel before hands this one, after the buffers read, or this one hands
+    the kernel after, after the buffers written.
     """
-    k = Kernel(scalars, rows, host_rows, carry_in, carry_out)
+    k = Kernel(scalars, list(buffers), list(written), host_rows, carry_in, carry_out)
     with tracer.tracing(k):
         refs = [Ref(k, v) for v in k.params()]
         refs += [_alloc(k, s) for s in scratch]
@@ -546,11 +549,17 @@ def scan(f, init, xs=None, length=None):
 def loop(lower, upper, *, step=1, init_carry=None, unroll=None):
     """Runs the decorated ``body(i)`` (``body(i, carry)`` with
     ``init_carry``, giving the next) for ``i`` from ``lower`` below
-    ``upper`` by ``step`` (``pl.loop``): the decorated name, the last carry."""
-    del unroll
+    ``upper`` by ``step`` (``pl.loop``): the decorated name, the last carry.
+    With ``unroll=True`` and Python int bounds, ``body`` is traced once each
+    trip with ``i`` a Python int."""
 
     def decorate(body):
-        """Traces ``body`` in a loop of ``ceil((upper - lower) / step)`` trips."""
+        """Traces ``body`` in a loop of ``ceil((upper - lower) / step)`` trips, or once each trip unrolled."""
+        if unroll is True and all(isinstance(b, int) for b in (lower, upper, step)):
+            carry = init_carry
+            for i in range(lower, upper, step):
+                carry = body(i) if init_carry is None else body(i, carry)
+            return carry
         trips = (upper - lower + (step - 1 if step > 0 else step + 1)) // step
         if not isinstance(trips, TracedTensor):
             trips = max(trips, 0)

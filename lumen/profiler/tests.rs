@@ -348,15 +348,17 @@ fn cpu_allocations_and_frees_are_attributed_to_their_ops() {
     );
 }
 
-/// Freeing a block allocated before the session records nothing.
+/// Freeing a block allocated before the session is reported, as a region's would be.
 #[test]
-fn frees_of_blocks_allocated_before_the_session_are_not_reported() {
+fn frees_of_blocks_allocated_before_the_session_are_reported() {
     let _lock = exclusive();
     let early = Tensor::zeros(&[16], DType::F32);
     start(with_memory()).unwrap();
     drop(early);
     let p = stop().unwrap().for_thread(thread_id());
-    assert!(named(&p, "[memory]").is_empty(), "{:#?}", p.events());
+    let memory = named(&p, "[memory]");
+    assert_eq!(memory.len(), 1, "{:#?}", p.events());
+    assert_eq!(memory[0].bytes, -64);
 }
 
 /// No memory events without `profile_memory`.
@@ -369,9 +371,9 @@ fn memory_is_recorded_only_with_profile_memory() {
 /// A region's allocation and free report the region's allocated and reserved totals.
 #[test]
 fn region_reports_allocations_with_its_totals() {
-    use crate::Allocator;
+    let layout = std::alloc::Layout::from_size_align(2 << 20, crate::allocator::ALIGNMENT).unwrap();
     let mut region = crate::allocator::Region::new(Device::Cpu(0), 2 << 20);
-    let reserve = |n| crate::CpuAllocator.allocate(n, crate::allocator::ALIGNMENT);
+    let reserve = |_| std::ptr::NonNull::new(unsafe { std::alloc::alloc(layout) }).unwrap();
     let first = region.take(1, crate::allocator::ALIGNMENT, reserve, || {});
     region.give(first, 1);
 
@@ -382,7 +384,7 @@ fn region_reports_allocations_with_its_totals() {
 
     let base = region.base().expect("reserved above");
 
-    unsafe { crate::CpuAllocator.deallocate(base, 2 << 20, crate::allocator::ALIGNMENT) };
+    unsafe { std::alloc::dealloc(base.as_ptr(), layout) };
 
     let memory: Vec<&Event> = named(&p, "[memory]")
         .into_iter()
@@ -740,15 +742,10 @@ mod mps {
 mod cuda {
     use super::*;
     use crate::TensorOptions;
-    use crate::device::cuda;
 
     /// CUDA copies are timed as GPU events under the ops that issued them.
     #[test]
     fn cuda_copies_are_timed_on_the_gpu() {
-        if !cuda::CUDA.is_available() {
-            return eprintln!("no CUDA device, skipping");
-        }
-
         let config = ProfilerConfig {
             activities: vec![Activity::Cpu, Activity::Cuda],
             profile_memory: true,
@@ -786,10 +783,6 @@ mod cuda {
     /// CUDA copies are not timed without the CUDA activity.
     #[test]
     fn cuda_work_is_not_timed_without_the_cuda_activity() {
-        if !cuda::CUDA.is_available() {
-            return eprintln!("no CUDA device, skipping");
-        }
-
         let on_gpu = TensorOptions::new()
             .dtype(DType::U8)
             .device(Device::Cuda(0));

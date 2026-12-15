@@ -73,23 +73,52 @@ fn cached(key: String, lower: impl FnOnce() -> Result<String, String>) -> Result
     Ok(mosaic)
 }
 
-/// Mosaic of a kernel of `module` with spec `fields` on device `index`, `scalars` scalars and `host` host rows,
-/// and the full spec it was lowered from; `carry` adds JSON fields of the window it is handed or hands on
-/// (`carry_in`, `carry_out`: `codegen::devices::tpu::pallas.program`), or is empty.
-pub(crate) fn lowering(
-    index: usize,
-    module: &str,
-    fields: &str,
+/// The device JSON fields of a kernel with `scalars` scalars and `host` host rows whose buffers are `located`: their
+/// rows (`buffers`), those it writes (`written`) and, for each scalar, the buffer its row is in (`at`, `null` for
+/// other scalars). The located pointers are its first scalars, and with `prefetch` its last one.
+pub(crate) fn device(
     scalars: usize,
     host: Option<usize>,
+    (located, writes): (&crate::runtime::kernel::tpu::Located, &[usize]),
+    prefetch: bool,
+) -> String {
+    let rows: Vec<String> = located
+        .buffers
+        .iter()
+        .map(|b| b.rows().to_string())
+        .collect();
+    let mut at = vec!["null".to_string(); scalars];
+    let first = located.at.len() - usize::from(prefetch);
+
+    for (k, b) in located.at[..first].iter().enumerate() {
+        at[k] = b.to_string();
+    }
+
+    if prefetch {
+        at[scalars - 1] = located.at[first].to_string();
+    }
+
+    let writes: Vec<String> = writes.iter().map(|w| w.to_string()).collect();
+
+    format!(
+        "\"scalars\": {scalars}, \"host_rows\": {}, \"buffers\": [{}], \"written\": [{}], \"at\": [{}]",
+        host.map_or("null".to_string(), |h| h.to_string()),
+        rows.join(", "),
+        writes.join(", "),
+        at.join(", ")
+    )
+}
+
+/// Mosaic of a kernel of `module` with spec `fields` on the `device` fields ([`device`]), and the full spec it was
+/// lowered from; `carry` adds JSON fields of the window it is handed or hands on (`carry_in`, `carry_out`:
+/// `codegen::devices::tpu::pallas.program`), or is empty.
+pub(crate) fn lowering(
+    module: &str,
+    fields: &str,
+    device: &str,
     carry: &str,
 ) -> Result<(Arc<str>, Arc<str>), String> {
-    let rows = crate::allocator::tpu::rows(index)?;
-
-    let mut device = format!(
-        "\"scalars\": {scalars}, \"host_rows\": {}, \"rows\": {rows}",
-        host.map_or("null".to_string(), |h| h.to_string())
-    );
+    let mut device = device.to_owned();
 
     if !carry.is_empty() {
         device += &format!(", {carry}");

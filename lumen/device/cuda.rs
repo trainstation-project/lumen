@@ -1,8 +1,8 @@
-//! The CUDA device backend, querying the CUDA runtime when lumen is linked against it.
+use std::sync::Arc;
 
 use super::DeviceBackend;
+use crate::allocator::Allocator;
 
-/// CUDA runtime and driver entry points used for device discovery and selection.
 #[cfg(lumen_cuda_linked)]
 mod ffi {
     use std::ffi::c_void;
@@ -20,18 +20,14 @@ mod ffi {
     }
 }
 
-/// The CUDA backend; reports no devices when built without CUDA.
 pub struct Cuda;
-/// Shared handle to the CUDA backend.
 pub static CUDA: &dyn DeviceBackend = &Cuda;
 
 impl DeviceBackend for Cuda {
-    /// Returns `"cuda"`.
     fn name(&self) -> &'static str {
         "cuda"
     }
 
-    /// Number of visible CUDA devices, or 0 if the runtime call fails or CUDA is not linked.
     fn device_count(&self) -> usize {
         #[cfg(lumen_cuda_linked)]
         {
@@ -48,7 +44,6 @@ impl DeviceBackend for Cuda {
         }
     }
 
-    /// Like the default check, but mentions when lumen was built without CUDA.
     fn check(&self, index: usize) -> Result<(), String> {
         let count = self.device_count();
 
@@ -66,7 +61,6 @@ impl DeviceBackend for Cuda {
         ))
     }
 
-    /// Makes `index` the current CUDA device unless it already is and has a live context.
     #[cfg(lumen_cuda_linked)]
     fn set_device(&self, index: usize) {
         let mut current = -1;
@@ -81,5 +75,33 @@ impl DeviceBackend for Cuda {
                 ffi::cudaSetDevice(index as i32);
             }
         }
+    }
+
+    #[cfg(lumen_cuda_linked)]
+    fn allocator(&self, index: usize) -> Arc<dyn Allocator> {
+        use crate::allocator::config;
+        use crate::allocator::cuda::CudaAllocator;
+        use std::collections::HashMap;
+        use std::sync::{Mutex, OnceLock};
+
+        static ALLOCATORS: OnceLock<Mutex<HashMap<usize, Arc<dyn Allocator>>>> = OnceLock::new();
+
+        let mut allocators = ALLOCATORS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let capacity = config::static_allocator_bytes();
+
+        Arc::clone(
+            allocators
+                .entry(index)
+                .or_insert_with(|| Arc::new(CudaAllocator::new(index, capacity))),
+        )
+    }
+
+    #[cfg(not(lumen_cuda_linked))]
+    fn allocator(&self, _index: usize) -> Arc<dyn Allocator> {
+        unreachable!("CUDA is never available without its runtime")
     }
 }

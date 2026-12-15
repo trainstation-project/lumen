@@ -1,15 +1,18 @@
-//! `DataPtr`, the owned device buffer every tensor storage holds.
-
 use std::ptr::NonNull;
 use std::sync::Arc;
 
 use super::Allocator;
 
-/// Owned device buffer that returns its bytes to its allocator when dropped.
+/// What an allocation is: a device address, or a TPU runtime buffer, which has none.
+enum Memory {
+    Ptr(NonNull<u8>),
+    #[cfg(lumen_tpu_linked)]
+    Tpu(Arc<super::tpu::buffer::Buffer>),
+}
+
 pub struct DataPtr {
-    ptr: NonNull<u8>,
+    memory: Memory,
     nbytes: usize,
-    /// The alignment it was allocated at, which its allocator takes back with it.
     alignment: usize,
     allocator: Arc<dyn Allocator>,
 }
@@ -18,56 +21,68 @@ unsafe impl Send for DataPtr {}
 unsafe impl Sync for DataPtr {}
 
 impl DataPtr {
-    /// Allocates `nbytes` from `allocator` starting at a multiple of `alignment`.
-    pub fn allocate(allocator: Arc<dyn Allocator>, nbytes: usize, alignment: usize) -> Self {
-        DataPtr {
-            ptr: allocator.allocate(nbytes, alignment),
-            nbytes,
-            alignment,
-            allocator,
-        }
-    }
-
-    /// # Safety
-    ///
-    /// `ptr` must be `nbytes` bytes `allocator` allocated at `alignment`, owned
-    /// by the result alone: it gives them back to `allocator` when dropped.
-    pub unsafe fn from_raw_parts(
+    pub(crate) fn new(
         ptr: NonNull<u8>,
         nbytes: usize,
         alignment: usize,
         allocator: Arc<dyn Allocator>,
     ) -> Self {
         DataPtr {
-            ptr,
+            memory: Memory::Ptr(ptr),
             nbytes,
             alignment,
             allocator,
         }
     }
 
-    /// Raw pointer to the buffer's first byte.
-    pub fn as_ptr(&self) -> *mut u8 {
-        self.ptr.as_ptr()
+    #[cfg(lumen_tpu_linked)]
+    pub(crate) fn tpu(
+        buffer: Arc<super::tpu::buffer::Buffer>,
+        nbytes: usize,
+        alignment: usize,
+        allocator: Arc<dyn Allocator>,
+    ) -> Self {
+        DataPtr {
+            memory: Memory::Tpu(buffer),
+            nbytes,
+            alignment,
+            allocator,
+        }
     }
 
-    /// Size of the buffer in bytes.
+    #[cfg(lumen_tpu_linked)]
+    pub(crate) fn buffer(&self) -> Option<&Arc<super::tpu::buffer::Buffer>> {
+        match &self.memory {
+            Memory::Tpu(buffer) => Some(buffer),
+            Memory::Ptr(_) => None,
+        }
+    }
+
+    pub fn as_ptr(&self) -> *mut u8 {
+        match &self.memory {
+            Memory::Ptr(ptr) => ptr.as_ptr(),
+            #[cfg(lumen_tpu_linked)]
+            Memory::Tpu(_) => std::ptr::null_mut(),
+        }
+    }
+
     pub fn nbytes(&self) -> usize {
         self.nbytes
     }
 
-    /// Allocator the buffer is returned to.
     pub fn allocator(&self) -> &Arc<dyn Allocator> {
         &self.allocator
     }
 }
 
-/// Returns the buffer's bytes to its allocator.
 impl Drop for DataPtr {
     fn drop(&mut self) {
-        unsafe {
-            self.allocator
-                .deallocate(self.ptr, self.nbytes, self.alignment)
-        }
+        let ptr = match &self.memory {
+            Memory::Ptr(ptr) => *ptr,
+            #[cfg(lumen_tpu_linked)]
+            Memory::Tpu(buffer) => NonNull::from(&**buffer).cast(),
+        };
+
+        unsafe { self.allocator.deallocate(ptr, self.nbytes, self.alignment) }
     }
 }

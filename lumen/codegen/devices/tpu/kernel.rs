@@ -1,7 +1,7 @@
 //! TPU codegen: each planned step's kernel, generated once when the plan compiles and kept in the step's
 //! memo; the runtime lowers it once per device and launches it.
 
-use super::lowering::lowering;
+use super::lowering::{device, lowering};
 use super::{CONCATENATE, Tpu};
 use crate::codegen::elementwise::tpu::elementwise;
 use crate::codegen::gather::tpu::Gather;
@@ -11,7 +11,7 @@ use crate::graph_compiler::Options;
 use crate::plan::step::tpu::Pointers;
 use crate::plan::{CpuPlan, Step as _, StepBase, TpuPlan, TpuStep};
 use crate::runtime::kernel::Launch as _;
-use crate::runtime::kernel::tpu::TpuLaunch;
+use crate::runtime::kernel::tpu::{Operand, TpuLaunch, locate, same};
 use std::sync::Arc;
 
 /// The `module` of a launch whose `spec` is the generated source of its program rather than a spec for a
@@ -280,33 +280,39 @@ impl crate::codegen::kernel::Kernel for Pallas {
 
     /// Launches the step's kernel on its buffers.
     fn run(&self, step: &TpuStep, _: Option<&()>, p: &Pointers) -> Result<(), String> {
-        let (index, inputs, output) = (p.index, &p.inputs, p.output);
+        let (index, inputs, output) = (p.index, &p.inputs, &p.output);
         let kernel = step.code.as_ref().expect("a step's generated kernel");
 
         let n = step.inputs.len();
-        let output = output.cast_const();
 
-        let rows: Vec<*const u8> = match kernel.rows {
+        let rows: Vec<Operand> = match kernel.rows {
             Rows::Split => inputs[..n]
                 .iter()
-                .copied()
                 .chain([output])
-                .chain(inputs[n..].iter().copied())
+                .chain(&inputs[n..])
+                .cloned()
                 .collect(),
-            Rows::Last => inputs.iter().copied().chain([output]).collect(),
-            Rows::Step => inputs[..n].iter().copied().chain([output]).collect(),
+            Rows::Last => inputs.iter().chain([output]).cloned().collect(),
+            Rows::Step => inputs[..n].iter().chain([output]).cloned().collect(),
         };
 
-        let copy = kernel.copied.is_some() && inputs[0] != output;
+        // It writes the output, and any extra outputs after the step's inputs.
+        let written: Vec<usize> = match kernel.rows {
+            Rows::Split => (n..rows.len()).collect(),
+            Rows::Last => (n..rows.len()).collect(),
+            Rows::Step => vec![n],
+        };
+
+        let copy = kernel.copied.is_some() && !same(&inputs[0], output);
 
         // A kernel prefetching the next one's first block reads its buffer's row as its last scalar.
-        let mut extra = kernel.scalars.clone();
-
-        if let Some(row) = p.prefetch {
-            extra.extend(crate::allocator::tpu::rows_of(index, &[row])?);
-        }
-
-        let scalars = rows.len() + extra.len();
+        let extra = &kernel.scalars;
+        let prefetch = p.prefetch.is_some();
+        let scalars = rows.len() + extra.len() + usize::from(prefetch);
+        let operands: Vec<Operand> = rows.iter().cloned().chain(p.prefetch.clone()).collect();
+        let located = locate(&operands)?;
+        let writes = located.writes(&written);
+        let device = device(scalars, None, (&located, &writes), prefetch);
 
         let carry: Vec<String> = [
             kernel
@@ -321,13 +327,11 @@ impl crate::codegen::kernel::Kernel for Pallas {
         .into_iter()
         .flatten()
         .collect();
-        let device = crate::allocator::tpu::rows(index)?;
-
         let key = {
             use std::hash::{Hash, Hasher};
 
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (index, device, copy).hash(&mut h);
+            (&device, copy).hash(&mut h);
             h.finish()
         };
 
@@ -338,15 +342,8 @@ impl crate::codegen::kernel::Kernel for Pallas {
                     _ => &kernel.spec,
                 };
 
-                lowering(
-                    index,
-                    kernel.module,
-                    fields,
-                    scalars,
-                    None,
-                    &carry.join(", "),
-                )
-                .map_err(|e| format!("{}: {e}", kernel.kernel))
+                lowering(kernel.module, fields, &device, &carry.join(", "))
+                    .map_err(|e| format!("{}: {e}", kernel.kernel))
             })?;
 
             Tpu::launch(TpuLaunch {
@@ -354,8 +351,10 @@ impl crate::codegen::kernel::Kernel for Pallas {
                 module: kernel.module,
                 kernel: &kernel.kernel,
                 spec: String::new(),
-                rows: &rows,
-                scalars: &extra,
+                operands: &rows,
+                written: &written,
+                scalars: extra,
+                prefetch: p.prefetch.clone(),
                 host: &[],
                 sparse: None,
                 lowered: Some((Arc::clone(mosaic), Arc::clone(spec))),

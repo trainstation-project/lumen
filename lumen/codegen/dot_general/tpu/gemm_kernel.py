@@ -136,12 +136,18 @@ def program(spec):
             if cache is None:
                 at.append(0)
                 continue
-            source = pallas.view(memory, rows[first + cache], (b * heads, height, w), d)
+            source_row, target_row = rows[first + cache], rows[base + o]
+            source = pallas.view(memory, source_row, (b * heads, height, w), d)
 
-            @pl.when(rows[first + cache] != rows[base + o])
-            def _(source=source, target=target):
+            def copied(source=source, target=target):
                 """Copies the cache into the output, which isn't it."""
                 pl.async_copy(source, target, pl.scratch(pl.SemaphoreType.DMA)).wait()
+
+            # A cache in another buffer is never the output; in the output's, it is unless at another row.
+            if pallas.same_buffer(source_row, target_row):
+                pl.when(source_row != target_row)(copied)
+            else:
+                copied()
 
             held = pl.scratch(pl.SMEM((1, SCALARS), "int32"))
             pl.async_copy(

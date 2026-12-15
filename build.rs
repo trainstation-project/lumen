@@ -35,12 +35,27 @@ fn build_tpu_shim() {
         return;
     }
 
-    println!("cargo:rerun-if-changed=lumen/device/tpu/pjrt.c");
-    println!("cargo:rerun-if-changed=lumen/device/tpu/pjrt_c_api.h");
-    println!("cargo:rerun-if-changed=lumen/device/tpu/profiler_c_api.h");
+    // Each part of the shim lives with the Rust that calls it; they share the PJRT state in `device/tpu/pjrt.h`.
+    let files = [
+        "lumen/device/tpu/pjrt.c",
+        "lumen/allocator/tpu/tpu.c",
+        "lumen/runtime/device_transfer/tpu/tpu.c",
+        "lumen/runtime/kernel/tpu.c",
+        "lumen/runtime/stream/tpu.c",
+        "lumen/runtime/event/tpu.c",
+        "lumen/profiler/tpu.c",
+    ];
+
+    for header in ["pjrt.h", "pjrt_c_api.h", "profiler_c_api.h"] {
+        println!("cargo:rerun-if-changed=lumen/device/tpu/{header}");
+    }
+
+    for file in files {
+        println!("cargo:rerun-if-changed={file}");
+    }
 
     cc::Build::new()
-        .file("lumen/device/tpu/pjrt.c")
+        .files(files)
         .flag("-std=c11")
         .compile("lumen_tpu_shim");
 
@@ -124,7 +139,8 @@ fn build_mps_shim() {
         return;
     }
 
-    println!("cargo:rerun-if-changed=lumen/allocator/mps/mps_shim.mm");
+    println!("cargo:rerun-if-changed=lumen/device/mps/mps.mm");
+    println!("cargo:rerun-if-changed=lumen/allocator/mps/mps.mm");
     println!("cargo:rerun-if-changed=lumen/runtime/stream/mps/mps.mm");
     println!("cargo:rerun-if-changed=lumen/runtime/stream/mps/mps.h");
     println!("cargo:rerun-if-changed=lumen/runtime/kernel/mps.mm");
@@ -141,7 +157,8 @@ fn build_mps_shim() {
     );
 
     cc::Build::new()
-        .file("lumen/allocator/mps/mps_shim.mm")
+        .file("lumen/device/mps/mps.mm")
+        .file("lumen/allocator/mps/mps.mm")
         .file("lumen/runtime/stream/mps/mps.mm")
         .file("lumen/runtime/kernel/mps.mm")
         .file("lumen/graph_compiler/passes/apple_neural_engine/coreml.mm")

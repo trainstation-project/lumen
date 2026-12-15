@@ -14,8 +14,9 @@ have no gather kernel; they gather inside their elementwise fusions (`take_along
   - The spec's blocks are bounded by `BLOCK_BYTES`, `ROWS` and the index window `WINDOW`. Each output block
     holds whole TPU tiles of rows, and the index windows must tile the index array.
   - `sparse_core(device, step, inputs, output)` launches the gather on the SparseCore and returns `true` when
-    the table's rows allow it: rows must be 32-bit, cover whole lanes and be tile-aligned in the shared
-    region. Chunks are bounded by `SPARSE_CORE_CHUNK`. Otherwise it returns `false`.
+    the table's rows allow it: rows must be 32-bit and cover whole lanes, and the table's and output's buffers
+    must be whole tiles of those rows, with the table and output starting at one. Chunks are bounded by
+    `SPARSE_CORE_CHUNK`. Otherwise it returns `false`.
   - `take_along_axis(step)` builds the `take_along_axis` kernel's spec: a 32-bit operand of rank 2 or more at int32
     indices, each viewed `[slabs, m, n]` at its tile-padded shape (`Layout::padded`), so it is never flattened; the
     kind by the axis (`lanes`, `sublanes` or `outer`) and the operand's slab strides. Others are rejected.
@@ -42,5 +43,4 @@ fusion when the row kernel (`codegen/row/tpu`) can fetch the rows itself.
   rather than failing.
 - When the step runs, `Gather` tries `sparse_core` first. If that declines, it runs the TensorCore kernel
   through `Pallas`. If neither can run the gather, it fails with the TensorCore kernel's error.
-- Tables are stored TPU-tiled, so the kernels view them as `int32` words through `pallas.view` on the shared
-  memory.
+- Tables are stored TPU-tiled, so the kernels view them as `int32` words through `pallas.view` on their buffer.

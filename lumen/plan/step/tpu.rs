@@ -5,20 +5,72 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use super::unsupported;
-use crate::Device;
+use crate::allocator::tpu::buffer::Buffer as TpuBuffer;
 use crate::codegen::devices::tpu::Kernel;
 use crate::codegen::kernel::Runner;
 use crate::graph::Primitive;
+use crate::plan::Replay;
 use crate::plan::run::Buffers;
 use crate::plan::{Buffer, Step, StepBase};
+use crate::runtime::kernel::tpu::{Assembled, Operand};
+use crate::runtime::stream::tpu::Batch;
+use crate::{Device, Tensor};
 
-/// The raw buffers a TPU step runs on: its TPU, its inputs (then its further outputs) and its output; and the
-/// buffer whose first block its kernel starts for the next step's (`Kernel::carry_out`).
+/// The operands a TPU step runs on: its TPU, its inputs (then its further outputs) and its output; and the operand
+/// whose first block its kernel starts for the next step's (`Kernel::carry_out`).
 pub(crate) struct Pointers {
     pub(crate) index: usize,
-    pub(crate) inputs: Vec<*const u8>,
-    pub(crate) output: *mut u8,
-    pub(crate) prefetch: Option<*const u8>,
+    pub(crate) inputs: Vec<Operand>,
+    pub(crate) output: Operand,
+    pub(crate) prefetch: Option<Operand>,
+}
+
+/// How a plan's tensors lie in TPU buffers: for each, its buffer (its position among theirs) and its byte offset
+/// there (`None` when empty), and each buffer's rows.
+#[derive(PartialEq)]
+struct Layout {
+    at: Vec<Option<(usize, usize)>>,
+    rows: Vec<usize>,
+}
+
+/// The layout of TPU `tensors`, and their buffers.
+fn laid_out(tensors: &[&Tensor]) -> (Layout, Vec<Arc<TpuBuffer>>) {
+    let mut buffers: Vec<Arc<TpuBuffer>> = Vec::new();
+    let mut at = Vec::with_capacity(tensors.len());
+
+    for t in tensors {
+        let Some((buffer, offset)) = crate::runtime::kernel::tpu::operand(t, 0) else {
+            at.push(None);
+            continue;
+        };
+
+        let b = match buffers.iter().position(|b| Arc::ptr_eq(b, &buffer)) {
+            Some(b) => b,
+            None => {
+                buffers.push(buffer);
+                buffers.len() - 1
+            }
+        };
+
+        at.push(Some((b, offset)));
+    }
+
+    let rows = buffers.iter().map(|b| b.rows()).collect();
+    (Layout { at, rows }, buffers)
+}
+
+/// Where a recorded program's buffer comes from: one of the plan's tensors' (its position among theirs), or one of
+/// its own.
+enum Slot {
+    Tensor(usize),
+    Own(Arc<TpuBuffer>),
+}
+
+/// A plan's last run on a TPU: how its tensors lay, and the program it ran, each of whose buffers is a slot.
+struct Recorded {
+    layout: Layout,
+    program: Assembled,
+    slots: Vec<Slot>,
 }
 
 /// A step on a TPU: the step, the kernel it runs, and the Pallas kernel codegen generated for it.
@@ -72,19 +124,19 @@ impl Step for TpuStep {
             .inputs
             .iter()
             .chain(&self.extra_outputs)
-            .map(|s| buffers.pointer(s).cast_const())
+            .map(|s| buffers.operand(s))
             .collect();
 
         let prefetch = self
             .code
             .as_ref()
             .and_then(|k| k.carry_out.as_ref())
-            .map(|(_, at)| buffers.pointer(at).cast_const());
+            .map(|(_, at)| buffers.operand(at));
 
         let pointers = Pointers {
             index,
             inputs,
-            output: buffers.pointer(&self.output),
+            output: buffers.operand(&self.output),
             prefetch,
         };
 
@@ -135,15 +187,63 @@ impl Step for TpuStep {
         }
     }
 
-    /// Runs `run` in a batch on the TPU, then the batch's launches as one program.
-    fn batched(device: Device, run: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String> {
+    /// Runs `run` in a batch on the TPU, then the batch's launches as one program. With `replay`, a plan whose
+    /// tensors lie in their buffers as on its last run runs the program it ran then, on their buffers now, without
+    /// launching a step; else it records the program it runs, when that is one.
+    fn batched(
+        device: Device,
+        replay: Option<(&Replay, &[&Tensor])>,
+        run: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
         let Device::Tpu(index) = device else {
             unreachable!("a TPU plan runs on a TPU")
         };
 
-        let batch = crate::runtime::stream::tpu::Batch::new(index);
+        // A profiled run launches its steps, which the profiler times.
+        let Some((record, tensors)) = replay.filter(|_| !crate::profiler::is_enabled()) else {
+            let batch = Batch::new(index);
+            run()?;
+            return batch.run().map(drop);
+        };
+
+        let (layout, buffers) = laid_out(tensors);
+        let mut held = record.lock();
+
+        if let Some(last) = held.as_ref().and_then(|r| r.downcast_ref::<Recorded>())
+            && last.layout == layout
+        {
+            let now: Vec<&Arc<TpuBuffer>> = last
+                .slots
+                .iter()
+                .map(|slot| match slot {
+                    Slot::Tensor(t) => &buffers[*t],
+                    Slot::Own(b) => b,
+                })
+                .collect();
+
+            return last.program.execute(index, &now);
+        }
+
+        let batch = Batch::new(index);
         run()?;
-        batch.run()
+
+        *held = batch.run()?.map(|mut program| {
+            let slots = std::mem::take(&mut program.buffers)
+                .into_iter()
+                .map(|b| match buffers.iter().position(|t| Arc::ptr_eq(t, &b)) {
+                    Some(t) => Slot::Tensor(t),
+                    None => Slot::Own(b),
+                })
+                .collect();
+
+            Box::new(Recorded {
+                layout,
+                program,
+                slots,
+            }) as Box<dyn std::any::Any + Send>
+        });
+
+        Ok(())
     }
 
     /// The step without its kernel.

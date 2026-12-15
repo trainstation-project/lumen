@@ -1,11 +1,8 @@
-//! Python bindings for devices: the `lumen.device` class and the `lumen.<type>` submodules.
-
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
 use crate as core;
 
-/// A device from a Python `lumen.device`, a `"type[:index]"` string, or `None` (CPU 0).
 pub(crate) fn parse_device(device: Option<&Bound<'_, PyAny>>) -> PyResult<core::Device> {
     Ok(match device {
         None => core::Device::Cpu(0),
@@ -23,14 +20,12 @@ pub(crate) fn parse_device(device: Option<&Bound<'_, PyAny>>) -> PyResult<core::
     })
 }
 
-/// Like [`parse_device`], but also fails if the device has no allocator on this machine.
 pub(crate) fn resolve_device(device: Option<&Bound<'_, PyAny>>) -> PyResult<core::Device> {
     let device = parse_device(device)?;
-    core::allocator::allocator_for(device).map_err(PyRuntimeError::new_err)?;
+    device.allocator().map_err(PyRuntimeError::new_err)?;
     Ok(device)
 }
 
-/// Python `lumen.device`: a device type with an optional index, like `torch.device`.
 #[pyclass(
     name = "device",
     module = "lumen",
@@ -42,7 +37,6 @@ pub(crate) fn resolve_device(device: Option<&Bound<'_, PyAny>>) -> PyResult<core
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PyDevice {
     device: core::Device,
-    /// Whether an index was given; unindexed devices print without one and report `index` as `None`.
     indexed: bool,
 }
 

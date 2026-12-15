@@ -1,18 +1,15 @@
-//! Allocator for the meta device, which tracks shapes and dtypes without storage.
-
+use super::{Allocator, DataPtr};
 use std::ptr::NonNull;
+use std::sync::Arc;
 
-use super::Allocator;
-
-/// Hands out dangling pointers; meta tensors never read or write memory.
 pub struct MetaAllocator;
 
 impl Allocator for MetaAllocator {
-    /// A dangling pointer at `alignment`.
-    fn allocate(&self, _nbytes: usize, alignment: usize) -> NonNull<u8> {
-        NonNull::new(std::ptr::without_provenance_mut(alignment.max(1))).expect("nonzero")
+    fn allocate(self: Arc<Self>, nbytes: usize, alignment: usize) -> DataPtr {
+        let ptr =
+            NonNull::new(std::ptr::without_provenance_mut(alignment.max(1))).expect("nonzero");
+        DataPtr::new(ptr, nbytes, alignment, self)
     }
 
-    /// Nothing to give back.
     unsafe fn deallocate(&self, _ptr: NonNull<u8>, _nbytes: usize, _alignment: usize) {}
 }

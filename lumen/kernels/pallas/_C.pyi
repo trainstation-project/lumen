@@ -4,7 +4,15 @@ class Kernel:
     """A TPU kernel being traced (``lumen.kernels.pallas``): its values are traced
     tensors of it, its refs ``lumen.kernels.pallas.Ref``s (``lumen/kernels/pallas/``)."""
 
-    def __init__(self, scalars: int, rows: int, host_rows: int | None = None) -> None: ...
+    def __init__(
+        self,
+        scalars: int,
+        buffers: Sequence[int],
+        written: Sequence[int],
+        host_rows: int | None = None,
+        carry_in: tuple[str, Sequence[int]] | None = None,
+        carry_out: tuple[str, Sequence[int]] | None = None,
+    ) -> None: ...
     def params(self) -> list[int]: ...
     def vmem(self, dtype: str, shape: Sequence[int]) -> int: ...
     def semaphores(self, shape: Sequence[int]) -> int: ...
