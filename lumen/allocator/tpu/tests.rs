@@ -22,10 +22,7 @@ fn each_allocation_is_a_buffer_of_its_own() {
     let (first, second) = (a.buffer().unwrap(), b.buffer().unwrap());
     assert_eq!((first.rows(), second.rows()), (2048, 2));
     assert!(!Arc::ptr_eq(first, second));
-    assert!(
-        a.as_ptr().addr() + (1 << 20) < b.as_ptr().addr(),
-        "their addresses don't overlap"
-    );
+    assert!(a.as_ptr().is_null(), "a TPU storage has no address");
     drop((a, b));
     assert!(memory(0).unwrap().0 < before + (1 << 20));
 }

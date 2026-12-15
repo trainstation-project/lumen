@@ -294,9 +294,13 @@ impl Tensor {
 
     /// Address of the first element.
     pub(crate) fn data_ptr(&self) -> *mut u8 {
-        self.storage
-            .data_ptr()
-            .wrapping_add(self.offset * self.dtype.size_of())
+        let base = self.storage.data_ptr();
+
+        // A TPU storage has no address (null); its tensors' are null too.
+        match base.is_null() {
+            true => base,
+            false => base.wrapping_add(self.offset * self.dtype.size_of()),
+        }
     }
 
     pub fn shape(&self) -> &[usize] {

@@ -560,15 +560,21 @@ fn call_custom_op(
 
     let mut args: Vec<Tensor> = step.inputs.iter().map(view).collect();
 
+    // Whether two tensors start at one place of one storage (TPU tensors have no addresses to compare).
+    let same = |a: &Tensor, b: &Tensor| {
+        a.shares_storage_with(b)
+            && a.storage_offset() * a.dtype().size_of() == b.storage_offset() * b.dtype().size_of()
+    };
+
     for (k, &m) in mutated.iter().enumerate() {
         let out = view(outputs[k]);
         let src = &args[m];
 
         let overlapped = overlappable
             .iter()
-            .any(|&(o, j)| o == m && args[j].data_ptr() == out.data_ptr());
+            .any(|&(o, j)| o == m && same(&args[j], &out));
 
-        if out.data_ptr() != src.data_ptr() && !overlapped {
+        if !same(&out, src) && !overlapped {
             let ty = &outputs[k].1;
 
             match buffers.device {

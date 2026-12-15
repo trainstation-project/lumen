@@ -3,14 +3,18 @@ use std::sync::Arc;
 
 use super::Allocator;
 
+/// What an allocation is: a device address, or a TPU runtime buffer, which has none.
+enum Memory {
+    Ptr(NonNull<u8>),
+    #[cfg(lumen_tpu_linked)]
+    Tpu(Arc<super::tpu::buffer::Buffer>),
+}
+
 pub struct DataPtr {
-    ptr: NonNull<u8>,
+    memory: Memory,
     nbytes: usize,
     alignment: usize,
     allocator: Arc<dyn Allocator>,
-    /// A TPU storage's runtime buffer.
-    #[cfg(lumen_tpu_linked)]
-    buffer: Option<Arc<super::tpu::buffer::Buffer>>,
 }
 
 unsafe impl Send for DataPtr {}
@@ -24,41 +28,42 @@ impl DataPtr {
         allocator: Arc<dyn Allocator>,
     ) -> Self {
         DataPtr {
-            ptr,
+            memory: Memory::Ptr(ptr),
             nbytes,
             alignment,
             allocator,
-            #[cfg(lumen_tpu_linked)]
-            buffer: None,
         }
     }
 
     #[cfg(lumen_tpu_linked)]
     pub(crate) fn tpu(
-        ptr: NonNull<u8>,
+        buffer: Arc<super::tpu::buffer::Buffer>,
         nbytes: usize,
         alignment: usize,
         allocator: Arc<dyn Allocator>,
-        buffer: Arc<super::tpu::buffer::Buffer>,
     ) -> Self {
         DataPtr {
-            ptr,
+            memory: Memory::Tpu(buffer),
             nbytes,
             alignment,
             allocator,
-            buffer: Some(buffer),
         }
     }
 
-    /// A TPU storage's runtime buffer; `None` on other devices.
     #[cfg(lumen_tpu_linked)]
     pub(crate) fn buffer(&self) -> Option<&Arc<super::tpu::buffer::Buffer>> {
-        self.buffer.as_ref()
+        match &self.memory {
+            Memory::Tpu(buffer) => Some(buffer),
+            Memory::Ptr(_) => None,
+        }
     }
 
-    /// Raw pointer to the buffer's first byte.
     pub fn as_ptr(&self) -> *mut u8 {
-        self.ptr.as_ptr()
+        match &self.memory {
+            Memory::Ptr(ptr) => ptr.as_ptr(),
+            #[cfg(lumen_tpu_linked)]
+            Memory::Tpu(_) => std::ptr::null_mut(),
+        }
     }
 
     pub fn nbytes(&self) -> usize {
@@ -72,9 +77,12 @@ impl DataPtr {
 
 impl Drop for DataPtr {
     fn drop(&mut self) {
-        unsafe {
-            self.allocator
-                .deallocate(self.ptr, self.nbytes, self.alignment)
-        }
+        let ptr = match &self.memory {
+            Memory::Ptr(ptr) => *ptr,
+            #[cfg(lumen_tpu_linked)]
+            Memory::Tpu(buffer) => NonNull::from(&**buffer).cast(),
+        };
+
+        unsafe { self.allocator.deallocate(ptr, self.nbytes, self.alignment) }
     }
 }
