@@ -9,8 +9,8 @@ Devices and the per-type backend queries: which device types exist (`cpu`, `mps`
 - `mps/` holds the process's one Metal device (`mps.mm`: `lumen_mps_device`, which the allocator and stream shims use too) and asks it whether Metal is present (`mod.rs`).
 - `cuda.rs` queries the CUDA runtime (`cudaGetDeviceCount`, `cudaSetDevice`) when lumen is linked against it; `set_device` makes a device current before work is launched on it.
 - `tpu/` is the TPU backend:
-  - `mod.rs` declares the FFI to the PJRT shim (open, allocate, read, compile, run, wait, ready events, profiler, memory stats) and the `Tpu` backend.
-  - `pjrt.c` is the C shim over the PJRT C API. It `dlopen`s `libtpu.so` (or `TPU_LIBRARY_PATH`) once and keeps one client.
+  - `mod.rs` is the `Tpu` backend: device count and availability, each device's allocator (`allocator_of`), and memory stats.
+  - `pjrt.c` opens the PJRT C API: it `dlopen`s `libtpu.so` (or `TPU_LIBRARY_PATH`) once and keeps one client. `pjrt.h` shares that state and its error helpers with the rest of the shim, which lives with the Rust that calls it: `allocator/tpu/tpu.c` (allocate, free), `runtime/device_transfer/tpu/tpu.c` (read), `runtime/kernel/tpu.c` (compile, run), `runtime/stream/tpu.c` (wait), `runtime/event/tpu.c` (ready events) and `profiler/tpu.c`.
   - `pjrt_c_api.h` and `profiler_c_api.h` are the vendored PJRT headers.
   - `layout.rs` is the TPU-tiled layout (`Layout`): rank-2-and-up tensors are stored in tiles of `8 * pack` rows by 128 columns over their last two dims; rank 0 and 1 are padded to 512-byte rows. `tile`/`untile` convert host bytes to and from it, `bytes` and `alignment` size it, and `mosaic` names it for Mosaic kernels.
 - `python.rs` binds the `lumen.device` class (modelled on `torch.device`, with an optional index) and the `lumen.cpu`, `lumen.mps`, `lumen.cuda`, `lumen.tpu` and `lumen.meta` modules (`device_count`, `is_available`, `synchronize`). `parse_device` reads a device argument; `resolve_device` also checks that an allocator exists for it.

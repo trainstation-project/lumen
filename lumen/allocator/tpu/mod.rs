@@ -9,8 +9,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::{Allocator, DataPtr};
 use crate::device::Device;
-use crate::device::tpu::{Tpu, error, ffi};
+use crate::device::tpu::{Tpu, error};
 use buffer::Buffer;
+
+unsafe extern "C" {
+    fn lumen_tpu_alloc(index: i32, nbytes: usize) -> *mut std::ffi::c_void;
+    fn lumen_tpu_free(buffer: *mut std::ffi::c_void);
+}
 
 /// Bytes per row of a TPU buffer; buffers are whole rows.
 pub(crate) const ROW: usize = 512;
@@ -76,7 +81,7 @@ impl Allocator for TpuAllocator {
         let rows = nbytes.div_ceil(ROW).max(1);
         let rows = rows.next_multiple_of((alignment / ROW).max(1));
         let size = rows * ROW;
-        let handle = unsafe { ffi::lumen_tpu_alloc(self.index as i32, size) };
+        let handle = unsafe { lumen_tpu_alloc(self.index as i32, size) };
 
         let handle = NonNull::new(handle).unwrap_or_else(|| {
             panic!(
@@ -93,7 +98,7 @@ impl Allocator for TpuAllocator {
             base
         };
 
-        let buffer = Buffer::new(handle, base, rows);
+        let buffer = Buffer::new(handle, rows);
 
         self.buffers().insert(base, Arc::new(buffer));
 

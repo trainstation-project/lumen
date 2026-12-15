@@ -8,13 +8,23 @@ use std::ptr::NonNull;
 use crate::allocator::tpu::ROW;
 use crate::codegen::devices::tpu::Tpu;
 use crate::device::Device;
+use crate::device::tpu::error;
 use crate::device::tpu::layout::{Layout, alignment};
-use crate::device::tpu::{error, ffi};
 use crate::graph::TensorType;
 use crate::runtime::kernel::Launch as _;
 use crate::runtime::kernel::tpu::TpuLaunch;
 use crate::runtime::stream::tpu::flush;
 use crate::{DType, Tensor, TensorOptions};
+
+unsafe extern "C" {
+    fn lumen_tpu_read(
+        buffer: *mut std::ffi::c_void,
+        size: usize,
+        offset: usize,
+        dst: *mut std::ffi::c_void,
+        nbytes: usize,
+    ) -> i32;
+}
 
 /// The TPU tiled layout of `t`'s dtype and shape.
 fn layout(t: &Tensor) -> Layout {
@@ -171,7 +181,7 @@ fn copy_to_host(index: usize, ptr: NonNull<u8>, dst: &mut [u8]) -> Result<(), St
     let handle = buffer.lock();
 
     let failed = unsafe {
-        ffi::lumen_tpu_read(
+        lumen_tpu_read(
             handle.as_ptr(),
             size,
             offset,

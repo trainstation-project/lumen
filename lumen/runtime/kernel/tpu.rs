@@ -10,8 +10,24 @@ use super::Launch;
 use crate::codegen::devices::tpu::GENERATED;
 use crate::codegen::devices::tpu::Tpu;
 use crate::codegen::devices::tpu::lowering::{device, lowering};
-use crate::device::tpu::{error, ffi};
+use crate::device::tpu::error;
 use crate::runtime::stream::tpu::BATCHES;
+
+unsafe extern "C" {
+    fn lumen_tpu_compile(code: *const std::ffi::c_char, size: usize, index: i32) -> *mut c_void;
+
+    fn lumen_tpu_run(
+        executable: *mut c_void,
+        index: i32,
+        scalars: *const i32,
+        count: usize,
+        host: *const c_void,
+        nbytes: usize,
+        buffers: *mut *mut c_void,
+        num_buffers: usize,
+        num_written: usize,
+    ) -> i32;
+}
 
 /// One TPU launch: the device it runs on, the kernel's lowering module (or generated program) and spec, its
 /// buffers, extra scalars and host data.
@@ -833,8 +849,7 @@ fn compiled(
 
     let code = program(&kernels, host, (buffers, written));
 
-    let executable =
-        unsafe { ffi::lumen_tpu_compile(code.as_ptr().cast(), code.len(), index as i32) };
+    let executable = unsafe { lumen_tpu_compile(code.as_ptr().cast(), code.len(), index as i32) };
 
     if executable.is_null() {
         return Err(error());
@@ -965,10 +980,10 @@ fn execute(
     scalars: &[i32],
     host: &[u8],
 ) -> Result<(), String> {
-    // Hold each handle (locked in address order, so runs can't deadlock) through the run, until a written one's
-    // result takes its place.
+    // Hold each handle (locked in one order, so runs can't deadlock) through the run, until a written one's result
+    // takes its place.
     let mut by_address: Vec<usize> = (0..buffers.len()).collect();
-    by_address.sort_by_key(|&b| buffers[b].base());
+    by_address.sort_by_key(|&b| Arc::as_ptr(buffers[b]));
     let mut held: Vec<_> = (0..buffers.len()).map(|_| None).collect();
 
     for b in by_address {
@@ -979,7 +994,7 @@ fn execute(
     let mut handles: Vec<*mut c_void> = held.iter().map(|h| h.as_ptr()).collect();
 
     let failed = unsafe {
-        ffi::lumen_tpu_run(
+        lumen_tpu_run(
             executable.0,
             index as i32,
             scalars.as_ptr(),
@@ -1013,7 +1028,20 @@ fn execute(
 mod tests {
     use std::ffi::c_void;
 
-    use crate::device::tpu::{ONE_AT_A_TIME, error, ffi};
+    use super::{lumen_tpu_compile, lumen_tpu_run};
+    use crate::device::tpu::{ONE_AT_A_TIME, error};
+
+    unsafe extern "C" {
+        fn lumen_tpu_alloc(index: i32, nbytes: usize) -> *mut c_void;
+        fn lumen_tpu_free(buffer: *mut c_void);
+        fn lumen_tpu_read(
+            buffer: *mut c_void,
+            size: usize,
+            offset: usize,
+            dst: *mut c_void,
+            nbytes: usize,
+        ) -> i32;
+    }
 
     /// A program over two donated buffers writes one and passes the other through.
     #[test]
@@ -1021,8 +1049,8 @@ mod tests {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let ty = "tensor<8x1x128xui32>";
 
-        let first = unsafe { ffi::lumen_tpu_alloc(0, 8 * 512) };
-        let second = unsafe { ffi::lumen_tpu_alloc(0, 8 * 512) };
+        let first = unsafe { lumen_tpu_alloc(0, 8 * 512) };
+        let second = unsafe { lumen_tpu_alloc(0, 8 * 512) };
         assert!(!first.is_null() && !second.is_null(), "{}", error());
 
         let code = format!(
@@ -1033,14 +1061,14 @@ mod tests {
              return %0, %arg2 : {ty}, {ty}\n  }}\n}}\n"
         );
 
-        let executable = unsafe { ffi::lumen_tpu_compile(code.as_ptr().cast(), code.len(), 0) };
+        let executable = unsafe { lumen_tpu_compile(code.as_ptr().cast(), code.len(), 0) };
         assert!(!executable.is_null(), "{}", error());
 
         let mut buffers: [*mut c_void; 2] = [first, second];
         let scalars = [0i32];
 
         let failed = unsafe {
-            ffi::lumen_tpu_run(
+            lumen_tpu_run(
                 executable,
                 0,
                 scalars.as_ptr(),
@@ -1056,9 +1084,8 @@ mod tests {
         assert_eq!(failed, 0, "{}", error());
 
         let mut written = vec![0u8; 8 * 512];
-        let read = unsafe {
-            ffi::lumen_tpu_read(buffers[0], 8 * 512, 0, written.as_mut_ptr().cast(), 8 * 512)
-        };
+        let read =
+            unsafe { lumen_tpu_read(buffers[0], 8 * 512, 0, written.as_mut_ptr().cast(), 8 * 512) };
         assert_eq!(read, 0, "{}", error());
         assert!(
             written
@@ -1067,7 +1094,7 @@ mod tests {
         );
 
         for buffer in buffers {
-            unsafe { ffi::lumen_tpu_free(buffer) };
+            unsafe { lumen_tpu_free(buffer) };
         }
     }
 }

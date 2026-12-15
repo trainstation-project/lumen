@@ -7,63 +7,19 @@ use crate::allocator::Allocator;
 
 pub mod layout;
 
-/// Bindings to the C shim around the TPU runtime; failing calls leave their message for `lumen_tpu_error`.
 #[cfg(lumen_tpu_linked)]
-pub(crate) mod ffi {
-    use std::ffi::{c_char, c_void};
-
-    unsafe extern "C" {
-        pub fn lumen_tpu_opened() -> i32;
-        pub fn lumen_tpu_device_count() -> i32;
-        pub fn lumen_tpu_error() -> *const c_char;
-        pub fn lumen_tpu_alloc(index: i32, nbytes: usize) -> *mut c_void;
-        pub fn lumen_tpu_free(buffer: *mut c_void);
-
-        pub fn lumen_tpu_read(
-            buffer: *mut c_void,
-            size: usize,
-            offset: usize,
-            dst: *mut c_void,
-            nbytes: usize,
-        ) -> i32;
-
-        pub fn lumen_tpu_compile(code: *const c_char, size: usize, index: i32) -> *mut c_void;
-
-        pub fn lumen_tpu_run(
-            executable: *mut c_void,
-            index: i32,
-            scalars: *const i32,
-            count: usize,
-            host: *const c_void,
-            nbytes: usize,
-            buffers: *mut *mut c_void,
-            num_buffers: usize,
-            num_written: usize,
-        ) -> i32;
-
-        pub fn lumen_tpu_wait(buffer: *mut c_void) -> i32;
-        pub fn lumen_tpu_ready_event(buffer: *mut c_void) -> *mut c_void;
-
-        pub fn lumen_tpu_on_ready(
-            event: *mut c_void,
-            done: unsafe extern "C" fn(*mut c_void, i32),
-            user: *mut c_void,
-        ) -> i32;
-
-        pub fn lumen_tpu_event_free(event: *mut c_void);
-        pub fn lumen_tpu_profiler_start() -> i32;
-        pub fn lumen_tpu_profiler_stop(data: *mut *const u8, size: *mut usize) -> i32;
-        pub fn lumen_tpu_profiler_free();
-
-        #[cfg(test)]
-        pub fn lumen_tpu_memory(index: i32, in_use: *mut i64, limit: *mut i64) -> i32;
-    }
+unsafe extern "C" {
+    fn lumen_tpu_opened() -> i32;
+    fn lumen_tpu_device_count() -> i32;
+    fn lumen_tpu_error() -> *const std::ffi::c_char;
+    #[cfg(test)]
+    fn lumen_tpu_memory(index: i32, in_use: *mut i64, limit: *mut i64) -> i32;
 }
 
 /// The message of the last failed TPU call.
 #[cfg(lumen_tpu_linked)]
 pub(crate) fn error() -> String {
-    unsafe { std::ffi::CStr::from_ptr(ffi::lumen_tpu_error()) }
+    unsafe { std::ffi::CStr::from_ptr(lumen_tpu_error()) }
         .to_string_lossy()
         .into_owned()
 }
@@ -73,7 +29,7 @@ pub(crate) fn error() -> String {
 pub(crate) fn memory(index: usize) -> Result<(usize, usize), String> {
     let (mut in_use, mut limit) = (0, 0);
 
-    match unsafe { ffi::lumen_tpu_memory(index as i32, &mut in_use, &mut limit) } {
+    match unsafe { lumen_tpu_memory(index as i32, &mut in_use, &mut limit) } {
         0 => Ok((in_use.max(0) as usize, limit.max(0) as usize)),
         _ => Err(error()),
     }
@@ -108,7 +64,7 @@ impl Tpu {
     pub fn opened(&self) -> bool {
         #[cfg(lumen_tpu_linked)]
         {
-            unsafe { ffi::lumen_tpu_opened() != 0 }
+            unsafe { lumen_tpu_opened() != 0 }
         }
 
         #[cfg(not(lumen_tpu_linked))]
@@ -126,7 +82,7 @@ impl DeviceBackend for Tpu {
     fn device_count(&self) -> usize {
         #[cfg(lumen_tpu_linked)]
         {
-            unsafe { ffi::lumen_tpu_device_count() }.max(0) as usize
+            unsafe { lumen_tpu_device_count() }.max(0) as usize
         }
 
         #[cfg(not(lumen_tpu_linked))]

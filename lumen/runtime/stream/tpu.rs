@@ -4,8 +4,12 @@
 use std::cell::RefCell;
 
 use super::Stream;
-use crate::device::tpu::{error, ffi};
+use crate::device::tpu::error;
 use crate::runtime::kernel::tpu::{Assembled, Lowered, run};
+
+unsafe extern "C" {
+    fn lumen_tpu_wait(buffer: *mut std::ffi::c_void) -> i32;
+}
 
 /// lumen's stream on TPU device `index`.
 pub struct TpuStream {
@@ -26,7 +30,7 @@ pub(crate) fn wait(index: usize) -> Result<(), String> {
         return Ok(());
     };
 
-    match unsafe { ffi::lumen_tpu_wait(last.lock().as_ptr()) } {
+    match unsafe { lumen_tpu_wait(last.lock().as_ptr()) } {
         0 => Ok(()),
         _ => Err(error()),
     }

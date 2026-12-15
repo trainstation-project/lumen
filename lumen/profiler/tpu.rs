@@ -5,7 +5,13 @@ use std::sync::Mutex;
 
 use super::GpuContext;
 use crate::device::Device;
-use crate::device::tpu::{TPU, error, ffi};
+use crate::device::tpu::{TPU, error};
+
+unsafe extern "C" {
+    fn lumen_tpu_profiler_start() -> i32;
+    fn lumen_tpu_profiler_stop(data: *mut *const u8, size: *mut usize) -> i32;
+    fn lumen_tpu_profiler_free();
+}
 
 /// Recorded launches: `(device index, context, kernel name, host time it was launched or last seen running)`.
 type Launches = Vec<(usize, GpuContext, String, u64)>;
@@ -19,7 +25,7 @@ pub(crate) fn start() -> Result<(), String> {
         crate::runtime::stream::tpu::wait(index)?;
     }
 
-    if unsafe { ffi::lumen_tpu_profiler_start() } != 0 {
+    if unsafe { lumen_tpu_profiler_start() } != 0 {
         return Err(error());
     }
     *SESSION.lock().unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
@@ -65,10 +71,10 @@ pub(crate) fn stop(name_of: impl Fn(u64) -> Option<String>) -> Result<(), String
 
     let (mut data, mut size) = (std::ptr::null(), 0);
 
-    if unsafe { ffi::lumen_tpu_profiler_stop(&mut data, &mut size) } != 0 {
+    if unsafe { lumen_tpu_profiler_stop(&mut data, &mut size) } != 0 {
         let e = error();
 
-        unsafe { ffi::lumen_tpu_profiler_free() };
+        unsafe { lumen_tpu_profiler_free() };
 
         return Err(e);
     }
@@ -77,7 +83,7 @@ pub(crate) fn stop(name_of: impl Fn(u64) -> Option<String>) -> Result<(), String
     let space = unsafe { std::slice::from_raw_parts(data, size) };
     let mut runs = runs(space);
 
-    unsafe { ffi::lumen_tpu_profiler_free() };
+    unsafe { lumen_tpu_profiler_free() };
 
     let ran: Vec<_> = launches
         .into_iter()
