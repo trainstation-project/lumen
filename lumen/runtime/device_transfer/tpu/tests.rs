@@ -56,7 +56,12 @@ fn a_tpu_tensor_copies_to_the_host() {
     let t = unsafe { Tensor::empty(&[64, 3], options) };
     let host = t.to(Device::Cpu(0));
     assert_eq!(host.shape(), &[64, 3]);
+
+    // The copy is its raw device bytes untiled.
+    let layout = crate::device::tpu::layout::Layout::new(DType::F32, &[64, 3]).unwrap();
     let ptr = NonNull::new(t.data_ptr()).unwrap();
+    let mut untiled = vec![0u8; 64 * 3 * 4];
+    layout.untile(&read(ptr, layout.bytes()), &mut untiled);
 
     let bytes: Vec<u8> = host
         .to_vec::<f32>()
@@ -64,5 +69,5 @@ fn a_tpu_tensor_copies_to_the_host() {
         .flat_map(|x| x.to_ne_bytes())
         .collect();
 
-    assert_eq!(bytes, read(ptr, 64 * 3 * 4));
+    assert_eq!(bytes, untiled);
 }

@@ -101,12 +101,15 @@ impl Launch for Tpu {
         });
 
         let batched = BATCHES.with(|b| match b.borrow_mut().last_mut() {
-            Some((i, launches)) if *i == index => match host.is_empty() {
+            Some(open) if open.index == index => match host.is_empty() {
                 true => {
-                    launches.push(lowered);
+                    open.launches.push(lowered);
                     Ok(None)
                 }
-                false => Ok(Some((std::mem::take(launches), lowered))),
+                false => {
+                    open.split = true;
+                    Ok(Some((std::mem::take(&mut open.launches), lowered)))
+                }
             },
             _ => Err(Box::new(lowered)),
         });
@@ -115,9 +118,9 @@ impl Launch for Tpu {
             Ok(None) => Ok(()),
             Ok(Some((before, lowered))) => {
                 run(index, &before, &[])?;
-                run(index, std::slice::from_ref(&lowered), host)
+                run(index, std::slice::from_ref(&lowered), host).map(drop)
             }
-            Err(lowered) => run(index, std::slice::from_ref(&*lowered), host),
+            Err(lowered) => run(index, std::slice::from_ref(&*lowered), host).map(drop),
         }
     }
 }
@@ -841,10 +844,41 @@ fn compiled(
     Ok(Executable(executable))
 }
 
-/// Runs `launches` as one executable on device `index`, with `host` bytes as extra rows.
-pub(crate) fn run(index: usize, launches: &[Lowered], host: &[u8]) -> Result<(), String> {
+/// A program as it ran: its executable, its buffers (the written ones first) and how many it writes, and its
+/// scalars; running it again with buffers of the same sizes is `execute`.
+pub(crate) struct Assembled {
+    executable: Executable,
+    pub(crate) buffers: Vec<Arc<crate::allocator::tpu::Buffer>>,
+    written: usize,
+    scalars: Vec<i32>,
+}
+
+impl Assembled {
+    /// Runs it on device `index` with `buffers` in place of its own: the same sizes, in its order.
+    pub(crate) fn execute(
+        &self,
+        index: usize,
+        buffers: &[&Arc<crate::allocator::tpu::Buffer>],
+    ) -> Result<(), String> {
+        execute(
+            index,
+            self.executable,
+            (buffers, self.written),
+            &self.scalars,
+            &[],
+        )
+    }
+}
+
+/// Runs `launches` as one executable on device `index`, with `host` bytes as extra rows; the program it ran, if
+/// any.
+pub(crate) fn run(
+    index: usize,
+    launches: &[Lowered],
+    host: &[u8],
+) -> Result<Option<Assembled>, String> {
     if launches.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
 
     let what = || {
@@ -911,7 +945,26 @@ pub(crate) fn run(index: usize, launches: &[Lowered], host: &[u8]) -> Result<(),
         .collect();
 
     crate::profiler::tpu::ran(index, launches.len());
+    execute(index, executable, (&buffers, written), &scalars, host)
+        .map_err(|e| format!("{}: {e}", what()))?;
 
+    Ok(Some(Assembled {
+        executable,
+        buffers: buffers.into_iter().cloned().collect(),
+        written,
+        scalars,
+    }))
+}
+
+/// Runs `executable` on device `index` with `buffers`, the first `written` of them donated, `scalars` and `host`
+/// bytes.
+fn execute(
+    index: usize,
+    executable: Executable,
+    (buffers, written): (&[&Arc<crate::allocator::tpu::Buffer>], usize),
+    scalars: &[i32],
+    host: &[u8],
+) -> Result<(), String> {
     // Hold each handle (locked in address order, so runs can't deadlock) through the run, until a written one's
     // result takes its place.
     let mut by_address: Vec<usize> = (0..buffers.len()).collect();
@@ -944,7 +997,7 @@ pub(crate) fn run(index: usize, launches: &[Lowered], host: &[u8]) -> Result<(),
     }
 
     if failed != 0 {
-        return Err(format!("{}: {}", what(), error()));
+        return Err(error());
     }
 
     // Donation writes each result where its buffer was.

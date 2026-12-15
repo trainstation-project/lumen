@@ -5,7 +5,7 @@ use std::cell::RefCell;
 
 use super::Stream;
 use crate::device::tpu::{error, ffi};
-use crate::runtime::kernel::tpu::{Lowered, run};
+use crate::runtime::kernel::tpu::{Assembled, Lowered, run};
 
 /// lumen's stream on TPU device `index`.
 pub struct TpuStream {
@@ -35,9 +35,17 @@ pub(crate) fn wait(index: usize) -> Result<(), String> {
     }
 }
 
-// Per thread, the stack of open batches: device index and the launches collected so far.
+/// An open batch: its device, the launches collected so far, and whether some already ran (a flush, or a launch
+/// with host data), so the batch is more than one program.
+pub(crate) struct Open {
+    pub(crate) index: usize,
+    pub(crate) launches: Vec<Lowered>,
+    pub(crate) split: bool,
+}
+
+// Per thread, the stack of open batches.
 thread_local! {
-    pub(crate) static BATCHES: RefCell<Vec<(usize, Vec<Lowered>)>> = const { RefCell::new(Vec::new()) };
+    pub(crate) static BATCHES: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Collects TPU launches on one device so they run as a single executable; dropping it unrun
@@ -50,29 +58,36 @@ pub(crate) struct Batch {
 impl Batch {
     /// Opens a batch on device `index`.
     pub(crate) fn new(index: usize) -> Batch {
-        BATCHES.with(|b| b.borrow_mut().push((index, Vec::new())));
+        BATCHES.with(|b| {
+            b.borrow_mut().push(Open {
+                index,
+                launches: Vec::new(),
+                split: false,
+            })
+        });
         Batch { ran: false }
     }
 
-    /// Runs every launch collected in the batch.
-    pub(crate) fn run(mut self) -> Result<(), String> {
+    /// Runs every launch collected in the batch; the program it ran when the batch was that one program.
+    pub(crate) fn run(mut self) -> Result<Option<Assembled>, String> {
         self.ran = true;
-        let (index, launches) = BATCHES.with(|b| b.borrow_mut().pop()).expect("a batch");
-        run(index, &launches, &[])
+        let open = BATCHES.with(|b| b.borrow_mut().pop()).expect("a batch");
+        let assembled = run(open.index, &open.launches, &[])?;
+        Ok(assembled.filter(|_| !open.split))
     }
 }
 
 /// Runs the launches pending in the innermost batch now, when it is on device `index`.
 pub(crate) fn flush(index: usize) -> Result<(), String> {
     let pending = BATCHES.with(|b| match b.borrow_mut().last_mut() {
-        Some((i, launches)) if *i == index => std::mem::take(launches),
+        Some(open) if open.index == index && !open.launches.is_empty() => {
+            open.split = true;
+            std::mem::take(&mut open.launches)
+        }
         _ => Vec::new(),
     });
 
-    match pending.is_empty() {
-        true => Ok(()),
-        false => run(index, &pending, &[]),
-    }
+    run(index, &pending, &[]).map(drop)
 }
 
 impl Drop for Batch {

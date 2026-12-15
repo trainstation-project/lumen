@@ -1,9 +1,6 @@
-//! Tests of `Device::allocator` across devices; each backend's own tests live in its folder.
-
 use crate::Device;
 use crate::allocator::ALIGNMENT;
 
-/// Runs `test` on every available device, holding the TPU so other TPU tests don't share it.
 fn each_device(test: impl Fn(Device)) {
     #[cfg(lumen_tpu_linked)]
     let _one = crate::device::tpu::ONE_AT_A_TIME
@@ -23,7 +20,6 @@ fn each_device(test: impl Fn(Device)) {
     }
 }
 
-/// `Device::allocator` returns the same allocator for repeated calls on every available device.
 #[test]
 fn every_device_has_one_shared_allocator() {
     each_device(|device| {
@@ -33,7 +29,6 @@ fn every_device_has_one_shared_allocator() {
     });
 }
 
-/// Every device's allocations start at the alignment they ask for.
 #[test]
 fn allocations_are_aligned() {
     each_device(|device| {
@@ -52,7 +47,6 @@ fn allocations_are_aligned() {
     });
 }
 
-/// Missing CUDA, MPS or out-of-range devices yield an error instead of an allocator.
 #[test]
 fn unavailable_devices_are_reported() {
     if !cfg!(lumen_cuda_linked) {

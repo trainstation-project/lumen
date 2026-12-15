@@ -448,7 +448,17 @@ impl<S: Step + Clone> DevicePlan<S> {
             viewed: false,
         };
 
-        S::batched(device, &mut || {
+        // A plan of only device kernels on contiguous tensors may run again as its last run did.
+        let custom = self
+            .steps
+            .iter()
+            .any(|s| matches!(s.primitive, Primitive::CustomCall { .. }));
+
+        let tensors: Vec<&Tensor> = inputs.iter().chain(outputs).chain([workspace]).collect();
+        let contiguous = tensors.iter().all(|t| t.is_contiguous());
+        let replay = (!custom && contiguous).then_some((self.replay(), tensors.as_slice()));
+
+        S::batched(device, replay, &mut || {
             for (at, step) in self.steps.iter().enumerate() {
                 crate::profiler::launched::step(at, step.label);
 

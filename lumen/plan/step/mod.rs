@@ -213,12 +213,17 @@ pub trait Step: Deref<Target = StepBase> + DerefMut + fmt::Debug + Send + Sync {
         Self: Sized;
 
     /// Runs `run`, which launches every step of a plan on `device`; a device that batches launches runs the
-    /// batch after it.
-    fn batched(device: Device, run: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String>
+    /// batch after it, and with `replay` (the plan's record and the tensors it runs on: its inputs, outputs and
+    /// workspace) may instead run the batch it recorded last time, on these tensors.
+    fn batched(
+        device: Device,
+        replay: Option<(&crate::plan::Replay, &[&Tensor])>,
+        run: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<(), String>
     where
         Self: Sized,
     {
-        let _ = device;
+        let _ = (device, replay);
         run()
     }
 
