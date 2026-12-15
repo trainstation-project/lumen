@@ -117,6 +117,7 @@ int lumen_tpu_run(void *executable,
                   size_t count,
                   const void *host,
                   size_t nbytes,
+                  size_t lanes,
                   void **buffers,
                   size_t num_buffers,
                   size_t num_written) {
@@ -139,7 +140,7 @@ int lumen_tpu_run(void *executable,
         free(results);
         return 1;
     }
-    int64_t rows[3] = {(int64_t)(nbytes / ROW), 1, ROW / 4};
+    int64_t rows[3] = {(int64_t)(nbytes / (lanes * 4)), 1, (int64_t)lanes};
     if (nbytes && !(args[num_args++] = upload(index, host, PJRT_Buffer_Type_U32, rows, 3))) {
         if (owned) {
             lumen_tpu_free(args[0]);

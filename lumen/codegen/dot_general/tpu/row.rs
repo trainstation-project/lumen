@@ -10,9 +10,6 @@ use crate::device::tpu::layout::Layout;
 use crate::graph::{Graph, Primitive, Var};
 use crate::plan::StepBase;
 
-/// VMEM budget, in bytes, a GEMM-row block may use.
-const VMEM: usize = 88 << 20;
-
 /// Most output rows one block holds.
 const ROWS: usize = 1024;
 
@@ -137,10 +134,12 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Kernel, String> {
         .collect();
 
     // Prefer the largest row block, trying smaller K blocks before a smaller row block.
+    let vmem = crate::device::tpu::chip::chip().gemm_vmem();
+
     let (bm, bk) = candidates(ROWS)
         .into_iter()
         .flat_map(|bm| ks.iter().map(move |&bk| (bm, bk)))
-        .find(|&(bm, bk)| footprint(bm, bk) <= VMEM)
+        .find(|&(bm, bk)| footprint(bm, bk) <= vmem)
         .ok_or_else(|| {
             failed(&format!(
                 "{height} rows of {n} have no block of whole tiles in VMEM"

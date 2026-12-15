@@ -1,6 +1,6 @@
 //! TPU's answers to the `place_concats` and `concats` passes: which producers write a concatenation's slots.
 
-use crate::codegen::devices::tpu::LANES;
+use crate::device::tpu::layout::lanes;
 use crate::graph::{Graph, Node, Primitive};
 use crate::graph_compiler::device::{DeviceModule, Tpu};
 
@@ -24,7 +24,7 @@ pub(crate) fn slot_writes(graph: &Graph, concat: &Node, k: usize, producer: &Nod
     };
 
     dimension + 1 == graph.type_of(concat.output).shape.len()
-        && graph.type_of(concat.inputs[k]).shape[dimension].is_multiple_of(LANES)
+        && graph.type_of(concat.inputs[k]).shape[dimension].is_multiple_of(lanes())
         && writes
 }
 

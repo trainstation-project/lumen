@@ -1,5 +1,8 @@
 from typing import Any, Sequence
 
+LANES: int
+SUBLANES: int
+
 class Kernel:
     """A TPU kernel being traced (``lumen.kernels.pallas``): its values are traced
     tensors of it, its refs ``lumen.kernels.pallas.Ref``s (``lumen/kernels/pallas/``)."""

@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 use super::{Block, Kernel, Node, Op, Space, Type, Var};
+use crate::device::tpu::layout::row;
 use crate::graph::{Primitive, TensorType};
 use crate::tensor::dtype::{f8e4m3b11fnuz, f8e4m3fn, f8e5m2};
 use crate::{DType, Scalar};
@@ -429,13 +430,13 @@ impl Emitter<'_> {
                     false => sliced,
                 }
             }
-            // A view at memory row `row`: rows are 4096 bits, so its element offset is row * 4096 / bits.
+            // A view at memory row `row`: rows are `ROW` bytes, so its element offset is row * ROW * 8 / bits.
             Op::View => {
                 let Type::View(t, _) = self.ty(node.outputs[0]) else {
                     unreachable!("a view's type")
                 };
 
-                let per_row = 4096 / stored_bits(t.dtype);
+                let per_row = row() * 8 / stored_bits(t.dtype);
                 let k = self.i32(per_row);
                 let at = self.op("arith.muli", &[(&ins[1].0, "i32".into()), (&k, "i32".into())], OVERFLOW, &["i32".into()]);
                 let attrs = format!("multiple = {per_row} : i32");

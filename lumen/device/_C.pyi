@@ -21,8 +21,23 @@ class _DeviceModule(Protocol):
     def is_available(self) -> bool: ...
     def synchronize(self, device: DeviceLike | None = None) -> None: ...
 
+class _TpuDeviceProperties:
+    """What a TPU is (``lumen.tpu.get_device_properties``, PyTorch's ``torch.cuda.get_device_properties``)."""
+
+    name: str
+    total_memory: int
+    vmem: int
+    sparse_cores: int
+    sparse_subcores: int
+    lanes: int
+    sublanes: int
+
+class _TpuModule(_DeviceModule):
+    def get_device_properties(self, device: DeviceLike | int | None = None) -> _TpuDeviceProperties:
+        """The properties of TPU ``device``, the first TPU by default."""
+
 cpu: _DeviceModule
 cuda: _DeviceModule
 meta: _DeviceModule
 mps: _DeviceModule
-tpu: _DeviceModule
+tpu: _TpuModule

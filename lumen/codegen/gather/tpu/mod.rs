@@ -5,16 +5,14 @@ use crate::codegen::devices::tpu::Tpu;
 use crate::codegen::devices::tpu::{Kernel, Pallas, Rows};
 use crate::codegen::dot_general::tpu::block;
 use crate::device::tpu::layout::Layout;
+use crate::device::tpu::layout::lanes;
 use crate::graph::Primitive;
 use crate::plan::StepBase;
 use crate::plan::TpuStep;
 use crate::plan::step::tpu::Pointers;
 use crate::runtime::kernel::Launch as _;
-use crate::runtime::kernel::tpu::{Indices, SPARSE_CORE_MESH, SparseCore, Values};
+use crate::runtime::kernel::tpu::{Indices, SparseCore, Values};
 use crate::runtime::kernel::tpu::{Operand, TpuLaunch};
-
-/// TPU lane width.
-const LANES: usize = 128;
 
 /// Most bytes of fetched tiles per output block.
 const BLOCK_BYTES: usize = 8 << 20;
@@ -77,7 +75,7 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Kernel, String> {
 
     let cw = match s {
         s if rw * s <= WINDOW => s,
-        s if s.is_multiple_of(LANES) => LANES,
+        s if s.is_multiple_of(lanes()) => lanes(),
         _ => return failed("a long last dimension of indices not a multiple of 128"),
     };
 
@@ -92,10 +90,10 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Kernel, String> {
         }
     };
 
-    let cap = (BLOCK_BYTES / (bm * tile * 4)).max(LANES);
+    let cap = (BLOCK_BYTES / (bm * tile * 4)).max(lanes());
 
-    let bn = block(width, LANES, cap)
-        .filter(|&b| b == width || b.is_multiple_of(LANES))
+    let bn = block(width, lanes(), cap)
+        .filter(|&b| b == width || b.is_multiple_of(lanes()))
         .ok_or_else(|| format!("gather on TPU: {width} columns have no block of whole tiles"))?;
 
     let spec = format!(
@@ -164,8 +162,10 @@ pub(crate) fn take_along_axis(step: &StepBase) -> Result<Kernel, String> {
         _ => "outer",
     };
 
+    let lane_width = lanes();
+
     let spec = format!(
-        "\"kind\": \"{kind}\", \"dtype\": \"{}\", \"x\": [{}, {}, {}], \"idx\": [{}, {}, {}], \"lead\": {lead:?}, \"strides\": {strides:?}, \"bm\": {}, \"bn\": {LANES}, \"tile\": {}, \"axis\": {axis}, \"n\": {}",
+        "\"kind\": \"{kind}\", \"dtype\": \"{}\", \"x\": [{}, {}, {}], \"idx\": [{}, {}, {}], \"lead\": {lead:?}, \"strides\": {strides:?}, \"bm\": {}, \"bn\": {lane_width}, \"tile\": {}, \"axis\": {axis}, \"n\": {}",
         x.dtype.full_name(),
         xv.0,
         xv.1,
@@ -199,15 +199,20 @@ pub(crate) fn sparse_core(
 ) -> Result<bool, String> {
     checked(step)?;
 
+    // A chip without SparseCores runs it on the TensorCore.
+    let Some(mesh) = crate::device::tpu::chip::chip().sparse_core else {
+        return Ok(false);
+    };
+
     let (table, ids) = (&step.inputs[0].1, &step.inputs[1].1);
     let width = table.shape[1];
 
     let words = match table.dtype.bits() {
-        32 if width.is_multiple_of(LANES) => width,
+        32 if width.is_multiple_of(lanes()) => width,
         _ => return Ok(false),
     };
 
-    let column = words / LANES;
+    let column = words / lanes();
     // The SparseCore views the table's and the output's buffers as rows `width` wide: each a whole number of tiles
     // of those rows, the table and output starting at one.
     let operands = [inputs[1].clone(), inputs[0].clone(), output.clone()];
@@ -233,7 +238,7 @@ pub(crate) fn sparse_core(
     // A chunk of `k` rows is written whole into the output's view, so it fits there.
     let Some(k) = [256, 128, 64, 32, 16, 8]
         .into_iter()
-        .find(|k| k * words * 4 <= SPARSE_CORE_CHUNK && *k <= out.rows() * LANES / words)
+        .find(|k| k * words * 4 <= SPARSE_CORE_CHUNK && *k <= out.rows() * lanes() / words)
     else {
         return Ok(false);
     };
@@ -242,7 +247,7 @@ pub(crate) fn sparse_core(
         true => String::new(),
         false => format!(
             ", \"table_rows_of_view\": {}",
-            table_buffer.rows() * LANES / words
+            table_buffer.rows() * lanes() / words
         ),
     };
 
@@ -250,12 +255,12 @@ pub(crate) fn sparse_core(
     let s = ids.shape[ids.shape.len() - 1];
     // Indices map to consecutive output rows unless padding of a ragged last index dim breaks that.
     let linear = n == s || s.is_multiple_of(8);
-    let workers = SPARSE_CORE_MESH[0] * SPARSE_CORE_MESH[1];
+    let workers = mesh[0] * mesh[1];
     let count = n.next_multiple_of(k * workers);
 
     let spec = format!(
-        "\"sparse_core\": true, \"rows_of_view\": {}, \"width\": {words}, \"count\": {count}, \"k\": {k}, \"n\": {n}, \"linear\": {linear}, \"scalars\": 3, \"out\": 2, \"mesh\": {SPARSE_CORE_MESH:?}{table_view}",
-        out.rows() * LANES / words
+        "\"sparse_core\": true, \"rows_of_view\": {}, \"width\": {words}, \"count\": {count}, \"k\": {k}, \"n\": {n}, \"linear\": {linear}, \"scalars\": 3, \"out\": 2, \"mesh\": {mesh:?}{table_view}",
+        out.rows() * lanes() / words
     );
 
     let mut indices = vec![Indices {

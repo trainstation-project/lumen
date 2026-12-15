@@ -40,7 +40,9 @@ impl super::canonicalize::DotLayouts for Tpu {
 /// TPU fuses matmuls with their slices, stacked lhs and epilogues, in whole vector lanes, a producer writing a
 /// concatenation's slot as `place_concats::tpu::slot_writes` accepts.
 impl super::fuse::FusesDots for Tpu {
-    const LANES: usize = crate::codegen::devices::tpu::LANES;
+    fn lanes() -> usize {
+        crate::device::tpu::layout::lanes()
+    }
 
     /// `place_concats::tpu::slot_writes`.
     fn slot_writes(

@@ -3,11 +3,11 @@
 #[cfg(test)]
 mod tests;
 
-use crate::allocator::tpu::ROW;
 use crate::allocator::tpu::buffer::Buffer;
 use crate::codegen::devices::tpu::Tpu;
 use crate::device::Device;
 use crate::device::tpu::error;
+use crate::device::tpu::layout::row;
 use crate::device::tpu::layout::{Layout, alignment};
 use crate::graph::TensorType;
 use crate::runtime::kernel::Launch as _;
@@ -45,7 +45,7 @@ pub(super) fn copy_h2d_all(index: usize, srcs: &[&Tensor], types: &[&TensorType]
     }
 
     let mut at = Vec::with_capacity(srcs.len());
-    let (mut end, mut most): (usize, usize) = (0, ROW);
+    let (mut end, mut most): (usize, usize) = (0, row());
 
     for ty in types {
         let align = alignment(ty.dtype, &ty.shape);
@@ -58,7 +58,7 @@ pub(super) fn copy_h2d_all(index: usize, srcs: &[&Tensor], types: &[&TensorType]
         most = most.max(align);
     }
 
-    let mut host = vec![0u8; end.next_multiple_of(ROW)];
+    let mut host = vec![0u8; end.next_multiple_of(row())];
 
     for ((src, ty), &start) in srcs.iter().zip(types).zip(&at) {
         let layout = Layout::new(ty.dtype, &ty.shape).unwrap_or_else(|e| panic!("{e}"));
@@ -87,7 +87,7 @@ fn copy_tiled(dst: &Tensor, host: &[u8]) {
     };
 
     let nbytes = host.len();
-    debug_assert!(host.len().is_multiple_of(ROW));
+    debug_assert!(host.len().is_multiple_of(row()));
 
     let launched = TpuLaunch {
         device: index,
@@ -116,7 +116,7 @@ pub(super) fn copy_d2d(dst: &Tensor, src: &Tensor) {
         unreachable!("the TPU copy kernel runs on TPU tensors")
     };
 
-    let rows = layout(dst).bytes().div_ceil(ROW);
+    let rows = layout(dst).bytes().div_ceil(row());
 
     let launched = TpuLaunch {
         device: index,
@@ -166,7 +166,7 @@ pub(super) fn copy_d2h(dst: &Tensor, src: &Tensor) {
 
 /// Copies `dst.len()` bytes at byte `offset` of `buffer` into `dst`.
 fn copy_to_host(buffer: &Buffer, offset: usize, dst: &mut [u8]) -> Result<(), String> {
-    let size = buffer.rows() * ROW;
+    let size = buffer.rows() * row();
 
     if offset.checked_add(dst.len()).is_none_or(|end| end > size) {
         return Err(format!(

@@ -13,15 +13,14 @@ use crate::codegen::dynamic_slice::DynamicSliceCodegen;
 #[cfg(lumen_tpu_linked)]
 use crate::device::tpu::layout::Layout;
 #[cfg(lumen_tpu_linked)]
+use crate::device::tpu::layout::lanes;
+#[cfg(lumen_tpu_linked)]
 use crate::graph::{Graph, Primitive, TensorType};
 #[cfg(lumen_tpu_linked)]
 use crate::plan::StepBase;
 #[cfg(lumen_tpu_linked)]
 use crate::tensor::scalar::Scalar;
 
-/// Lane width of a TPU tile.
-#[cfg(lumen_tpu_linked)]
-const LANES: usize = 128;
 /// Element budget for one staged `bm` x `bn` piece of an aligned update.
 #[cfg(lumen_tpu_linked)]
 const STAGED: usize = 1 << 20;
@@ -34,10 +33,6 @@ const COPY_BYTES: usize = 2 << 20;
 /// Updates kept in flight when each update fits in one block.
 #[cfg(lumen_tpu_linked)]
 const DEPTH: usize = 8;
-
-/// Most bytes of the output region all updates touch that may be kept in VMEM.
-#[cfg(lumen_tpu_linked)]
-const RESIDENT: usize = 48 << 20;
 
 /// The constant starts of the updates in `updates` fusion `body`, clamped into range, each update's after
 /// the one before.
@@ -106,16 +101,16 @@ fn program(
     let tile = layout.rows;
     let (rows, cols) = (operand.shape[rank - 2], operand.shape[rank - 1]);
     let (ur, uc) = (update.shape[rank - 2], update.shape[rank - 1]);
-    let (rp, cp) = (rows.div_ceil(tile) * tile, cols.div_ceil(LANES) * LANES);
-    let (urp, ucp) = (ur.div_ceil(tile) * tile, uc.div_ceil(LANES) * LANES);
-    let bn = block(ucp, LANES, (STAGED / tile).max(LANES)).unwrap_or(LANES);
+    let (rp, cp) = (rows.div_ceil(tile) * tile, cols.div_ceil(lanes()) * lanes());
+    let (urp, ucp) = (ur.div_ceil(tile) * tile, uc.div_ceil(lanes()) * lanes());
+    let bn = block(ucp, lanes(), (STAGED / tile).max(lanes())).unwrap_or(lanes());
     let bm = block(urp, tile, (STAGED / bn / tile * tile).max(tile)).unwrap_or(tile);
     let single = update.shape[..rank - 2].iter().product::<usize>() == 1 && urp == bm && ucp == bn;
 
     // An unaligned window spans one extra lane block unless the update covers every column.
     let width = match uc == cols {
         true => ucp,
-        false => (ucp + LANES).min(cp),
+        false => (ucp + lanes()).min(cp),
     };
 
     let gm = match single {
@@ -124,7 +119,8 @@ fn program(
     };
 
     // Whether the update's last two dims end on tile boundaries (or at the operand's edges).
-    let whole = (ur.is_multiple_of(tile) || ur == rows) && (uc.is_multiple_of(LANES) || uc == cols);
+    let whole =
+        (ur.is_multiple_of(tile) || ur == rows) && (uc.is_multiple_of(lanes()) || uc == cols);
 
     // Tile-aligned window each constant-start update writes, per dim as (start, end).
     let windows: Vec<Vec<(usize, usize)>> = fixed
@@ -138,10 +134,10 @@ fn program(
                 .map(|d| (at[d], at[d] + update.shape[d]))
                 .collect();
 
-            match whole && r0.is_multiple_of(tile) && c0.is_multiple_of(LANES) {
+            match whole && r0.is_multiple_of(tile) && c0.is_multiple_of(lanes()) {
                 true => ranges.extend([(r0, r0 + urp), (c0, c0 + ucp)]),
                 false => {
-                    let (a, b) = (r0 / tile * tile, (c0 / LANES * LANES).min(cp - width));
+                    let (a, b) = (r0 / tile * tile, (c0 / lanes() * lanes()).min(cp - width));
                     ranges.extend([(a, a + urp + tile), (b, b + width)]);
                 }
             }
@@ -171,7 +167,7 @@ fn program(
     let aligned = whole
         && starts_of.iter().all(|at| {
             (at[rank - 2] as usize).is_multiple_of(tile)
-                && (at[rank - 1] as usize).is_multiple_of(LANES)
+                && (at[rank - 1] as usize).is_multiple_of(lanes())
         });
 
     let lone_update = update.shape[..rank - 2].iter().product::<usize>() == 1;
@@ -197,7 +193,8 @@ fn program(
             let covered =
                 direct && !ordered && windows.len() * urp * ucp == (bottom - top) * (right - left);
 
-            (bytes <= RESIDENT).then_some((top, bottom, left, right, slab, covered))
+            (bytes <= crate::device::tpu::chip::chip().vmem * 3 / 8)
+                .then_some((top, bottom, left, right, slab, covered))
         }
         false => None,
     };
@@ -309,20 +306,20 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Option<Kernel>, String> {
             let n = operand.shape[0];
             let rows = Layout::new(operand.dtype, &[1, 1])?.rows;
 
-            if update.shape != [1] || !n.is_multiple_of(LANES * rows) {
+            if update.shape != [1] || !n.is_multiple_of(lanes() * rows) {
                 return failed(
                     "a dynamic_update_slice of a vector other than one element into whole tiles",
                 );
             }
 
-            let tiles = TensorType::new(operand.dtype, &[n / LANES, LANES]);
+            let tiles = TensorType::new(operand.dtype, &[n / lanes(), lanes()]);
             let one = TensorType::new(update.dtype, &[1, 1]);
 
             let fixed: Option<Vec<i32>> = match primitive {
                 Primitive::Fusion { body, .. } => Some(
                     starts(body, operand, update)
                         .into_iter()
-                        .flat_map(|s| [s / LANES as i32, s % LANES as i32])
+                        .flat_map(|s| [s / lanes() as i32, s % lanes() as i32])
                         .collect(),
                 ),
                 _ => None,

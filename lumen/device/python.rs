@@ -229,15 +229,101 @@ fn device_module<'py>(py: Python<'py>, kind: &'static str) -> PyResult<Bound<'py
     Ok(m)
 }
 
+/// What a TPU is (`lumen.tpu.get_device_properties`, PyTorch's `torch.cuda.get_device_properties`).
+#[pyclass(name = "_TpuDeviceProperties", module = "lumen", frozen, get_all)]
+struct PyTpuProperties {
+    /// PJRT's name for the TPU, as `"TPU v6 lite"`.
+    name: &'static str,
+    /// HBM bytes.
+    total_memory: usize,
+    /// VMEM bytes of a TensorCore.
+    vmem: usize,
+    /// SparseCores, and vector subcores each; 0 without SparseCores.
+    sparse_cores: usize,
+    sparse_subcores: usize,
+    /// The tile every TPU shares: its 32-bit lanes and sublanes.
+    lanes: usize,
+    sublanes: usize,
+}
+
+#[pymethods]
+impl PyTpuProperties {
+    /// As `_TpuDeviceProperties(name='TPU v6 lite', total_memory=31.25GiB, vmem=128MiB, ...)`.
+    fn __repr__(&self) -> String {
+        format!(
+            "_TpuDeviceProperties(name='{}', total_memory={:.2}GiB, vmem={}MiB, sparse_cores={}, sparse_subcores={}, \
+             lanes={}, sublanes={})",
+            self.name,
+            self.total_memory as f64 / f64::from(1 << 30),
+            self.vmem >> 20,
+            self.sparse_cores,
+            self.sparse_subcores,
+            self.lanes,
+            self.sublanes
+        )
+    }
+}
+
+/// `lumen.tpu.get_device_properties(device=None)`: the properties of TPU `device` (index, `"tpu:i"` or a
+/// `lumen.device`; the first TPU by default).
+fn tpu_properties(device: Option<&Bound<'_, PyAny>>) -> PyResult<PyTpuProperties> {
+    let index = match device {
+        None => 0,
+        Some(d) if d.is_none() => 0,
+        Some(d) => match d.extract::<usize>() {
+            Ok(i) => i,
+            Err(_) => match parse_device(Some(d))? {
+                core::Device::Tpu(i) => i,
+                other => {
+                    return Err(PyValueError::new_err(format!(
+                        "tpu.get_device_properties: {other} is not a tpu device"
+                    )));
+                }
+            },
+        },
+    };
+
+    let p = core::device::tpu::chip::properties(index).map_err(PyRuntimeError::new_err)?;
+
+    Ok(PyTpuProperties {
+        name: p.name,
+        total_memory: p.total_memory,
+        vmem: p.vmem,
+        sparse_cores: p.sparse_core[0],
+        sparse_subcores: p.sparse_core[1],
+        lanes: p.lanes,
+        sublanes: p.sublanes,
+    })
+}
+
 /// Registers the device class and each device-type submodule (also in `sys.modules`) on `m`.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let modules = m.py().import("sys")?.getattr("modules")?;
 
     for kind in ["cpu", "cuda", "meta", "mps", "tpu"] {
         let sub = device_module(m.py(), kind)?;
+
+        if kind == "tpu" {
+            use pyo3::types::{PyCFunction, PyDict, PyTuple};
+
+            sub.add_function(PyCFunction::new_closure(
+                m.py(),
+                Some(c"get_device_properties"),
+                None,
+                |args: &Bound<'_, PyTuple>, kwargs: Option<&Bound<'_, PyDict>>| {
+                    let given = match kwargs {
+                        Some(k) => k.get_item("device")?,
+                        None => None,
+                    };
+                    tpu_properties(given.or(args.get_item(0).ok()).as_ref())
+                },
+            )?)?;
+        }
+
         modules.set_item(sub.name()?, &sub)?;
         m.add(kind, sub)?;
     }
 
+    m.add_class::<PyTpuProperties>()?;
     m.add_class::<PyDevice>()
 }

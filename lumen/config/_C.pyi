@@ -7,6 +7,7 @@ class Config:
     """Process-wide runtime settings; use the ``lumen.config`` instance."""
 
     static_allocator_bytes: int
+    tpu_kind: str | None
 
     @property
     def compiler(self) -> CompilerConfig: ...

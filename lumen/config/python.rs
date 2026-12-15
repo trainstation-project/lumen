@@ -1,4 +1,4 @@
-//! The `lumen.config` Python object: allocator size and the compiler's config.
+//! The `lumen.config` Python object: allocator size, the TPU planned for, and the compiler's config.
 
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -22,6 +22,19 @@ impl Config {
     #[setter]
     fn set_static_allocator_bytes(&self, nbytes: usize) {
         core::allocator::config::set_static_allocator_bytes(nbytes);
+    }
+
+    /// PJRT's name for the TPU lumen plans kernels for (`device::tpu::chip`): the attached one unless set.
+    #[getter]
+    fn tpu_kind(&self) -> &'static str {
+        core::device::tpu::chip::kind()
+    }
+
+    /// Plans TPU kernels for the TPU PJRT calls `kind`, or with `None` the attached one; kernels compiled before keep
+    /// their sizes.
+    #[setter]
+    fn set_tpu_kind(&self, kind: Option<&str>) {
+        core::device::tpu::chip::set_kind(kind);
     }
 
     /// The compiler's settings, every device's compiler reading them.

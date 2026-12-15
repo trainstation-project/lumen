@@ -185,10 +185,6 @@ pub(crate) fn codegen(plan: CpuPlan, options: &Options) -> Result<TpuPlan, Strin
     Ok(plan)
 }
 
-/// Bytes a carried window may take: it lives outside both kernels' scoped VMEM (`runtime::kernel::tpu`'s
-/// `VMEM_LIMIT`), and a kernel may hold one handed in and one it hands on.
-const CARRIED_BYTES: usize = 12 << 20;
-
 /// Kernels whose one pipeline starts a handed-on copy in its last step (`pallas.handing`), its own blocks all in. A
 /// kernel waits for its copies before it ends, so one starting it at its end (any other) would only wait for it.
 const HANDING: [&str; 2] = [
@@ -220,7 +216,7 @@ fn prefetch(steps: &mut [TpuStep]) {
         };
 
         if writes
-            || bytes > CARRIED_BYTES
+            || bytes > crate::device::tpu::chip::CARRIED_BYTES
             || code.carry_out.is_some()
             || !HANDING.contains(&code.module)
         {

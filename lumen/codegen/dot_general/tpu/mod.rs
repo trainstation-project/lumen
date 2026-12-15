@@ -124,7 +124,7 @@ pub(crate) fn slice_view(
         (start == 0 && size == of) || [start, size, of].iter().all(|v| v.is_multiple_of(unit))
     };
 
-    if !whole(column, n, columns, crate::codegen::devices::tpu::LANES) {
+    if !whole(column, n, columns, crate::device::tpu::layout::lanes()) {
         return None;
     }
 

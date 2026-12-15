@@ -344,9 +344,6 @@ fn gcd(a: usize, b: usize) -> usize {
     }
 }
 
-/// VMEM budget for one dot's blocks, in bytes.
-const VMEM: usize = 88 << 20;
-
 /// VMEM bytes a block choice needs: double-buffered operand and streamed blocks, float32
 /// accumulators when K is split, and float32 operand copies.
 fn footprint(
@@ -573,7 +570,7 @@ pub(crate) fn spec(
             ),
             fetched,
             streamed,
-        ) <= VMEM
+        ) <= crate::device::tpu::chip::chip().gemm_vmem()
         {
             break;
         }

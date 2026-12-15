@@ -331,7 +331,10 @@ impl PyKernel {
     }
 }
 
-/// Registers the `Kernel` class on `m`.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    use crate::device::tpu::layout::{lanes, sublanes};
+
+    m.add("LANES", lanes())?;
+    m.add("SUBLANES", sublanes())?;
     m.add_class::<PyKernel>()
 }

@@ -6,7 +6,7 @@ from lumen.codegen.devices.tpu import computed, pallas
 from lumen.kernels import pallas as pl
 
 # Length of the SMEM row holding a cache update's fetched start row.
-SCALARS = 128
+SCALARS = pallas.LANES
 
 
 def _bits(dtype):

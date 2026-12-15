@@ -2,10 +2,8 @@
 //! grid and picks block sizes every operand can be read in as whole tiles.
 
 use crate::device::tpu::layout::Layout;
+use crate::device::tpu::layout::lanes;
 use crate::graph::{Graph, Primitive, TensorType};
-
-/// Lanes of a TPU vreg: a tiled array's last-dim unit.
-const LANES: usize = 128;
 
 /// Block unit of a rank-1 array, which is tiled in flat chunks.
 const FLAT: usize = 1024;
@@ -186,7 +184,7 @@ fn readable(t: &TensorType, map: &[Dim], blocks: &[usize]) -> bool {
         // Rank-1 arrays are tiled flat; otherwise the last two dims are tiled by lanes and sublane rows.
         let unit = match (rank, rank - k) {
             (1, _) => FLAT,
-            (_, 1) => LANES,
+            (_, 1) => lanes(),
             (_, 2) => layout.rows,
             _ => 1,
         };
@@ -303,7 +301,7 @@ pub(crate) fn plan(body: &Graph, window: usize) -> Result<Plan, String> {
             'search: for lead in &leads {
                 let size: usize = lead.iter().product();
 
-                for bn in candidates(n, LANES, 2048) {
+                for bn in candidates(n, lanes(), 2048) {
                     for &bm in &rows {
                         let mut blocks = lead.clone();
                         blocks.extend([bm, bn]);

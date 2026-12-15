@@ -6,7 +6,7 @@ import lumen.functional as F
 from lumen.codegen.devices.tpu import pallas
 from lumen.kernels import pallas as pl
 
-LANES = 128
+LANES = pallas.LANES
 
 # Finite stand-in for -inf, so masked rows keep finite maxima and exp differences.
 MASK = -0.7 * 3.4028234663852886e38

@@ -2,11 +2,22 @@
 
 use crate::DType;
 
-/// Byte granularity of untiled (rank 0 and 1) arrays.
-const ROW: usize = 512;
+use super::chip::chip;
 
-/// Matrices at most this many 128-column tiles wide are aligned to whole tile rows.
-const ALIGNED_COLUMNS: usize = 40;
+/// Lanes of the TPU's vector register: a tile's 32-bit columns, and every tiled array's last-dim unit.
+pub(crate) fn lanes() -> usize {
+    chip().lanes
+}
+
+/// Sublanes of the TPU's vector register: a tile's 32-bit rows (a narrower dtype packs `32 / bits` rows into one).
+pub(crate) fn sublanes() -> usize {
+    chip().sublanes
+}
+
+/// Bytes of one row of 32-bit lanes: the unit of TPU buffers, DMAs between them and untiled (rank 0 and 1) arrays.
+pub(crate) fn row() -> usize {
+    lanes() * 4
+}
 
 /// How a tensor of `dtype` and `shape` is stored on a TPU.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,7 +52,7 @@ impl Layout {
             shape: shape.to_vec(),
             dtype,
             stored,
-            rows: 8 * pack,
+            rows: sublanes() * pack,
             pack,
         })
     }
@@ -70,7 +81,7 @@ impl Layout {
         }
 
         let numel: usize = self.shape.iter().product();
-        (numel * bits).div_ceil(8 * ROW) * ROW
+        (numel * bits).div_ceil(8 * row()) * row()
     }
 
     /// Each element's position, in stored values, in row-major order.
@@ -218,18 +229,18 @@ pub fn bytes(dtype: DType, shape: &[usize]) -> Result<usize, String> {
 /// worth of their columns, everything else to `ROW`.
 pub fn alignment(dtype: DType, shape: &[usize]) -> usize {
     let Ok(layout) = Layout::new(dtype, shape) else {
-        return ROW;
+        return row();
     };
 
     if !layout.tiled() {
-        return ROW;
+        return row();
     }
 
     let columns = shape[shape.len() - 1].div_ceil(128);
 
-    match columns <= ALIGNED_COLUMNS {
-        true => 8 * columns * ROW,
-        false => ROW,
+    match columns <= chip().aligned_columns {
+        true => sublanes() * columns * row(),
+        false => row(),
     }
 }
 

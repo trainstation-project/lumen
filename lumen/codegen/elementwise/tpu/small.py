@@ -7,7 +7,7 @@ from lumen.graph.tracing import prims
 from lumen.kernels import pallas as pl
 
 # Length of the SMEM row holding a scalar input.
-SCALARS = 128
+SCALARS = pallas.LANES
 
 
 def program(spec):

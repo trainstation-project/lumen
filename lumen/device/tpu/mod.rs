@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::DeviceBackend;
 use crate::allocator::Allocator;
 
+pub mod chip;
 pub mod layout;
 
 #[cfg(lumen_tpu_linked)]
@@ -12,7 +13,6 @@ unsafe extern "C" {
     fn lumen_tpu_opened() -> i32;
     fn lumen_tpu_device_count() -> i32;
     fn lumen_tpu_error() -> *const std::ffi::c_char;
-    #[cfg(test)]
     fn lumen_tpu_memory(index: i32, in_use: *mut i64, limit: *mut i64) -> i32;
 }
 
@@ -25,7 +25,7 @@ pub(crate) fn error() -> String {
 }
 
 /// The bytes in use and the memory limit of TPU `index`.
-#[cfg(all(test, lumen_tpu_linked))]
+#[cfg(lumen_tpu_linked)]
 pub(crate) fn memory(index: usize) -> Result<(usize, usize), String> {
     let (mut in_use, mut limit) = (0, 0);
 
