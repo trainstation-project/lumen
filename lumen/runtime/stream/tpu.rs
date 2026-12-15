@@ -22,10 +22,7 @@ impl Stream for TpuStream {
 /// Blocks until TPU `index`'s queued work finishes: its last run, which ran after every one before; a no-op when
 /// nothing ran.
 pub(crate) fn wait(index: usize) -> Result<(), String> {
-    let Some(last) = crate::allocator::tpu::allocated(index)
-        .ok()
-        .and_then(|a| a.last())
-    else {
+    let Some(last) = crate::device::tpu::Tpu::allocator_of(index).last() else {
         return Ok(());
     };
 

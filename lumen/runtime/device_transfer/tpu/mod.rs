@@ -5,7 +5,7 @@ mod tests;
 
 use std::ptr::NonNull;
 
-use crate::allocator::tpu::{ROW, allocated};
+use crate::allocator::tpu::ROW;
 use crate::codegen::devices::tpu::Tpu;
 use crate::device::Device;
 use crate::device::tpu::layout::{Layout, alignment};
@@ -157,7 +157,7 @@ pub(super) fn copy_d2h(dst: &Tensor, src: &Tensor) {
 
 /// Copies `dst.len()` bytes at `ptr` on TPU `index` into `dst`.
 fn copy_to_host(index: usize, ptr: NonNull<u8>, dst: &mut [u8]) -> Result<(), String> {
-    let (buffer, offset) = allocated(index)?.find(ptr.as_ptr())?;
+    let (buffer, offset) = crate::device::tpu::Tpu::allocator_of(index).find(ptr.as_ptr())?;
     let size = buffer.rows() * ROW;
 
     if offset.checked_add(dst.len()).is_none_or(|end| end > size) {

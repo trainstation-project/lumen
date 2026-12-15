@@ -776,7 +776,7 @@ pub(crate) struct Lowered {
         Option<crate::graph::TensorType>,
     ),
     /// The buffers it reads and writes, in its parameter order; held until it runs.
-    pub(crate) buffers: Vec<Arc<crate::allocator::tpu::Buffer>>,
+    pub(crate) buffers: Vec<Arc<crate::allocator::tpu::buffer::Buffer>>,
     /// For each of its located pointers, the buffer (its index in `buffers`) it is in.
     pub(crate) at: Vec<usize>,
     /// The buffers it writes (their positions in `buffers`).
@@ -848,7 +848,7 @@ fn compiled(
 /// scalars; running it again with buffers of the same sizes is `execute`.
 pub(crate) struct Assembled {
     executable: Executable,
-    pub(crate) buffers: Vec<Arc<crate::allocator::tpu::Buffer>>,
+    pub(crate) buffers: Vec<Arc<crate::allocator::tpu::buffer::Buffer>>,
     written: usize,
     scalars: Vec<i32>,
 }
@@ -858,7 +858,7 @@ impl Assembled {
     pub(crate) fn execute(
         &self,
         index: usize,
-        buffers: &[&Arc<crate::allocator::tpu::Buffer>],
+        buffers: &[&Arc<crate::allocator::tpu::buffer::Buffer>],
     ) -> Result<(), String> {
         execute(
             index,
@@ -887,7 +887,7 @@ pub(crate) fn run(
     };
 
     // The run's distinct buffers, in first use, and each launch's as indices into them.
-    let mut buffers: Vec<&Arc<crate::allocator::tpu::Buffer>> = Vec::new();
+    let mut buffers: Vec<&Arc<crate::allocator::tpu::buffer::Buffer>> = Vec::new();
 
     let mut of: Vec<Vec<usize>> = launches
         .iter()
@@ -924,7 +924,7 @@ pub(crate) fn run(
         moved[old] = new;
     }
 
-    let buffers: Vec<&Arc<crate::allocator::tpu::Buffer>> =
+    let buffers: Vec<&Arc<crate::allocator::tpu::buffer::Buffer>> =
         order.iter().map(|&b| buffers[b]).collect();
 
     for of in &mut of {
@@ -961,7 +961,7 @@ pub(crate) fn run(
 fn execute(
     index: usize,
     executable: Executable,
-    (buffers, written): (&[&Arc<crate::allocator::tpu::Buffer>], usize),
+    (buffers, written): (&[&Arc<crate::allocator::tpu::buffer::Buffer>], usize),
     scalars: &[i32],
     host: &[u8],
 ) -> Result<(), String> {
@@ -1000,19 +1000,10 @@ fn execute(
         return Err(error());
     }
 
-    // Donation writes each result where its buffer was.
-    for (b, &handle) in buffers.iter().zip(&handles).take(written) {
-        assert_eq!(
-            unsafe { ffi::lumen_tpu_address(handle) },
-            b.device(),
-            "a run moved a buffer"
-        );
-    }
-
     drop(held);
 
     if let Some(first) = buffers[..written].first() {
-        crate::allocator::tpu::allocated(index)?.ran(Arc::clone(first));
+        crate::device::tpu::Tpu::allocator_of(index).ran(Arc::clone(first));
     }
 
     Ok(())
@@ -1024,15 +1015,14 @@ mod tests {
 
     use crate::device::tpu::{ONE_AT_A_TIME, error, ffi};
 
-    /// A program over two donated buffers writes one, passes the other through, and both keep their device addresses.
+    /// A program over two donated buffers writes one and passes the other through.
     #[test]
     fn a_program_updates_two_buffers_in_place() {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let ty = "tensor<8x1x128xui32>";
 
-        let (mut a, mut b) = (0, 0);
-        let first = unsafe { ffi::lumen_tpu_alloc(0, 8 * 512, &mut a) };
-        let second = unsafe { ffi::lumen_tpu_alloc(0, 8 * 512, &mut b) };
+        let first = unsafe { ffi::lumen_tpu_alloc(0, 8 * 512) };
+        let second = unsafe { ffi::lumen_tpu_alloc(0, 8 * 512) };
         assert!(!first.is_null() && !second.is_null(), "{}", error());
 
         let code = format!(
@@ -1064,8 +1054,6 @@ mod tests {
         };
 
         assert_eq!(failed, 0, "{}", error());
-        let addresses = buffers.map(|b| unsafe { ffi::lumen_tpu_address(b) });
-        assert_eq!(addresses, [a, b], "donation keeps each buffer where it was");
 
         let mut written = vec![0u8; 8 * 512];
         let read = unsafe {

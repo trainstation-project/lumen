@@ -344,6 +344,18 @@ impl<S: Step + Clone> Plan for DevicePlan<S> {
                 {
                     params.push(copied(t, ty)?)
                 }
+                // A contiguous TPU argument that is part of a larger storage (another plan's result, say) is copied into
+                // one of its own: the plan's program takes each storage whole, so it then sees the same buffers every call.
+                _ if self.arguments[i]
+                    && matches!(device, Device::Tpu(_))
+                    && read(i)
+                    && t.is_contiguous()
+                    && (t.storage_offset() != 0
+                        || t.storage().nbytes()
+                            > crate::tensor::device_bytes(device, t.dtype(), t.shape())) =>
+                {
+                    params.push(copied(t, ty)?)
+                }
                 _ if t.device() != device => {
                     return Err(format!(
                         "parameters must be on {device}, got {}",

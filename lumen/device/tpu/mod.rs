@@ -16,7 +16,7 @@ pub(crate) mod ffi {
         pub fn lumen_tpu_opened() -> i32;
         pub fn lumen_tpu_device_count() -> i32;
         pub fn lumen_tpu_error() -> *const c_char;
-        pub fn lumen_tpu_alloc(index: i32, nbytes: usize, address: *mut usize) -> *mut c_void;
+        pub fn lumen_tpu_alloc(index: i32, nbytes: usize) -> *mut c_void;
         pub fn lumen_tpu_free(buffer: *mut c_void);
 
         pub fn lumen_tpu_read(
@@ -41,7 +41,6 @@ pub(crate) mod ffi {
             num_written: usize,
         ) -> i32;
 
-        pub fn lumen_tpu_address(buffer: *mut c_void) -> usize;
         pub fn lumen_tpu_wait(buffer: *mut c_void) -> i32;
         pub fn lumen_tpu_ready_event(buffer: *mut c_void) -> *mut c_void;
 
@@ -90,12 +89,9 @@ pub struct Tpu;
 pub static TPU: &dyn DeviceBackend = &Tpu;
 
 impl Tpu {
-    /// The TPU allocators created so far, by device index.
+    /// Device `index`'s allocator, made on first use.
     #[cfg(lumen_tpu_linked)]
-    pub(crate) fn allocators() -> std::sync::MutexGuard<
-        'static,
-        std::collections::HashMap<usize, Arc<crate::allocator::tpu::TpuAllocator>>,
-    > {
+    pub(crate) fn allocator_of(index: usize) -> Arc<crate::allocator::tpu::TpuAllocator> {
         use crate::allocator::tpu::TpuAllocator;
         use std::collections::HashMap;
         use std::sync::{Mutex, OnceLock};
@@ -103,8 +99,9 @@ impl Tpu {
         static ALLOCATORS: OnceLock<Mutex<HashMap<usize, Arc<TpuAllocator>>>> = OnceLock::new();
 
         let allocators = ALLOCATORS.get_or_init(Default::default);
-        let allocators = allocators.lock();
-        allocators.unwrap_or_else(|e| e.into_inner())
+        let mut allocators = allocators.lock().unwrap_or_else(|e| e.into_inner());
+        let allocator = allocators.entry(index);
+        Arc::clone(allocator.or_insert_with(|| Arc::new(TpuAllocator::new(index))))
     }
 
     /// Whether the TPU runtime is open; always false without TPU support.
@@ -161,15 +158,7 @@ impl DeviceBackend for Tpu {
 
     #[cfg(lumen_tpu_linked)]
     fn allocator(&self, index: usize) -> Arc<dyn Allocator> {
-        use crate::allocator::tpu::TpuAllocator;
-
-        let mut allocators = Tpu::allocators();
-
-        let allocator = allocators
-            .entry(index)
-            .or_insert_with(|| Arc::new(TpuAllocator::new(index)));
-
-        Arc::clone(allocator) as Arc<dyn Allocator>
+        Tpu::allocator_of(index)
     }
 
     #[cfg(not(lumen_tpu_linked))]

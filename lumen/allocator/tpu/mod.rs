@@ -1,8 +1,8 @@
+pub(crate) mod buffer;
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
-use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use super::{Allocator, DataPtr};
 use crate::device::Device;
 use crate::device::tpu::{Tpu, error, ffi};
+use buffer::Buffer;
 
 /// Bytes per row of a TPU buffer; buffers are whole rows.
 pub(crate) const ROW: usize = 512;
@@ -17,46 +18,6 @@ pub(crate) const ROW: usize = 512;
 /// The first address handed out, and the least alignment of and gap between buffers.
 const FIRST: usize = 1 << 40;
 const PAGE: usize = 1 << 12;
-
-/// One storage's runtime buffer on a TPU.
-pub(crate) struct Buffer {
-    /// Runtime handle of the buffer; a run donates it and hands back its result in its place.
-    handle: Mutex<NonNull<c_void>>,
-    /// Address of the buffer's first byte: lumen's own, disjoint from every other buffer's, never dereferenced.
-    base: usize,
-    /// The runtime's device address of the buffer, which a run keeps.
-    device: usize,
-    rows: usize,
-}
-
-unsafe impl Send for Buffer {}
-unsafe impl Sync for Buffer {}
-
-impl Buffer {
-    /// Address of the buffer's first byte.
-    pub(crate) fn base(&self) -> usize {
-        self.base
-    }
-
-    /// The runtime's device address of the buffer.
-    pub(crate) fn device(&self) -> usize {
-        self.device
-    }
-
-    pub(crate) fn rows(&self) -> usize {
-        self.rows
-    }
-
-    pub(crate) fn lock(&self) -> MutexGuard<'_, NonNull<c_void>> {
-        self.handle.lock().unwrap_or_else(|e| e.into_inner())
-    }
-}
-
-impl Drop for Buffer {
-    fn drop(&mut self) {
-        unsafe { ffi::lumen_tpu_free(self.lock().as_ptr()) }
-    }
-}
 
 /// Allocator for one TPU device: each allocation is a runtime buffer of its own. A runtime device address is only
 /// meaningful within its buffer, so pointers are addresses lumen hands out: each buffer a range of its own.
@@ -91,7 +52,7 @@ impl TpuAllocator {
         let addr = ptr.addr();
         let buffers = self.buffers();
         let found = buffers.range(..=addr).next_back();
-        let found = found.filter(|&(&base, b)| addr < base + b.rows * ROW);
+        let found = found.filter(|&(&base, b)| addr < base + b.rows() * ROW);
 
         let (base, buffer) =
             found.ok_or_else(|| format!("{addr:#x} is in no buffer on tpu:{}", self.index))?;
@@ -111,23 +72,19 @@ impl TpuAllocator {
 }
 
 impl Allocator for TpuAllocator {
-    /// A buffer of `nbytes` in whole rows, a whole number of `alignment`s.
     fn allocate(self: Arc<Self>, nbytes: usize, alignment: usize) -> DataPtr {
         let rows = nbytes.div_ceil(ROW).max(1);
         let rows = rows.next_multiple_of((alignment / ROW).max(1));
         let size = rows * ROW;
-        let mut device = 0;
-        let handle = unsafe { ffi::lumen_tpu_alloc(self.index as i32, size, &mut device) };
+        let handle = unsafe { ffi::lumen_tpu_alloc(self.index as i32, size) };
 
-        let handle = NonNull::new(handle)
-            .filter(|_| device != 0)
-            .unwrap_or_else(|| {
-                panic!(
-                    "TPU out of memory: failed to allocate {size} bytes on tpu:{}: {}",
-                    self.index,
-                    error()
-                )
-            });
+        let handle = NonNull::new(handle).unwrap_or_else(|| {
+            panic!(
+                "TPU out of memory: failed to allocate {size} bytes on tpu:{}: {}",
+                self.index,
+                error()
+            )
+        });
 
         let base = {
             let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
@@ -136,12 +93,7 @@ impl Allocator for TpuAllocator {
             base
         };
 
-        let buffer = Buffer {
-            handle: Mutex::new(handle),
-            base,
-            device,
-            rows,
-        };
+        let buffer = Buffer::new(handle, base, rows);
 
         self.buffers().insert(base, Arc::new(buffer));
 
@@ -152,20 +104,14 @@ impl Allocator for TpuAllocator {
         DataPtr::new(ptr, nbytes, alignment, self)
     }
 
-    /// Lets go of the buffer at `ptr`: it is freed once no launch waiting to run reads it.
     unsafe fn deallocate(&self, ptr: NonNull<u8>, _nbytes: usize, _alignment: usize) {
         let base = ptr.as_ptr().addr();
         let buffer = self.buffers().remove(&base).expect("a live buffer");
-        let size = buffer.rows * ROW;
+        let size = buffer.rows() * ROW;
 
         let total = self.allocated.fetch_sub(size, Ordering::Relaxed) - size;
         crate::profiler::report_memory(Device::Tpu(self.index), base, -(size as i64), total, total);
     }
-}
-
-pub(crate) fn allocated(index: usize) -> Result<Arc<TpuAllocator>, String> {
-    let allocator = Tpu::allocators().get(&index).cloned();
-    allocator.ok_or_else(|| format!("nothing is allocated on tpu:{index}"))
 }
 
 /// Where pointers on a TPU are: the distinct buffers holding them and, for each pointer, its buffer's index there
@@ -189,7 +135,7 @@ impl Located {
 
 /// Locates `ptrs` on TPU `index`; each must start a row of its buffer.
 pub(crate) fn locate(index: usize, ptrs: &[*const u8]) -> Result<Located, String> {
-    let allocator = allocated(index)?;
+    let allocator = Tpu::allocator_of(index);
     let mut located = Located::default();
 
     for &ptr in ptrs {

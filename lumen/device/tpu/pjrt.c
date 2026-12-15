@@ -112,7 +112,7 @@ const char *lumen_tpu_error(void) {
 
 #define ROW 512
 
-void *lumen_tpu_alloc(int index, size_t nbytes, uintptr_t *address) {
+void *lumen_tpu_alloc(int index, size_t nbytes) {
     if (lumen_tpu_device_count() <= index || index < 0) {
         snprintf(error, sizeof error, "no TPU device %d", index);
         return NULL;
@@ -129,13 +129,6 @@ void *lumen_tpu_alloc(int index, size_t nbytes, uintptr_t *address) {
     if (failed(api->PJRT_Client_CreateUninitializedBuffer(&create), "reserving TPU memory")) {
         return NULL;
     }
-    PJRT_Buffer_UnsafePointer_Args pointer = {.struct_size = PJRT_Buffer_UnsafePointer_Args_STRUCT_SIZE,
-                                              .buffer = create.buffer};
-    if (failed(api->PJRT_Buffer_UnsafePointer(&pointer), "addressing TPU memory")) {
-        lumen_tpu_free(create.buffer);
-        return NULL;
-    }
-    *address = pointer.buffer_pointer;
     return create.buffer;
 }
 
@@ -345,12 +338,6 @@ int lumen_tpu_run(void *executable,
     free(args);
     free(results);
     return bad;
-}
-
-uintptr_t lumen_tpu_address(void *buffer) {
-    PJRT_Buffer_UnsafePointer_Args pointer = {.struct_size = PJRT_Buffer_UnsafePointer_Args_STRUCT_SIZE,
-                                              .buffer = (PJRT_Buffer *)buffer};
-    return failed(api->PJRT_Buffer_UnsafePointer(&pointer), "addressing TPU memory") ? 0 : pointer.buffer_pointer;
 }
 
 int lumen_tpu_wait(void *buffer) {

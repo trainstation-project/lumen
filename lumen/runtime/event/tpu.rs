@@ -62,9 +62,7 @@ impl Event for TpuEvent {
         self.release();
         crate::runtime::stream::tpu::flush(self.index)?;
 
-        let last = crate::allocator::tpu::allocated(self.index)
-            .ok()
-            .and_then(|a| a.last());
+        let last = crate::device::tpu::Tpu::allocator_of(self.index).last();
 
         let Some(last) = last else {
             self.marks = Some(Recorded::now());

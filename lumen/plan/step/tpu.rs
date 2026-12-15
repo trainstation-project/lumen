@@ -5,7 +5,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use super::unsupported;
-use crate::allocator::tpu::Buffer as TpuBuffer;
+use crate::allocator::tpu::buffer::Buffer as TpuBuffer;
 use crate::codegen::devices::tpu::Kernel;
 use crate::codegen::kernel::Runner;
 use crate::graph::Primitive;
@@ -35,7 +35,7 @@ struct Layout {
 
 /// The layout of `tensors` on TPU `index`, and their buffers.
 fn laid_out(index: usize, tensors: &[&Tensor]) -> Result<(Layout, Vec<Arc<TpuBuffer>>), String> {
-    let allocator = crate::allocator::tpu::allocated(index)?;
+    let allocator = crate::device::tpu::Tpu::allocator_of(index);
     let mut buffers: Vec<Arc<TpuBuffer>> = Vec::new();
     let mut at = Vec::with_capacity(tensors.len());
 
