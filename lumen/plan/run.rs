@@ -76,6 +76,21 @@ impl Buffers<'_> {
         }
     }
 
+    /// The TPU operand holding a value in `buffer`: its tensor's buffer at its offset (`None` when it is empty).
+    #[cfg(lumen_tpu_linked)]
+    pub(crate) fn operand(
+        &self,
+        &(buffer, ref ty): &(Buffer, TensorType),
+    ) -> crate::runtime::kernel::tpu::Operand {
+        let offset = match buffer {
+            _ if ty.numel() == 0 => return None,
+            Buffer::Workspace(offset) => offset,
+            _ => 0,
+        };
+
+        crate::runtime::kernel::tpu::operand(self.tensor(buffer), offset)
+    }
+
     /// `step`'s operand addresses, offset by their views, then its extra outputs'.
     pub(crate) fn args(&self, step: &StepBase) -> Vec<*const u8> {
         step.inputs

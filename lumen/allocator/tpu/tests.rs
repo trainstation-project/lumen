@@ -19,16 +19,13 @@ fn each_allocation_is_a_buffer_of_its_own() {
     let b = Arc::clone(&allocator).allocate(1000, ALIGNMENT);
     assert!(memory(0).unwrap().0 >= before + (1 << 20));
 
-    for data in [&a, &b] {
-        let (_, offset) = allocator.find(data.as_ptr()).unwrap();
-        assert_eq!(offset, 0);
-    }
-
-    let (end, _) = allocator
-        .find(a.as_ptr().wrapping_add((1 << 20) - 1))
-        .unwrap();
-    assert_eq!(end.rows(), 2048);
-    assert!(allocator.find(a.as_ptr().wrapping_add(1 << 20)).is_err());
-    drop((end, a, b));
+    let (first, second) = (a.buffer().unwrap(), b.buffer().unwrap());
+    assert_eq!((first.rows(), second.rows()), (2048, 2));
+    assert!(!Arc::ptr_eq(first, second));
+    assert!(
+        a.as_ptr().addr() + (1 << 20) < b.as_ptr().addr(),
+        "their addresses don't overlap"
+    );
+    drop((a, b));
     assert!(memory(0).unwrap().0 < before + (1 << 20));
 }

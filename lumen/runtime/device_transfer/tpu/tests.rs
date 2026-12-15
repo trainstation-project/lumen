@@ -1,10 +1,9 @@
 //! TPU device-to-host copy tests, run only with the TPU runtime linked.
 
-use std::ptr::NonNull;
 use std::sync::Arc;
 
 use super::copy_to_host;
-use crate::allocator::ALIGNMENT;
+use crate::allocator::{ALIGNMENT, DataPtr};
 use crate::device::tpu::ONE_AT_A_TIME;
 use crate::{DType, Device, Tensor, TensorOptions};
 
@@ -13,9 +12,10 @@ fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn read(ptr: NonNull<u8>, nbytes: usize) -> Vec<u8> {
+/// `nbytes` at byte `offset` of `data`'s buffer.
+fn read(data: &DataPtr, offset: usize, nbytes: usize) -> Vec<u8> {
     let mut bytes = vec![0; nbytes];
-    copy_to_host(0, ptr, &mut bytes).unwrap();
+    copy_to_host(data.buffer().unwrap(), offset, &mut bytes).unwrap();
     bytes
 }
 
@@ -25,24 +25,17 @@ fn allocations_read_back_at_their_offsets() {
     let allocator = Device::Tpu(0).allocator().unwrap();
     let a = Arc::clone(&allocator).allocate(4096, ALIGNMENT);
     let b = allocator.allocate(300, ALIGNMENT);
-    let (a, b) = (
-        NonNull::new(a.as_ptr()).unwrap(),
-        NonNull::new(b.as_ptr()).unwrap(),
-    );
-    let whole = read(a, 4096);
-    assert_eq!(read(a, 4096), whole);
-    let inside = NonNull::new(a.as_ptr().wrapping_add(100)).unwrap();
-    assert_eq!(read(inside, 200), whole[100..300]);
-    assert_eq!(read(b, 300).len(), 300);
+    let whole = read(&a, 0, 4096);
+    assert_eq!(read(&a, 0, 4096), whole);
+    assert_eq!(read(&a, 100, 200), whole[100..300]);
+    assert_eq!(read(&b, 0, 300).len(), 300);
 }
 
 #[test]
-fn reads_past_the_region_fail() {
+fn reads_past_the_buffer_fail() {
     let _one = one_at_a_time();
-    let allocator = Device::Tpu(0).allocator().unwrap();
-    let a = allocator.allocate(256, ALIGNMENT);
-    let past = NonNull::new(a.as_ptr().wrapping_add(4 << 30)).unwrap();
-    assert!(copy_to_host(0, past, &mut [0; 16]).is_err());
+    let a = Device::Tpu(0).allocator().unwrap().allocate(256, ALIGNMENT);
+    assert!(copy_to_host(a.buffer().unwrap(), 4 << 30, &mut [0; 16]).is_err());
 }
 
 #[test]
@@ -59,9 +52,14 @@ fn a_tpu_tensor_copies_to_the_host() {
 
     // The copy is its raw device bytes untiled.
     let layout = crate::device::tpu::layout::Layout::new(DType::F32, &[64, 3]).unwrap();
-    let ptr = NonNull::new(t.data_ptr()).unwrap();
+    let data = t.storage();
+    let raw = {
+        let mut raw = vec![0u8; layout.bytes()];
+        copy_to_host(data.buffer().unwrap(), 0, &mut raw).unwrap();
+        raw
+    };
     let mut untiled = vec![0u8; 64 * 3 * 4];
-    layout.untile(&read(ptr, layout.bytes()), &mut untiled);
+    layout.untile(&raw, &mut untiled);
 
     let bytes: Vec<u8> = host
         .to_vec::<f32>()

@@ -11,7 +11,7 @@ use crate::graph_compiler::Options;
 use crate::plan::step::tpu::Pointers;
 use crate::plan::{CpuPlan, Step as _, StepBase, TpuPlan, TpuStep};
 use crate::runtime::kernel::Launch as _;
-use crate::runtime::kernel::tpu::TpuLaunch;
+use crate::runtime::kernel::tpu::{Operand, TpuLaunch, locate, same};
 use std::sync::Arc;
 
 /// The `module` of a launch whose `spec` is the generated source of its program rather than a spec for a
@@ -280,21 +280,20 @@ impl crate::codegen::kernel::Kernel for Pallas {
 
     /// Launches the step's kernel on its buffers.
     fn run(&self, step: &TpuStep, _: Option<&()>, p: &Pointers) -> Result<(), String> {
-        let (index, inputs, output) = (p.index, &p.inputs, p.output);
+        let (index, inputs, output) = (p.index, &p.inputs, &p.output);
         let kernel = step.code.as_ref().expect("a step's generated kernel");
 
         let n = step.inputs.len();
-        let output = output.cast_const();
 
-        let rows: Vec<*const u8> = match kernel.rows {
+        let rows: Vec<Operand> = match kernel.rows {
             Rows::Split => inputs[..n]
                 .iter()
-                .copied()
                 .chain([output])
-                .chain(inputs[n..].iter().copied())
+                .chain(&inputs[n..])
+                .cloned()
                 .collect(),
-            Rows::Last => inputs.iter().copied().chain([output]).collect(),
-            Rows::Step => inputs[..n].iter().copied().chain([output]).collect(),
+            Rows::Last => inputs.iter().chain([output]).cloned().collect(),
+            Rows::Step => inputs[..n].iter().chain([output]).cloned().collect(),
         };
 
         // It writes the output, and any extra outputs after the step's inputs.
@@ -304,14 +303,14 @@ impl crate::codegen::kernel::Kernel for Pallas {
             Rows::Step => vec![n],
         };
 
-        let copy = kernel.copied.is_some() && inputs[0] != output;
+        let copy = kernel.copied.is_some() && !same(&inputs[0], output);
 
         // A kernel prefetching the next one's first block reads its buffer's row as its last scalar.
         let extra = &kernel.scalars;
         let prefetch = p.prefetch.is_some();
         let scalars = rows.len() + extra.len() + usize::from(prefetch);
-        let pointers: Vec<*const u8> = rows.iter().copied().chain(p.prefetch).collect();
-        let located = crate::runtime::kernel::tpu::locate(index, &pointers)?;
+        let operands: Vec<Operand> = rows.iter().cloned().chain(p.prefetch.clone()).collect();
+        let located = locate(&operands)?;
         let writes = located.writes(&written);
         let device = device(scalars, None, (&located, &writes), prefetch);
 
@@ -352,10 +351,10 @@ impl crate::codegen::kernel::Kernel for Pallas {
                 module: kernel.module,
                 kernel: &kernel.kernel,
                 spec: String::new(),
-                rows: &rows,
+                operands: &rows,
                 written: &written,
                 scalars: extra,
-                prefetch: p.prefetch,
+                prefetch: p.prefetch.clone(),
                 host: &[],
                 sparse: None,
                 lowered: Some((Arc::clone(mosaic), Arc::clone(spec))),

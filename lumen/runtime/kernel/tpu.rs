@@ -12,7 +12,6 @@ use crate::allocator::tpu::buffer::Buffer;
 use crate::codegen::devices::tpu::GENERATED;
 use crate::codegen::devices::tpu::Tpu;
 use crate::codegen::devices::tpu::lowering::{device, lowering};
-use crate::device::tpu::Tpu as TpuDevice;
 use crate::device::tpu::error;
 use crate::runtime::stream::tpu::BATCHES;
 
@@ -44,14 +43,14 @@ pub(crate) struct TpuLaunch<'a> {
     /// JSON object fields describing the kernel (without braces), to which the device fields are added; a
     /// generated program's source.
     pub(crate) spec: String,
-    /// Buffers the kernel reads and writes, passed as their row offsets.
-    pub(crate) rows: &'a [*const u8],
-    /// Which of `rows` it writes (their positions there); their buffers alone are its results.
+    /// Operands the kernel reads and writes, passed as their buffers and their rows in them.
+    pub(crate) operands: &'a [Operand],
+    /// Which of `operands` it writes (their positions there); their buffers alone are its results.
     pub(crate) written: &'a [usize],
     /// Extra `i32` scalars after the row offsets.
     pub(crate) scalars: &'a [i32],
-    /// A buffer whose row the kernel reads as its last scalar (the next kernel's operand it prefetches), if any.
-    pub(crate) prefetch: Option<*const u8>,
+    /// An operand whose row the kernel reads as its last scalar (the next kernel's operand it prefetches), if any.
+    pub(crate) prefetch: Option<Operand>,
     /// Host bytes passed as whole extra rows.
     pub(crate) host: &'a [u8],
     /// Runs on the SparseCore when set.
@@ -65,8 +64,35 @@ pub(crate) struct TpuLaunch<'a> {
     pub(crate) carry_out: Option<crate::graph::TensorType>,
 }
 
-/// Where pointers on a TPU are: the distinct buffers holding them and, for each pointer, its buffer's index there
-/// and its row in that buffer.
+/// A launch operand: a buffer and the byte offset in it it starts at; `None` for an empty one, which has no buffer.
+pub(crate) type Operand = Option<(Arc<Buffer>, usize)>;
+
+/// TPU tensor `t`'s operand, `bytes` past its start: its storage's buffer, at its offset there.
+pub(crate) fn operand(t: &crate::Tensor, bytes: usize) -> Operand {
+    if t.numel() == 0 {
+        return None;
+    }
+
+    let buffer = t
+        .storage()
+        .buffer()
+        .expect("a TPU tensor's storage has a buffer");
+    Some((
+        Arc::clone(buffer),
+        t.storage_offset() * t.dtype().size_of() + bytes,
+    ))
+}
+
+/// Whether `a` and `b` are one operand: the same buffer at the same offset.
+pub(crate) fn same(a: &Operand, b: &Operand) -> bool {
+    match (a, b) {
+        (Some((a, i)), Some((b, j))) => Arc::ptr_eq(a, b) && i == j,
+        _ => false,
+    }
+}
+
+/// A launch's operands as its kernel takes them: their distinct buffers and, for each operand, its buffer's index
+/// there and its row in that buffer.
 #[derive(Default)]
 pub(crate) struct Located {
     pub(crate) buffers: Vec<Arc<Buffer>>,
@@ -75,7 +101,7 @@ pub(crate) struct Located {
 }
 
 impl Located {
-    /// The buffers (their positions in `buffers`) holding the pointers at `written`, in order, once each.
+    /// The buffers (their positions in `buffers`) holding the operands at `written`, in order, once each.
     pub(crate) fn writes(&self, written: &[usize]) -> Vec<usize> {
         let mut writes: Vec<usize> = written.iter().map(|&p| self.at[p]).collect();
         writes.sort_unstable();
@@ -84,33 +110,28 @@ impl Located {
     }
 }
 
-/// Locates `ptrs` on TPU `index`; each must start a row of its buffer.
-pub(crate) fn locate(index: usize, ptrs: &[*const u8]) -> Result<Located, String> {
-    let allocator = TpuDevice::allocator_of(index);
+/// Locates `operands`, each of which must start a row of its buffer.
+pub(crate) fn locate(operands: &[Operand]) -> Result<Located, String> {
     let mut located = Located::default();
 
-    for &ptr in ptrs {
+    for operand in operands {
         // An empty operand has no buffer: it reads nothing, so it is placed at the start of one the kernel has.
-        if ptr.is_null() {
+        let Some((buffer, offset)) = operand else {
             located.at.push(0);
             located.rows.push(0);
             continue;
-        }
-
-        let (buffer, offset) = allocator.find(ptr)?;
+        };
 
         if !offset.is_multiple_of(ROW) {
             return Err(format!(
-                "TPU programs read and write whole rows of {} bytes: offset {offset} of a buffer on \
-                 tpu:{index} is not one",
-                ROW
+                "TPU programs read and write whole rows of {ROW} bytes: offset {offset} of a buffer is not one"
             ));
         }
 
-        let at = match located.buffers.iter().position(|b| Arc::ptr_eq(b, &buffer)) {
+        let at = match located.buffers.iter().position(|b| Arc::ptr_eq(b, buffer)) {
             Some(at) => at,
             None => {
-                located.buffers.push(buffer);
+                located.buffers.push(Arc::clone(buffer));
                 located.buffers.len() - 1
             }
         };
@@ -119,8 +140,8 @@ pub(crate) fn locate(index: usize, ptrs: &[*const u8]) -> Result<Located, String
         located.rows.push((offset / ROW) as i32);
     }
 
-    if located.buffers.is_empty() && !ptrs.is_empty() {
-        return Err(format!("a launch on tpu:{index} has only empty operands"));
+    if located.buffers.is_empty() && !operands.is_empty() {
+        return Err("a TPU launch has only empty operands".into());
     }
 
     Ok(located)
@@ -134,13 +155,18 @@ impl Launch for Tpu {
     /// with host data runs on its own after flushing the batch.
     fn launch(launch: TpuLaunch<'_>) -> Result<(), String> {
         let index = launch.device;
-        let rows = launch.rows.len();
+        let rows = launch.operands.len();
         let prefetch = launch.prefetch.is_some();
         let scalars = rows + launch.scalars.len() + usize::from(prefetch);
         let host = (!launch.host.is_empty()).then_some(launch.host.len() / ROW);
 
-        let pointers: Vec<*const u8> = launch.rows.iter().copied().chain(launch.prefetch).collect();
-        let located = locate(index, &pointers)?;
+        let operands: Vec<Operand> = launch
+            .operands
+            .iter()
+            .cloned()
+            .chain(launch.prefetch)
+            .collect();
+        let located = locate(&operands)?;
         let writes = located.writes(launch.written);
         let device = device(scalars, host, (&located, &writes), prefetch);
 

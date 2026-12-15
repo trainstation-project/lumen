@@ -12,17 +12,17 @@ use crate::graph::Primitive;
 use crate::plan::Replay;
 use crate::plan::run::Buffers;
 use crate::plan::{Buffer, Step, StepBase};
-use crate::runtime::kernel::tpu::Assembled;
+use crate::runtime::kernel::tpu::{Assembled, Operand};
 use crate::runtime::stream::tpu::Batch;
 use crate::{Device, Tensor};
 
-/// The raw buffers a TPU step runs on: its TPU, its inputs (then its further outputs) and its output; and the
-/// buffer whose first block its kernel starts for the next step's (`Kernel::carry_out`).
+/// The operands a TPU step runs on: its TPU, its inputs (then its further outputs) and its output; and the operand
+/// whose first block its kernel starts for the next step's (`Kernel::carry_out`).
 pub(crate) struct Pointers {
     pub(crate) index: usize,
-    pub(crate) inputs: Vec<*const u8>,
-    pub(crate) output: *mut u8,
-    pub(crate) prefetch: Option<*const u8>,
+    pub(crate) inputs: Vec<Operand>,
+    pub(crate) output: Operand,
+    pub(crate) prefetch: Option<Operand>,
 }
 
 /// How a plan's tensors lie in TPU buffers: for each, its buffer (its position among theirs) and its byte offset
@@ -33,19 +33,16 @@ struct Layout {
     rows: Vec<usize>,
 }
 
-/// The layout of `tensors` on TPU `index`, and their buffers.
-fn laid_out(index: usize, tensors: &[&Tensor]) -> Result<(Layout, Vec<Arc<TpuBuffer>>), String> {
-    let allocator = crate::device::tpu::Tpu::allocator_of(index);
+/// The layout of TPU `tensors`, and their buffers.
+fn laid_out(tensors: &[&Tensor]) -> (Layout, Vec<Arc<TpuBuffer>>) {
     let mut buffers: Vec<Arc<TpuBuffer>> = Vec::new();
     let mut at = Vec::with_capacity(tensors.len());
 
     for t in tensors {
-        if t.data_ptr().is_null() {
+        let Some((buffer, offset)) = crate::runtime::kernel::tpu::operand(t, 0) else {
             at.push(None);
             continue;
-        }
-
-        let (buffer, offset) = allocator.find(t.data_ptr())?;
+        };
 
         let b = match buffers.iter().position(|b| Arc::ptr_eq(b, &buffer)) {
             Some(b) => b,
@@ -59,7 +56,7 @@ fn laid_out(index: usize, tensors: &[&Tensor]) -> Result<(Layout, Vec<Arc<TpuBuf
     }
 
     let rows = buffers.iter().map(|b| b.rows()).collect();
-    Ok((Layout { at, rows }, buffers))
+    (Layout { at, rows }, buffers)
 }
 
 /// Where a recorded program's buffer comes from: one of the plan's tensors' (its position among theirs), or one of
@@ -127,19 +124,19 @@ impl Step for TpuStep {
             .inputs
             .iter()
             .chain(&self.extra_outputs)
-            .map(|s| buffers.pointer(s).cast_const())
+            .map(|s| buffers.operand(s))
             .collect();
 
         let prefetch = self
             .code
             .as_ref()
             .and_then(|k| k.carry_out.as_ref())
-            .map(|(_, at)| buffers.pointer(at).cast_const());
+            .map(|(_, at)| buffers.operand(at));
 
         let pointers = Pointers {
             index,
             inputs,
-            output: buffers.pointer(&self.output),
+            output: buffers.operand(&self.output),
             prefetch,
         };
 
@@ -209,7 +206,7 @@ impl Step for TpuStep {
             return batch.run().map(drop);
         };
 
-        let (layout, buffers) = laid_out(index, tensors)?;
+        let (layout, buffers) = laid_out(tensors);
         let mut held = record.lock();
 
         if let Some(last) = held.as_ref().and_then(|r| r.downcast_ref::<Recorded>())

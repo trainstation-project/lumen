@@ -8,6 +8,9 @@ pub struct DataPtr {
     nbytes: usize,
     alignment: usize,
     allocator: Arc<dyn Allocator>,
+    /// A TPU storage's runtime buffer.
+    #[cfg(lumen_tpu_linked)]
+    buffer: Option<Arc<super::tpu::buffer::Buffer>>,
 }
 
 unsafe impl Send for DataPtr {}
@@ -25,7 +28,32 @@ impl DataPtr {
             nbytes,
             alignment,
             allocator,
+            #[cfg(lumen_tpu_linked)]
+            buffer: None,
         }
+    }
+
+    #[cfg(lumen_tpu_linked)]
+    pub(crate) fn tpu(
+        ptr: NonNull<u8>,
+        nbytes: usize,
+        alignment: usize,
+        allocator: Arc<dyn Allocator>,
+        buffer: Arc<super::tpu::buffer::Buffer>,
+    ) -> Self {
+        DataPtr {
+            ptr,
+            nbytes,
+            alignment,
+            allocator,
+            buffer: Some(buffer),
+        }
+    }
+
+    /// A TPU storage's runtime buffer; `None` on other devices.
+    #[cfg(lumen_tpu_linked)]
+    pub(crate) fn buffer(&self) -> Option<&Arc<super::tpu::buffer::Buffer>> {
+        self.buffer.as_ref()
     }
 
     /// Raw pointer to the buffer's first byte.

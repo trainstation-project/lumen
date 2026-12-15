@@ -14,7 +14,7 @@ Device memory for tensors. Every `Storage` (see `lumen/tensor`) owns a `DataPtr`
 - `mps/mod.rs` is `MpsAllocator`: one shared `MTLBuffer` per process, reserved on first use; kernels bind a block as that buffer at the block's offset.
 - `mps/mps.mm` is the Objective-C side: it allocates shared buffers and maps raw pointers back to the `MTLBuffer` that contains them.
 - `pinned.rs` (CUDA only) is `PinnedAllocator`: host memory from one `cudaHostAlloc`ed range carved by `Region`, for asynchronous copies from the device (a copy into pageable memory blocks until it finishes); a block that doesn't fit comes from the host heap. `pinned()` returns it, `is_pinned(ptr)` tells its blocks apart.
-- `tpu/` is `TpuAllocator`: each allocation is a PJRT runtime buffer of its own (`buffer.rs`: `Buffer`, its handle and rows), whole 512-byte rows (`ROW`). Its pointer is an address lumen hands out, each buffer a range of its own; `find` maps a pointer to its buffer and offset. `tpu.c` allocates and frees through PJRT.
+- `tpu/` is `TpuAllocator`: each allocation is a PJRT runtime buffer of its own (`buffer.rs`: `Buffer`, its handle and rows), whole 512-byte rows (`ROW`). Its pointer is an address lumen hands out, each buffer a range of its own; `buffer_of` maps a pointer to its buffer and offset. `tpu.c` allocates and frees through PJRT.
 - `tests.rs` tests `Device::allocator` across devices. Each of `cpu/`, `region/`, `cuda/`, `mps/` and `tpu/` keeps its own tests in a `tests.rs`; device tests return early when the device is missing.
 
 ## Key types

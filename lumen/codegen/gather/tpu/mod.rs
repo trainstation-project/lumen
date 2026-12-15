@@ -10,8 +10,8 @@ use crate::plan::StepBase;
 use crate::plan::TpuStep;
 use crate::plan::step::tpu::Pointers;
 use crate::runtime::kernel::Launch as _;
-use crate::runtime::kernel::tpu::TpuLaunch;
 use crate::runtime::kernel::tpu::{Indices, SPARSE_CORE_MESH, SparseCore, Values};
+use crate::runtime::kernel::tpu::{Operand, TpuLaunch};
 
 /// TPU lane width.
 const LANES: usize = 128;
@@ -194,8 +194,8 @@ pub(crate) fn take_along_axis(step: &StepBase) -> Result<Kernel, String> {
 pub(crate) fn sparse_core(
     index: usize,
     step: &StepBase,
-    inputs: &[*const u8],
-    output: *mut u8,
+    inputs: &[Operand],
+    output: &Operand,
 ) -> Result<bool, String> {
     checked(step)?;
 
@@ -210,8 +210,8 @@ pub(crate) fn sparse_core(
     let column = words / LANES;
     // The SparseCore views the table's and the output's buffers as rows `width` wide: each a whole number of tiles
     // of those rows, the table and output starting at one.
-    let located =
-        crate::runtime::kernel::tpu::locate(index, &[inputs[1], inputs[0], output.cast_const()])?;
+    let operands = [inputs[1].clone(), inputs[0].clone(), output.clone()];
+    let located = crate::runtime::kernel::tpu::locate(&operands)?;
 
     let (table_buffer, out) = (
         &located.buffers[located.at[1]],
@@ -283,14 +283,12 @@ pub(crate) fn sparse_core(
         scalars: linear,
     };
 
-    let operands = [inputs[1], inputs[0], output.cast_const()];
-
     let launched = TpuLaunch {
         device: index,
         module: "lumen.codegen.gather.tpu.kernel",
         kernel: &format!("gather_sparse_core_{}_{k}x{words}", table.dtype),
         spec,
-        rows: &operands,
+        operands: &operands,
         written: &[2],
         scalars: &[],
         prefetch: None,
@@ -316,7 +314,7 @@ impl crate::codegen::kernel::Kernel for Gather {
     /// Runs the gather on the SparseCore if it takes it, else its Pallas kernel; with neither, fails with the
     /// TensorCore kernel's error.
     fn run(&self, step: &TpuStep, config: Option<&()>, p: &Pointers) -> Result<(), String> {
-        if sparse_core(p.index, step, &p.inputs, p.output)? {
+        if sparse_core(p.index, step, &p.inputs, &p.output)? {
             return Ok(());
         }
 

@@ -3,16 +3,15 @@
 #[cfg(test)]
 mod tests;
 
-use std::ptr::NonNull;
-
 use crate::allocator::tpu::ROW;
+use crate::allocator::tpu::buffer::Buffer;
 use crate::codegen::devices::tpu::Tpu;
 use crate::device::Device;
 use crate::device::tpu::error;
 use crate::device::tpu::layout::{Layout, alignment};
 use crate::graph::TensorType;
 use crate::runtime::kernel::Launch as _;
-use crate::runtime::kernel::tpu::TpuLaunch;
+use crate::runtime::kernel::tpu::{TpuLaunch, operand};
 use crate::runtime::stream::tpu::flush;
 use crate::{DType, Tensor, TensorOptions};
 
@@ -95,7 +94,7 @@ fn copy_tiled(dst: &Tensor, host: &[u8]) {
         module: "lumen.runtime.device_transfer.tpu",
         kernel: "copy_h2d",
         spec: String::new(),
-        rows: &[dst.data_ptr().cast_const()],
+        operands: &[operand(dst, 0)],
         written: &[0],
         scalars: &[],
         prefetch: None,
@@ -124,7 +123,7 @@ pub(super) fn copy_d2d(dst: &Tensor, src: &Tensor) {
         module: "lumen.runtime.device_transfer.tpu",
         kernel: "copy_d2d",
         spec: format!("\"device_rows\": {rows}"),
-        rows: &[src.data_ptr().cast_const(), dst.data_ptr().cast_const()],
+        operands: &[operand(src, 0), operand(dst, 0)],
         written: &[1],
         scalars: &[],
         prefetch: None,
@@ -147,8 +146,8 @@ pub(super) fn copy_d2h(dst: &Tensor, src: &Tensor) {
 
     let nbytes = dst.nbytes();
 
-    // A null pointer is an empty tensor with nothing to copy.
-    let Some(ptr) = NonNull::new(src.data_ptr()) else {
+    // An empty tensor has nothing to copy.
+    let Some((buffer, offset)) = operand(src, 0) else {
         return;
     };
 
@@ -158,21 +157,20 @@ pub(super) fn copy_d2h(dst: &Tensor, src: &Tensor) {
     let layout = layout(src);
     let mut memory = vec![0u8; layout.bytes()];
 
-    copy_to_host(index, ptr, &mut memory)
+    copy_to_host(&buffer, offset, &mut memory)
         .unwrap_or_else(|e| panic!("copying {nbytes} bytes from tpu:{index} failed: {e}"));
 
     let dst = unsafe { std::slice::from_raw_parts_mut(dst.data_ptr(), nbytes) };
     layout.untile(&memory, dst);
 }
 
-/// Copies `dst.len()` bytes at `ptr` on TPU `index` into `dst`.
-fn copy_to_host(index: usize, ptr: NonNull<u8>, dst: &mut [u8]) -> Result<(), String> {
-    let (buffer, offset) = crate::device::tpu::Tpu::allocator_of(index).find(ptr.as_ptr())?;
+/// Copies `dst.len()` bytes at byte `offset` of `buffer` into `dst`.
+fn copy_to_host(buffer: &Buffer, offset: usize, dst: &mut [u8]) -> Result<(), String> {
     let size = buffer.rows() * ROW;
 
     if offset.checked_add(dst.len()).is_none_or(|end| end > size) {
         return Err(format!(
-            "{} bytes at offset {offset} are outside their buffer's {size} on tpu:{index}",
+            "{} bytes at offset {offset} are outside their buffer's {size}",
             dst.len()
         ));
     }
