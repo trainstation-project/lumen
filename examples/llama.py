@@ -19,7 +19,6 @@ MAX_TOKENS = 1024
 NEW_TOKENS = 256
 CHECK_EVERY = 128
 
-lumen.config.static_allocator_bytes = 4 << 30
 lumen.config.compiler.linear_reordering = True
 
 
