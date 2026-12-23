@@ -5,6 +5,7 @@ mod tests;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
+use super::config::CHUNK_BYTES;
 use super::{Allocator, DataPtr, Region};
 use crate::device::Device;
 use graph_memory::GraphMemory;
@@ -23,10 +24,10 @@ pub struct CudaAllocator {
 }
 
 impl CudaAllocator {
-    pub fn new(index: usize, capacity: usize) -> Self {
+    pub fn new(index: usize) -> Self {
         CudaAllocator {
             index,
-            region: Region::new(Device::Cuda(index), capacity),
+            region: Region::new(Device::Cuda(index), CHUNK_BYTES, usize::MAX),
         }
     }
 }
@@ -38,14 +39,7 @@ impl Allocator for CudaAllocator {
             let mut ptr = std::ptr::null_mut();
             let err = unsafe { cudaMalloc(&mut ptr, n) };
 
-            NonNull::new(ptr.cast())
-                .filter(|_| err == 0)
-                .unwrap_or_else(|| {
-                    panic!(
-                        "CUDA out of memory: failed to allocate {n} bytes on cuda:{}",
-                        self.index
-                    )
-                })
+            NonNull::new(ptr.cast()).filter(|_| err == 0)
         };
 
         let ptr = self.region.take(nbytes, alignment, reserve, || {});
@@ -65,8 +59,9 @@ impl Allocator for CudaAllocator {
 
 impl Drop for CudaAllocator {
     fn drop(&mut self) {
-        if let Some(base) = self.region.base() {
-            CUDA.set_device(self.index);
+        CUDA.set_device(self.index);
+
+        for (base, _) in self.region.chunks() {
             unsafe { cudaFree(base.as_ptr().cast()) };
         }
     }

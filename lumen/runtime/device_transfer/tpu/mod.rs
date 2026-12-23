@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod tests;
 
+use crate::Tensor;
 use crate::allocator::tpu::buffer::Buffer;
 use crate::codegen::devices::tpu::Tpu;
 use crate::device::Device;
@@ -13,7 +14,6 @@ use crate::graph::TensorType;
 use crate::runtime::kernel::Launch as _;
 use crate::runtime::kernel::tpu::{TpuLaunch, operand};
 use crate::runtime::stream::tpu::flush;
-use crate::{DType, Tensor, TensorOptions};
 
 unsafe extern "C" {
     fn lumen_tpu_read(
@@ -38,8 +38,13 @@ pub(super) fn copy_h2d(dst: &Tensor, src: &Tensor) {
 }
 
 /// Host tensors `srcs` (contiguous) sent to TPU `index` in one DMA: each tiled at its own type `types[k]`, back to
-/// back at its alignment in one buffer, returned as views of it.
-pub(super) fn copy_h2d_all(index: usize, srcs: &[&Tensor], types: &[&TensorType]) -> Vec<Tensor> {
+/// back at its alignment in the uint8 buffer `buffer(bytes, alignment)` gives, returned as views of it.
+pub(super) fn copy_h2d_all(
+    index: usize,
+    srcs: &[&Tensor],
+    types: &[&TensorType],
+    buffer: impl FnOnce(usize, usize) -> Tensor,
+) -> Vec<Tensor> {
     if srcs.is_empty() {
         return Vec::new();
     }
@@ -67,10 +72,8 @@ pub(super) fn copy_h2d_all(index: usize, srcs: &[&Tensor], types: &[&TensorType]
         host[start..start + tiled.len()].copy_from_slice(&tiled);
     }
 
-    let options = TensorOptions::new()
-        .dtype(DType::U8)
-        .device(Device::Tpu(index));
-    let buffer = unsafe { Tensor::empty_aligned(&[host.len()], options, most) };
+    let buffer = buffer(host.len(), most);
+    debug_assert_eq!(buffer.device(), Device::Tpu(index));
     copy_tiled(&buffer, &host);
 
     types

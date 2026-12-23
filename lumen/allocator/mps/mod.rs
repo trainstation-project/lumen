@@ -4,6 +4,7 @@ mod tests;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
+use super::config::CHUNK_BYTES;
 use super::{Allocator, DataPtr, Region};
 use crate::device::Device;
 
@@ -17,20 +18,16 @@ pub struct MpsAllocator {
 }
 
 impl MpsAllocator {
-    pub fn new(capacity: usize) -> Self {
+    pub fn new() -> Self {
         MpsAllocator {
-            region: Region::new(Device::Mps(0), capacity),
+            region: Region::new(Device::Mps(0), CHUNK_BYTES, usize::MAX),
         }
     }
 }
 
 impl Allocator for MpsAllocator {
     fn allocate(self: Arc<Self>, nbytes: usize, alignment: usize) -> DataPtr {
-        let reserve = |nbytes| {
-            let ptr = unsafe { lumen_mps_alloc(nbytes) };
-            let ptr = NonNull::new(ptr);
-            ptr.unwrap_or_else(|| panic!("Metal out of memory: failed to allocate {nbytes} bytes"))
-        };
+        let reserve = |nbytes| NonNull::new(unsafe { lumen_mps_alloc(nbytes) });
 
         let synchronize = crate::runtime::stream::mps::synchronize;
         let ptr = self.region.take(nbytes, alignment, reserve, synchronize);
@@ -45,7 +42,7 @@ impl Allocator for MpsAllocator {
 
 impl Drop for MpsAllocator {
     fn drop(&mut self) {
-        if let Some(base) = self.region.base() {
+        for (base, _) in self.region.chunks() {
             unsafe { lumen_mps_free(base.as_ptr()) }
         }
     }

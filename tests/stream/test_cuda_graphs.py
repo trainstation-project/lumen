@@ -1,5 +1,3 @@
-"""Tests of CUDA graphs: lumen.compile capturing a plan's launches and replaying them (cuda_graphs)."""
-
 import numpy as np
 import pytest
 from helpers import TRITON_CUDA, meta, rand

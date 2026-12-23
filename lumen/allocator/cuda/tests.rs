@@ -6,7 +6,7 @@ use crate::allocator::ALIGNMENT;
 
 #[test]
 fn the_allocator_reserves_device_memory_and_rewinds() {
-    let allocator = Arc::new(CudaAllocator::new(0, 1 << 20));
+    let allocator = Arc::new(CudaAllocator::new(0));
     let a = Arc::clone(&allocator).allocate(1000, ALIGNMENT);
     let b = Arc::clone(&allocator).allocate(1000, ALIGNMENT);
     let at = a.as_ptr();

@@ -1,5 +1,3 @@
-//! Element dtypes: the `DType` enum, the `Element` trait mapping Rust types to dtypes, the sub-byte and
-//! float8 storage types, and `dispatch_dtype!` for running generic code on a runtime dtype.
 use std::fmt;
 
 use super::scalar::Scalar;
@@ -51,7 +49,6 @@ impl DType {
         }
     }
 
-    /// Short name, such as `f32` or `bf16`.
     pub const fn name(self) -> &'static str {
         use DType::*;
 

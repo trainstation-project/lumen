@@ -134,6 +134,8 @@ pub struct DevicePlan<S> {
     steps: Vec<S>,
     /// Its device's record of its last run, to run it again as that (`Step::batched`).
     replay: Replay,
+    /// The tensors each run copies its arguments and passed-through results into, kept for the next run.
+    staging: Staging,
 }
 
 /// A device's record of a plan's last run, which it runs again when the plan runs on tensors laid out the same;
@@ -153,6 +155,148 @@ impl Replay {
 impl Clone for Replay {
     fn clone(&self) -> Self {
         Replay::default()
+    }
+}
+
+/// A plan's copies of its arguments and passed-through results, by slot: allocated by the first run that needs
+/// them and written over by every later one, as the workspace is. A copy of the plan starts without them.
+#[derive(Default)]
+pub struct Staging(std::sync::Mutex<Kept>);
+
+/// What `Staging` keeps.
+#[derive(Default)]
+struct Kept {
+    /// The tensor of each slot.
+    tensors: std::collections::HashMap<usize, Tensor>,
+    /// MPS host uploads: each slot's buffers, as many as runs read them at once.
+    #[cfg_attr(not(lumen_mps_linked), allow(dead_code))]
+    uploads: std::collections::HashMap<usize, Vec<Upload>>,
+    /// The upload buffers this run wrote, as (slot, index), which its event marks when it finishes.
+    written: Vec<(usize, usize)>,
+}
+
+/// An MPS upload buffer: free once the run that last read it has finished.
+struct Upload {
+    buffer: Tensor,
+    /// The event after the last run that read it; `None` while this run is writing it.
+    read: Option<std::sync::Arc<dyn crate::runtime::event::Event>>,
+    #[cfg_attr(not(lumen_mps_linked), allow(dead_code))]
+    writing: bool,
+}
+
+impl Staging {
+    /// The kept tensor of `slot`, or a new one from `make` when there is none or it is not `like` (its dtype,
+    /// shape and device).
+    pub(crate) fn get(
+        &self,
+        slot: usize,
+        like: impl Fn(&Tensor) -> bool,
+        make: impl FnOnce() -> Tensor,
+    ) -> Tensor {
+        let mut kept = self.lock();
+
+        match kept.tensors.get(&slot) {
+            Some(t) if like(t) => t.clone(),
+            _ => kept.tensors.entry(slot).insert_entry(make()).get().clone(),
+        }
+    }
+
+    /// `t` copied to `device` into the tensor kept for `slot`; `t` itself when it is that tensor already (the last
+    /// run's result passed back). A host tensor bound for MPS is written by the CPU into a buffer of the slot no
+    /// unfinished run reads, a new one when every one is read: the host never waits.
+    pub(crate) fn copied(&self, slot: usize, t: &Tensor, device: Device) -> Result<Tensor, String> {
+        let like =
+            |k: &Tensor| k.dtype() == t.dtype() && k.shape() == t.shape() && k.device() == device;
+
+        let make = || {
+            let options = crate::TensorOptions::new().dtype(t.dtype()).device(device);
+            unsafe { Tensor::empty(t.shape(), options) }
+        };
+
+        #[cfg(lumen_mps_linked)]
+        if matches!(device, Device::Mps(_)) && t.device() == Device::Cpu(0) {
+            let mut op = crate::profiler::record_op(
+                crate::runtime::device_transfer::COPY_H2D.name(),
+                || vec![t.ty()],
+            );
+            op.outputs(|| vec![t.ty()]);
+
+            let mut kept = self.lock();
+            let buffers = kept.uploads.entry(slot).or_default();
+
+            let free = buffers.iter().position(|u| {
+                !u.writing && like(&u.buffer) && u.read.as_ref().is_none_or(|e| e.query())
+            });
+
+            let index = free.unwrap_or_else(|| {
+                buffers.push(Upload {
+                    buffer: make(),
+                    read: None,
+                    writing: false,
+                });
+
+                buffers.len() - 1
+            });
+
+            let upload = &mut buffers[index];
+            upload.writing = true;
+            let buffer = upload.buffer.clone();
+            let t = crate::tensor::dtype::dispatch_dtype!(t.dtype(), T => t.contiguous::<T>());
+            unsafe { std::ptr::copy_nonoverlapping(t.data_ptr(), buffer.data_ptr(), t.nbytes()) };
+            kept.written.push((slot, index));
+            return Ok(buffer);
+        }
+
+        let copy = self.get(slot, like, make);
+
+        let kept = t.shares_storage_with(&copy)
+            && t.is_contiguous()
+            && t.storage_offset() == copy.storage_offset();
+
+        if !kept {
+            copy.copy_(t)?;
+        }
+
+        Ok(copy)
+    }
+
+    /// Ends a run on `device`: the upload buffers it wrote are written again only after an event it records now.
+    pub(crate) fn finish(&self, device: Device) -> Result<(), String> {
+        let mut kept = self.lock();
+
+        if kept.written.is_empty() {
+            return Ok(());
+        }
+
+        let mut event = crate::runtime::event::event_for(device, false)?;
+        event.record()?;
+        let event: std::sync::Arc<dyn crate::runtime::event::Event> = event.into();
+
+        for (slot, index) in std::mem::take(&mut kept.written) {
+            if let Some(upload) = kept.uploads.get_mut(&slot).and_then(|b| b.get_mut(index)) {
+                upload.read = Some(event.clone());
+                upload.writing = false;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// The kept state, locked.
+    fn lock(&self) -> std::sync::MutexGuard<'_, Kept> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Clone for Staging {
+    fn clone(&self) -> Self {
+        Staging::default()
+    }
+}
+
+impl fmt::Debug for Staging {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Staging")
     }
 }
 
@@ -217,6 +361,7 @@ impl<S: Step> DevicePlan<S> {
             base: self.base,
             steps: self.steps.into_iter().map(f).collect::<Result<_, _>>()?,
             replay: Replay::default(),
+            staging: Staging::default(),
         })
     }
 }
@@ -235,6 +380,8 @@ pub struct Staged {
 pub struct StagedPlan {
     base: PlanBase,
     staged: Staged,
+    /// The values each run sends between the host and the device, kept for the next run.
+    staging: Staging,
 }
 
 impl Deref for StagedPlan {

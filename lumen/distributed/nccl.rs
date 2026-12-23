@@ -29,9 +29,7 @@ const RTLD_GLOBAL: c_int = 0x100;
 #[link(name = "dl")]
 unsafe extern "C" {
     fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
-
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-
     fn dlerror() -> *const c_char;
 }
 

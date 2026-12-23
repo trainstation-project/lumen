@@ -372,8 +372,8 @@ fn memory_is_recorded_only_with_profile_memory() {
 #[test]
 fn region_reports_allocations_with_its_totals() {
     let layout = std::alloc::Layout::from_size_align(2 << 20, crate::allocator::ALIGNMENT).unwrap();
-    let mut region = crate::allocator::Region::new(Device::Cpu(0), 2 << 20);
-    let reserve = |_| std::ptr::NonNull::new(unsafe { std::alloc::alloc(layout) }).unwrap();
+    let mut region = crate::allocator::Region::new(Device::Cpu(0), 2 << 20, 2 << 20);
+    let reserve = |_| std::ptr::NonNull::new(unsafe { std::alloc::alloc(layout) });
     let first = region.take(1, crate::allocator::ALIGNMENT, reserve, || {});
     region.give(first, 1);
 
@@ -382,9 +382,9 @@ fn region_reports_allocations_with_its_totals() {
         region.give(block, 100);
     });
 
-    let base = region.base().expect("reserved above");
-
-    unsafe { std::alloc::dealloc(base.as_ptr(), layout) };
+    for (base, _) in region.chunks() {
+        unsafe { std::alloc::dealloc(base.as_ptr(), layout) };
+    }
 
     let memory: Vec<&Event> = named(&p, "[memory]")
         .into_iter()

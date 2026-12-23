@@ -13,11 +13,11 @@ fn layout(nbytes: usize) -> std::alloc::Layout {
 }
 
 /// Reserves `nbytes` of host memory.
-fn reserve(nbytes: usize) -> NonNull<u8> {
-    NonNull::new(unsafe { std::alloc::alloc(layout(nbytes)) }).unwrap()
+fn reserve(nbytes: usize) -> Option<NonNull<u8>> {
+    NonNull::new(unsafe { std::alloc::alloc(layout(nbytes)) })
 }
 
-/// `Region` over CPU memory that counts how often its range is reserved and released.
+/// `Region` over CPU memory that counts how often it reserves and releases a chunk.
 struct Host {
     region: Region,
     reservations: Arc<AtomicUsize>,
@@ -46,13 +46,12 @@ impl Allocator for Host {
     }
 }
 
-/// Releases the reserved range back to the CPU allocator, counting the release.
+/// Releases the reserved chunks back to the CPU allocator, counting the releases.
 impl Drop for Host {
     fn drop(&mut self) {
-        if let Some(base) = self.region.base() {
+        for (base, len) in self.region.chunks() {
             self.releases.fetch_add(1, Ordering::Relaxed);
-
-            unsafe { std::alloc::dealloc(base.as_ptr(), layout(self.region.capacity())) }
+            unsafe { std::alloc::dealloc(base.as_ptr(), layout(len)) }
         }
     }
 }
@@ -66,12 +65,12 @@ impl std::ops::Deref for Host {
     }
 }
 
-/// Host-backed region of `capacity` bytes plus its reservation and release counters.
-fn counted(capacity: usize) -> (Host, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+/// Host-backed region of chunks of `chunk` bytes, at most `limit` in all, plus its reservation and release counters.
+fn counted(chunk: usize, limit: usize) -> (Host, Arc<AtomicUsize>, Arc<AtomicUsize>) {
     let (reservations, releases) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
 
     let host = Host {
-        region: Region::new(Device::Cpu(0), capacity),
+        region: Region::new(Device::Cpu(0), chunk, limit),
         reservations: Arc::clone(&reservations),
         releases: Arc::clone(&releases),
     };
@@ -79,9 +78,9 @@ fn counted(capacity: usize) -> (Host, Arc<AtomicUsize>, Arc<AtomicUsize>) {
     (host, reservations, releases)
 }
 
-/// Host-backed region of `capacity` bytes.
+/// Host-backed region of one chunk of `capacity` bytes.
 fn allocator(capacity: usize) -> Host {
-    counted(capacity).0
+    counted(capacity, capacity).0
 }
 
 /// Gives `nbytes` at `ptr` back to `allocator`.
@@ -89,10 +88,10 @@ fn free(allocator: &Host, ptr: NonNull<u8>, nbytes: usize) {
     unsafe { Allocator::deallocate(allocator, ptr, nbytes, ALIGNMENT) }
 }
 
-/// The range is reserved on the first allocation and freed only when the allocator drops.
+/// A chunk is reserved on the first allocation and freed only when the allocator drops.
 #[test]
 fn the_region_is_reserved_once_and_released_with_the_allocator() {
-    let (allocator, reservations, releases) = counted(1 << 20);
+    let (allocator, reservations, releases) = counted(1 << 20, 1 << 20);
     assert_eq!(reservations.load(Ordering::Relaxed), 0);
 
     let (a, b) = (
@@ -223,11 +222,45 @@ fn aligned_allocations_start_at_their_alignment_and_leave_the_gap_free() {
     assert_eq!(whole.as_ptr().addr(), base, "freed blocks merge back");
 }
 
-/// The out-of-memory panic points at `static_allocator_bytes`.
+/// A region that cannot grow past its limit panics out of memory.
 #[test]
-#[should_panic(expected = "static_allocator_bytes")]
-fn allocating_past_the_end_names_the_setting() {
+#[should_panic(expected = "cpu:0 out of memory: 2048 bytes requested")]
+fn allocating_past_the_limit_panics() {
     allocator(1024).block(2048, ALIGNMENT);
+}
+
+/// A full region reserves another chunk, as large as all before it or a larger block's size; blocks of two chunks
+/// never merge.
+#[test]
+fn a_full_region_grows_by_a_chunk() {
+    let (allocator, reservations, releases) = counted(1024, usize::MAX);
+    let a = allocator.block(1024, ALIGNMENT);
+    let b = allocator.block(512, ALIGNMENT);
+    let c = allocator.block(4096, ALIGNMENT);
+    assert_eq!(reservations.load(Ordering::Relaxed), 3);
+    assert_eq!(allocator.capacity(), 1024 + 1024 + 4096);
+    assert!([a, b, c].into_iter().all(|p| allocator.contains(p)));
+    let e = allocator.block(1024, ALIGNMENT);
+    assert_eq!(
+        allocator.capacity(),
+        2 * (1024 + 1024 + 4096),
+        "the region doubles"
+    );
+    free(&allocator, e, 1024);
+
+    free(&allocator, a, 1024);
+    free(&allocator, b, 512);
+    let d = allocator.block(1024, ALIGNMENT);
+    assert_eq!(
+        reservations.load(Ordering::Relaxed),
+        4,
+        "freed blocks are used again"
+    );
+
+    free(&allocator, c, 4096);
+    free(&allocator, d, 1024);
+    drop(allocator);
+    assert_eq!(releases.load(Ordering::Relaxed), 4);
 }
 
 /// Zero-byte allocations take no space.

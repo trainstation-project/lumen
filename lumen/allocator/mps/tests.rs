@@ -5,7 +5,7 @@ use crate::Allocator;
 use crate::allocator::ALIGNMENT;
 
 fn fresh() -> Arc<MpsAllocator> {
-    Arc::new(MpsAllocator::new(1 << 20))
+    Arc::new(MpsAllocator::new())
 }
 
 #[test]
@@ -22,7 +22,7 @@ fn unified_memory_is_host_writable() {
 }
 
 #[test]
-fn the_allocator_is_one_metal_buffer() {
+fn blocks_of_a_chunk_share_its_metal_buffer() {
     let allocator = fresh();
     let a = Arc::clone(&allocator).allocate(1000, ALIGNMENT);
     let b = allocator.allocate(1000, ALIGNMENT);
