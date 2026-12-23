@@ -3,9 +3,9 @@ mod tests;
 
 use std::ptr::NonNull;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::config::CHUNK_BYTES;
-use super::{Allocator, DataPtr, Region};
+use super::{Allocator, DataPtr};
 use crate::device::Device;
 
 unsafe extern "C" {
@@ -13,37 +13,49 @@ unsafe extern "C" {
     fn lumen_mps_free(ptr: *mut u8);
 }
 
+#[derive(Default)]
 pub struct MpsAllocator {
-    region: Region,
+    allocated: AtomicUsize,
 }
 
 impl MpsAllocator {
     pub fn new() -> Self {
-        MpsAllocator {
-            region: Region::new(Device::Mps(0), CHUNK_BYTES, usize::MAX),
-        }
+        Self::default()
     }
 }
 
 impl Allocator for MpsAllocator {
     fn allocate(self: Arc<Self>, nbytes: usize, alignment: usize) -> DataPtr {
-        let reserve = |nbytes| NonNull::new(unsafe { lumen_mps_alloc(nbytes) });
+        if nbytes == 0 {
+            let ptr = NonNull::new(std::ptr::without_provenance_mut(alignment)).unwrap();
+            return DataPtr::new(ptr, nbytes, alignment, self);
+        }
 
-        let synchronize = crate::runtime::stream::mps::synchronize;
-        let ptr = self.region.take(nbytes, alignment, reserve, synchronize);
+        let alloc = || NonNull::new(unsafe { lumen_mps_alloc(nbytes) });
+
+        // Buffers freed while in flight return once their command buffers complete.
+        let ptr = alloc()
+            .or_else(|| {
+                crate::runtime::stream::mps::synchronize();
+                alloc()
+            })
+            .unwrap_or_else(|| panic!("mps:0 out of memory: {nbytes} bytes requested"));
+
+        assert_eq!(ptr.as_ptr().addr() % alignment, 0, "an MTLBuffer is page-aligned");
+        let total = self.allocated.fetch_add(nbytes, Ordering::Relaxed) + nbytes;
+        crate::profiler::report_memory(Device::Mps(0), ptr.as_ptr().addr(), nbytes as i64, total, total);
 
         DataPtr::new(ptr, nbytes, alignment, self)
     }
 
     unsafe fn deallocate(&self, ptr: NonNull<u8>, nbytes: usize, _alignment: usize) {
-        self.region.give(ptr, nbytes)
-    }
-}
-
-impl Drop for MpsAllocator {
-    fn drop(&mut self) {
-        for (base, _) in self.region.chunks() {
-            unsafe { lumen_mps_free(base.as_ptr()) }
+        if nbytes == 0 {
+            return;
         }
+
+        let total = self.allocated.fetch_sub(nbytes, Ordering::Relaxed) - nbytes;
+        crate::profiler::report_memory(Device::Mps(0), ptr.as_ptr().addr(), -(nbytes as i64), total, total);
+
+        unsafe { lumen_mps_free(ptr.as_ptr()) }
     }
 }
