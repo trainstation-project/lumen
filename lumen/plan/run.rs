@@ -616,7 +616,7 @@ fn call_custom_op(
         args[m] = out;
     }
 
-    let called = crate::graph::custom::python::call_custom_op(kernel, &args);
+    let called = crate::graph::custom::call_custom_op(kernel, &args);
 
     #[cfg(lumen_mps_linked)]
     if buffers.device == Device::Mps(0) {
