@@ -103,6 +103,7 @@ impl Region {
         self.lock().live_bytes
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     /// Takes `nbytes` at a multiple of `alignment`. When no block fits it calls `synchronize` (which may free blocks
     /// in-flight work held) and looks again, then reserves a chunk with `reserve`; it panics when that fails.
     pub(crate) fn take(
@@ -129,7 +130,6 @@ impl Region {
         })
     }
 
-    #[cfg_attr(not(any(lumen_cuda_linked, test)), allow(dead_code))]
     /// Takes the first free block that fits `nbytes` at `alignment`, reserving a chunk with `reserve` when none does;
     /// `None` when that would pass the limit or `reserve` fails. A zero-byte request takes no room.
     pub(crate) fn try_take(
@@ -243,6 +243,7 @@ impl Region {
         crate::profiler::report_memory(self.device, addr, -(nbytes as i64), live_bytes, reserved);
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     /// Takes every reserved chunk out, as (base, bytes), so the owning allocator can free them on drop.
     pub(crate) fn chunks(&mut self) -> Vec<(NonNull<u8>, usize)> {
         let state = self.state.get_mut().unwrap_or_else(|e| e.into_inner());

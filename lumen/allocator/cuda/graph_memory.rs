@@ -8,8 +8,8 @@ use crate::device::cuda::CUDA;
 /// CUDA graphs capturing or alive, which hold blocks; while none is, freeing skips `GraphMemory::all`.
 static GRAPHS: AtomicUsize = AtomicUsize::new(0);
 
-/// A device's blocks taken while a CUDA graph captured, each with its size and alignment once freed: the graph
-/// launches into them, so a freed one returns to the region only when its graph is dropped.
+/// A device's blocks taken or freed while a CUDA graph captured, each with its size and alignment once freed: the graph
+/// launches into them, so a freed one is freed only when its graph is dropped.
 #[derive(Default)]
 pub(crate) struct GraphMemory {
     capturing: bool,
@@ -38,14 +38,24 @@ impl GraphMemory {
         }
     }
 
-    /// Records `ptr` of device `index` as freed if a CUDA graph holds it; returns whether it does.
+    /// Records `ptr` of device `index` as freed if a CUDA graph holds it, or one is capturing there (a `cudaFree` would
+    /// end the capture, and the graph may launch into it); returns whether it does.
     pub(crate) fn defer(index: usize, ptr: NonNull<u8>, nbytes: usize, alignment: usize) -> bool {
+        let addr = ptr.as_ptr() as usize;
+
         if GRAPHS.load(Ordering::Acquire) > 0
             && let Some(held) = Self::all().get_mut(&index)
-            && let Some(freed) = held.blocks.get_mut(&(ptr.as_ptr() as usize))
         {
-            *freed = Some((nbytes, alignment));
-            return true;
+            if let Some(freed) = held.blocks.get_mut(&addr) {
+                *freed = Some((nbytes, alignment));
+                return true;
+            }
+
+            if held.capturing {
+                held.blocks.insert(addr, Some((nbytes, alignment)));
+                held.taken.push(addr);
+                return true;
+            }
         }
 
         false
@@ -66,7 +76,7 @@ impl GraphMemory {
         std::mem::take(&mut held.taken)
     }
 
-    /// Lets go of `blocks` of device `index`: those already freed return to the region, the others
+    /// Lets go of `blocks` of device `index`: those already freed are freed now, the others
     /// when freed.
     pub(crate) fn release(index: usize, blocks: &[usize]) {
         let freed: Vec<(usize, (usize, usize))> = {
