@@ -54,9 +54,19 @@ impl Allocator for CudaAllocator {
 
         let ptr = NonNull::new(ptr.cast::<u8>())
             .filter(|_| err == 0)
-            .unwrap_or_else(|| panic!("{} out of memory: {nbytes} bytes requested", Device::Cuda(self.index)));
+            .unwrap_or_else(|| {
+                panic!(
+                    "{} out of memory: {nbytes} bytes requested",
+                    Device::Cuda(self.index)
+                )
+            });
 
-        assert_eq!(ptr.as_ptr().addr() % alignment, 0, "cudaMalloc is 256-byte aligned");
+        assert_eq!(
+            ptr.as_ptr().addr() % alignment,
+            0,
+            "cudaMalloc is 256-byte aligned"
+        );
+
         GraphMemory::track(self.index, ptr);
         let total = self.allocated.fetch_add(nbytes, Ordering::Relaxed) + nbytes;
         let device = Device::Cuda(self.index);

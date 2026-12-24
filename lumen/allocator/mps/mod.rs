@@ -41,9 +41,19 @@ impl Allocator for MpsAllocator {
             })
             .unwrap_or_else(|| panic!("mps:0 out of memory: {nbytes} bytes requested"));
 
-        assert_eq!(ptr.as_ptr().addr() % alignment, 0, "an MTLBuffer is page-aligned");
+        assert_eq!(
+            ptr.as_ptr().addr() % alignment,
+            0,
+            "an MTLBuffer is page-aligned"
+        );
         let total = self.allocated.fetch_add(nbytes, Ordering::Relaxed) + nbytes;
-        crate::profiler::report_memory(Device::Mps(0), ptr.as_ptr().addr(), nbytes as i64, total, total);
+        crate::profiler::report_memory(
+            Device::Mps(0),
+            ptr.as_ptr().addr(),
+            nbytes as i64,
+            total,
+            total,
+        );
 
         DataPtr::new(ptr, nbytes, alignment, self)
     }
@@ -54,7 +64,13 @@ impl Allocator for MpsAllocator {
         }
 
         let total = self.allocated.fetch_sub(nbytes, Ordering::Relaxed) - nbytes;
-        crate::profiler::report_memory(Device::Mps(0), ptr.as_ptr().addr(), -(nbytes as i64), total, total);
+        crate::profiler::report_memory(
+            Device::Mps(0),
+            ptr.as_ptr().addr(),
+            -(nbytes as i64),
+            total,
+            total,
+        );
 
         unsafe { lumen_mps_free(ptr.as_ptr()) }
     }
