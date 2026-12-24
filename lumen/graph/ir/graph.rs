@@ -1,11 +1,6 @@
-//! The graph: its values' types, inputs, nodes in topological order and outputs; building it node by node, reading it
-//! back, and its display.
-
+use super::{FUSION_SEPARATOR, Lines, Node, Primitive, Scope, TensorType, intern, intern_lines};
 use std::fmt;
 
-use super::{FUSION_SEPARATOR, Lines, Node, Primitive, Scope, TensorType, intern, intern_lines};
-
-/// A value of a graph: an index into its type table.
 pub type Var = usize;
 
 /// A traced program: value types, inputs, nodes in topological order and outputs.
@@ -112,9 +107,7 @@ impl Graph {
         self.outputs = outputs.to_vec();
         Ok(())
     }
-}
 
-impl Graph {
     /// Errors if any of `vars` is not a value of this graph.
     fn check_vars(&self, vars: &[Var]) -> Result<(), String> {
         match vars.iter().find(|&&v| v >= self.types.len()) {
