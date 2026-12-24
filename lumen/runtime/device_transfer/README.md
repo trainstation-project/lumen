@@ -8,9 +8,10 @@ host and device stages) end up here.
 
 - `mod.rs` — `CopyKernel`, the `COPY_H2D` / `COPY_D2H` ops with their built-in kernel tables, and the entry points
   `copy_h2d(dst, src)` and `copy_d2h(dst, src)`, which check the operands, record a profiler op and dispatch.
-- `pending.rs` — asynchronous copies to the host for staged plans: `to_host(src)` starts the copy and returns the
-  host tensor at once, recording it by address; `wait(addr)` (a host stage's `device_wait` step) blocks for it and
-  `wait_all` for what is left when the run ends. On CUDA the copy is a `cudaMemcpyAsync` into the pinned pool with
+- `pending.rs` — asynchronous copies to the host for staged plans: `to_host(src, dst)` starts the copy into `dst`
+  (from `host_for(src)`, which a compiled call's plan keeps between runs) and returns it at once, recording it by
+  address; `wait(addr)` (a host stage's `device_wait` step) blocks for it and
+  `wait_all` for what is left when the run ends. On CUDA the copy is a `cudaMemcpyAsync` into pinned memory with
   an event to wait on; on other devices the copy runs at the wait.
 - `cpu.rs` — a plain `memcpy` of `dst.nbytes()`; the CPU's kernel both ways, and MPS's device-to-host kernel.
 - `cuda.rs` — `cudaMemcpyAsync` on the default stream, run under the profiler's CUPTI correlation, so a copy runs

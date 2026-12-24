@@ -25,14 +25,30 @@ enum Pending {
 /// Copies started and not yet waited for, by the host address they write.
 static PENDING: Mutex<Option<HashMap<usize, Pending>>> = Mutex::new(None);
 
-/// Starts copying device tensor `src` to the host and returns the host tensor, which must not be read before
-/// `wait(its address)`: a CUDA copy is in flight into pinned memory; another device's runs at the wait.
-pub(crate) fn to_host(src: &Tensor) -> Tensor {
+/// A host tensor for `src` to be copied into: pinned for a contiguous CUDA tensor, so the copy runs asynchronously.
+pub(crate) fn host_for(src: &Tensor) -> Tensor {
+    #[cfg(lumen_cuda_linked)]
+    if let Device::Cuda(_) = src.device()
+        && src.is_contiguous()
+    {
+        let pinned = crate::allocator::pinned::pinned();
+        return unsafe { Tensor::empty_with(src.shape(), src.dtype(), Device::Cpu(0), pinned) };
+    }
+
+    let options = TensorOptions::new()
+        .dtype(src.dtype())
+        .device(Device::Cpu(0));
+    unsafe { Tensor::empty(src.shape(), options) }
+}
+
+/// Starts copying device tensor `src` into host tensor `dst` (from `host_for`) and returns it, which must not be read
+/// before `wait(its address)`: a CUDA copy is in flight into pinned memory; another device's runs at the wait.
+pub(crate) fn to_host(src: &Tensor, dst: Tensor) -> Tensor {
     if src.device() == Device::Cpu(0) || src.numel() == 0 {
         return src.to(Device::Cpu(0));
     }
 
-    let (dst, pending) = start(src);
+    let pending = start(src, &dst);
 
     PENDING
         .lock()
@@ -43,34 +59,25 @@ pub(crate) fn to_host(src: &Tensor) -> Tensor {
     dst
 }
 
-/// The host tensor and the pending copy into it, for device tensor `src`.
-fn start(src: &Tensor) -> (Tensor, Pending) {
+/// The pending copy of device tensor `src` into host tensor `dst`.
+fn start(src: &Tensor, dst: &Tensor) -> Pending {
     #[cfg(lumen_cuda_linked)]
     if let Device::Cuda(index) = src.device()
         && src.is_contiguous()
     {
-        let pinned = crate::allocator::pinned::pinned();
-        let dst = unsafe { Tensor::empty_with(src.shape(), src.dtype(), Device::Cpu(0), pinned) };
-        let event = super::cuda::copy_d2h_async(&dst, src);
+        let event = super::cuda::copy_d2h_async(dst, src);
         let keep = [src.clone(), dst.clone()];
 
         return match event {
-            Some(event) => (
-                dst,
-                Pending::Event {
-                    device: index,
-                    event,
-                    _keep: keep,
-                },
-            ),
-            None => (dst, Pending::Deferred(Box::new(|| {}))),
+            Some(event) => Pending::Event {
+                device: index,
+                event,
+                _keep: keep,
+            },
+            None => Pending::Deferred(Box::new(|| {})),
         };
     }
 
-    let options = TensorOptions::new()
-        .dtype(src.dtype())
-        .device(Device::Cpu(0));
-    let dst = unsafe { Tensor::empty(src.shape(), options) };
     let (from, to) = (src.clone(), dst.clone());
 
     let copy = move || {
@@ -78,7 +85,7 @@ fn start(src: &Tensor) -> (Tensor, Pending) {
             .expect("a host copy of one shape");
     };
 
-    (dst, Pending::Deferred(Box::new(copy)))
+    Pending::Deferred(Box::new(copy))
 }
 
 /// Blocks until the copy writing the host buffer at `addr` (if one is pending) has finished.

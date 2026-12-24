@@ -1,62 +1,94 @@
-//! `PinnedAllocator`: page-locked host memory for asynchronous copies between host and CUDA devices. A copy
-//! from the device into pageable memory blocks until it finishes; into pinned memory it returns at once.
-
+use std::collections::BTreeMap;
 use std::ptr::NonNull;
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use super::config::PINNED_ALLOCATOR_BYTES;
 use super::cpu::CpuAllocator;
-use super::{Allocator, DataPtr, Region};
+use super::{Allocator, DataPtr};
 use crate::device::Device;
 
-/// Host allocator handing out blocks of one `cudaHostAlloc`ed range, reserved on first use; a block that
-/// doesn't fit comes from the regular host heap instead (copies into it are synchronous).
-pub struct PinnedAllocator {
-    region: Region,
+#[link(name = "cudart")]
+unsafe extern "C" {
+    fn cudaFreeHost(ptr: *mut std::ffi::c_void) -> i32;
 }
 
-/// The process's pinned pool, as an allocator for host tensors.
+/// Host allocator handing out one `cudaHostAlloc` per allocation; when CUDA can't pin it, the memory comes from
+/// the regular host heap instead (copies into it are synchronous).
+#[derive(Default)]
+pub struct PinnedAllocator {
+    /// Pinned allocations as address -> bytes.
+    pinned: Mutex<BTreeMap<usize, usize>>,
+    allocated: AtomicUsize,
+}
+
+/// The process's pinned allocator, for host tensors.
 pub(crate) fn pinned() -> Arc<dyn Allocator> {
     Arc::clone(shared()) as Arc<dyn Allocator>
 }
 
-/// Whether `ptr` points into the pinned pool's page-locked range.
+/// Whether `ptr` points into a pinned allocation.
 pub(crate) fn is_pinned(ptr: *const u8) -> bool {
-    NonNull::new(ptr.cast_mut()).is_some_and(|ptr| shared().region.contains(ptr))
+    let addr = ptr.addr();
+    let pinned = shared().lock();
+
+    pinned
+        .range(..=addr)
+        .next_back()
+        .is_some_and(|(&start, &len)| addr < start + len)
 }
 
 /// The process-wide pinned allocator.
 fn shared() -> &'static Arc<PinnedAllocator> {
     static PINNED: OnceLock<Arc<PinnedAllocator>> = OnceLock::new();
 
-    PINNED.get_or_init(|| {
-        Arc::new(PinnedAllocator {
-            region: Region::new(
-                Device::Cpu(0),
-                PINNED_ALLOCATOR_BYTES,
-                PINNED_ALLOCATOR_BYTES,
-            ),
-        })
-    })
+    PINNED.get_or_init(Default::default)
 }
 
-/// Reserves `nbytes` of page-locked host memory, or `None` when CUDA can't.
-fn reserve(nbytes: usize) -> Option<NonNull<u8>> {
-    let mut ptr = std::ptr::null_mut();
-    let err = unsafe { crate::runtime::stream::cuda::ffi::cudaHostAlloc(&mut ptr, nbytes, 0) };
-    NonNull::new(ptr.cast()).filter(|_| err == 0)
+impl PinnedAllocator {
+    /// The pinned allocations, locked.
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<usize, usize>> {
+        self.pinned.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 impl Allocator for PinnedAllocator {
-    /// A pinned block at `alignment`, or a regular host one when the pool has no room.
+    /// A pinned block at `alignment` (`cudaHostAlloc` is page-aligned), or a regular host one when CUDA can't pin it.
     fn allocate(self: Arc<Self>, nbytes: usize, alignment: usize) -> DataPtr {
-        match self.region.try_take(nbytes, alignment, reserve) {
-            Some(ptr) => DataPtr::new(ptr, nbytes, alignment, self),
-            None => Arc::new(CpuAllocator).allocate(nbytes, alignment),
-        }
+        let mut ptr = std::ptr::null_mut();
+
+        let err = match nbytes {
+            0 => 1,
+            _ => unsafe { crate::runtime::stream::cuda::ffi::cudaHostAlloc(&mut ptr, nbytes, 0) },
+        };
+
+        let Some(ptr) = NonNull::new(ptr.cast::<u8>()).filter(|_| err == 0) else {
+            return Arc::new(CpuAllocator).allocate(nbytes, alignment);
+        };
+
+        self.lock().insert(ptr.as_ptr().addr(), nbytes);
+        let total = self.allocated.fetch_add(nbytes, Ordering::Relaxed) + nbytes;
+        crate::profiler::report_memory(
+            Device::Cpu(0),
+            ptr.as_ptr().addr(),
+            nbytes as i64,
+            total,
+            total,
+        );
+
+        DataPtr::new(ptr, nbytes, alignment, self)
     }
 
     unsafe fn deallocate(&self, ptr: NonNull<u8>, nbytes: usize, _alignment: usize) {
-        self.region.give(ptr, nbytes)
+        self.lock().remove(&ptr.as_ptr().addr());
+        let total = self.allocated.fetch_sub(nbytes, Ordering::Relaxed) - nbytes;
+        crate::profiler::report_memory(
+            Device::Cpu(0),
+            ptr.as_ptr().addr(),
+            -(nbytes as i64),
+            total,
+            total,
+        );
+
+        unsafe { cudaFreeHost(ptr.as_ptr().cast()) };
     }
 }

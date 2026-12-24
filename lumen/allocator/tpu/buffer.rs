@@ -15,7 +15,6 @@ unsafe impl Send for Buffer {}
 unsafe impl Sync for Buffer {}
 
 impl Buffer {
-    /// The buffer of runtime `handle`, `rows` rows long.
     pub(super) fn new(handle: NonNull<c_void>, rows: usize) -> Self {
         Buffer {
             handle: Mutex::new(handle),
