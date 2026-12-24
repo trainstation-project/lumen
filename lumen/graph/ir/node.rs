@@ -1,6 +1,6 @@
+use super::{Primitive, Var};
 use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
-use super::{Primitive, Var};
 
 /// One primitive application producing a single output value.
 #[derive(Debug, Clone, PartialEq)]
