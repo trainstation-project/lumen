@@ -30,8 +30,8 @@ and execution: graph -> the device's pass list -> codegen (`Device::lower`) -> p
   `overlap` (run collectives early and `device_wait`s, of collectives or of copies from the device, late).
 - `remat.rs` - `rematerialize`: recomputes large values before later readers until the plan's workspace
   fits `memory_limit`; called from `plan/compile.rs`.
-- `python.rs` - the Python `Plan` class, kernel launch capture for code dumps, and the hooks through which
-  Triton and CUDA (CuTe) kernels, GEMMs and attention are launched from Rust.
+- `python.rs` - the Python `Plan` class, kernel launch capture for code dumps, and the functions through
+  which Rust launches Triton and CUDA (CuTe) kernels, GEMMs and attention by calling into Python.
 - `__init__.py`, `_C.pyi` - Python shim and stubs for `lumen.graph_compiler.Plan`.
 - `config/` - `CompilerConfig`, the flags every pass reads.
 - `passes/` - every graph pass; see its README for the pipeline order.

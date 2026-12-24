@@ -22,8 +22,7 @@ code generated per fusion so the fixed kernels can read and write its operands i
     `TUNED_MACS` multiply-adds.
   - `launch.py`: compiles a forward fusion through `ampere.forward.AmpereAttentionForward` once per operand layout,
     score ops, causal diagonal and config, against fake tensors of those exact shapes and strides, so Rust launches
-    it as a plain `cuLaunchKernel` through `runtime::kernel::cuda::ATTENTION` (installed from Python with
-    `set_attention`).
+    it as a plain `cuLaunchKernel` through `graph_compiler::python::cuda_attention`.
   - `ampere/forward.py`, `ampere/backward.py`: FlashAttention-2 kernels in the CuTe DSL, ported from
     FlashAttention's SM80 code. Codegen only routes forward fusions to CUDA; nothing in Rust launches the backward
     kernels.
@@ -36,7 +35,7 @@ code generated per fusion so the fixed kernels can read and write its operands i
     default (64x64, or 32x32 when a head row exceeds 256 bytes). `FlashAttention` is the Kernel for both forward
     and backward steps.
   - `launch.rs`: `is_attention` (used by `codegen/devices/triton` to pick the kernel), per-layout `Prepared` state, and
-    `attention`, which calls the Python launcher installed by `set_attention`. Operands whose last dim isn't
+    `attention`, which calls the Python launcher (`graph_compiler::python::triton_attention`). Operands whose last dim isn't
     contiguous are copied contiguous first.
 - `mps/` — Metal flash attention.
   - `forward_kernel.metal` (tiled simdgroup-matrix prefill kernel and per-query decode kernel),

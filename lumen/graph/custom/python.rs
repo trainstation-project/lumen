@@ -1,5 +1,5 @@
-use pyo3::prelude::*;
 use crate::tensor::python::PyTensor;
+use pyo3::prelude::*;
 
 /// Python callables registered as custom ops, indexed by the kernel handle stored in `CustomCall`.
 static CUSTOM_OPS: std::sync::RwLock<Vec<Py<PyAny>>> = std::sync::RwLock::new(Vec::new());
@@ -16,7 +16,7 @@ fn _register_custom_op(f: Py<PyAny>) -> usize {
 }
 
 /// Calls the Python custom op with handle `kernel` on `args`, holding the GIL.
-fn call_custom_op(kernel: usize, args: &[crate::Tensor]) -> Result<(), String> {
+pub(crate) fn call_custom_op(kernel: usize, args: &[crate::Tensor]) -> Result<(), String> {
     Python::attach(|py| {
         let f = {
             let ops = CUSTOM_OPS
@@ -34,8 +34,7 @@ fn call_custom_op(kernel: usize, args: &[crate::Tensor]) -> Result<(), String> {
     })
 }
 
-/// Adds the custom-op registration to `lumen.graph.custom._C` and installs the custom-op call hook.
+/// Adds the custom-op registration to `lumen.graph.custom._C`.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    super::set_hook(call_custom_op);
     m.add_function(wrap_pyfunction!(_register_custom_op, m)?)
 }

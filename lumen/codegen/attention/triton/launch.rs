@@ -1,8 +1,6 @@
 //! Flash attention on Triton: which kernels the attention passes fuse into, and running the forward
 //! and backward fusions through the Python Triton kernels.
 
-use std::sync::OnceLock;
-
 use crate::codegen::attention::AttentionCodegen;
 use crate::codegen::attention::triton::{AttentionConfig, untuned_attention};
 use crate::codegen::devices::triton as codegen;
@@ -37,14 +35,6 @@ pub struct Launch<'a> {
 
 /// Launches a flash-attention kernel.
 pub type Attention = fn(&Launch) -> Result<(), String>;
-
-/// The flash-attention launcher installed from Python.
-static ATTENTION: OnceLock<Attention> = OnceLock::new();
-
-/// Installs the flash-attention launcher; later calls are ignored.
-pub(crate) fn set_attention(launch: Attention) {
-    let _ = ATTENTION.set(launch);
-}
 
 /// Whether `p` is a flash-attention fusion.
 pub(crate) fn is_attention(p: &Primitive) -> bool {
@@ -213,9 +203,7 @@ pub(crate) fn attention(
     outs: &[Tensor],
     config: Option<&AttentionConfig>,
 ) -> Result<(), String> {
-    let launch = ATTENTION.get().ok_or(
-        "the Triton backend's flash attention is Python's (lumen.codegen.attention.triton.kernel): none is installed",
-    )?;
+    let launch: Attention = crate::graph_compiler::python::triton_attention;
 
     let given: Vec<&Tensor> = std::iter::once(out).chain(outs).collect();
 
