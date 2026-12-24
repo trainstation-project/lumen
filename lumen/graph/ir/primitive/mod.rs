@@ -1,6 +1,3 @@
-//! The primitive ops a graph node can apply: the `Primitive` enum and its names (here), the op enums it carries
-//! (`ops`), output type inference (`infer`) and how it prints (`display`).
-
 mod display;
 mod infer;
 mod ops;
@@ -211,15 +208,12 @@ pub enum Primitive {
         index: usize,
         ty: TensorType,
     },
-    /// A user custom op: Python function `kernel` mutating the operands at `mutated`; each
-    /// `(m, j)` of `overlappable` says mutated operand `m` may share memory with operand `j`.
     CustomCall {
         label: &'static str,
         kernel: usize,
         mutated: Vec<usize>,
         overlappable: Vec<(usize, usize)>,
     },
-    /// A `lumen.kernels.pallas` TPU kernel producing `outputs`.
     PallasCall {
         label: &'static str,
         kernel: usize,
