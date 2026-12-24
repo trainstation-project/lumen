@@ -27,7 +27,7 @@ steps, and the autotuner times its configs.
   `untuned` (128x256/8 warps when its CTAs fill a wave, else 128x128/4 warps). Exposed to Python as
   `lumen.autotune.CudaGemmConfig`.
 - `Gemm` (`Kernel`): tuned only at `TUNED_MACS` (1024³) multiply-adds or more. `run` transposes operands to
-  A (.., m, k) / B (.., k, n) and calls the launcher installed in `runtime::kernel::cuda::GEMM`, with
+  A (.., m, k) / B (.., k, n) and calls the Python launcher (`graph_compiler::python::cuda_gemm`), with
   `Output::Product` for a plain matmul or `Output::Epilogue` carrying code from `codegen::devices::cuda::generated`.
 - `ampere.py`: `AmpereGemm`, the SM80 kernel (mma.sync, cp.async), adapted from QuACK's GEMM classes.
 - `launch.py`: compiles `AmpereGemm` per dtypes, majors, batching and tile against symbolic-extent tensors so
@@ -50,8 +50,8 @@ steps, and the autotuner times its configs.
   `gemv_configs` / `untuned_gemv` are the GEMV kernel's tiles (`block_m` the rows, a power of two). Python class
   `lumen.autotune.TritonGemmConfig`. `Gemm` (`Kernel`) runs dots, GEMM fusions, `dot_row` fusions and linear
   cross entropy.
-- `launch.rs`: `gemm` generates prologues/epilogue once per tensor layout and calls the Python launcher set by
-  `set_gemm`; `runs_gemv` picks the GEMV kernel for a matrix-vector product (`gemv`), unless a row epilogue or
+- `launch.rs`: `gemm` generates prologues/epilogue once per tensor layout and calls the Python launcher
+  (`graph_compiler::python::triton_gemm`); `runs_gemv` picks the GEMV kernel for a matrix-vector product (`gemv`), unless a row epilogue or
   row halves need the GEMM; `hold_operands` starts an updated output from its operand unless it already lives in the
   operand's buffer (planned in place), for GEMM fusions and split-K combines alike; `is_gemm` decides which steps run here; `DOT_ROW` / `dot_partials` fusion names.
 - `row.rs`: `row_epilogue` (a tile holds whole rows, so row reductions run on the accumulator and the product
@@ -112,5 +112,4 @@ steps, and the autotuner times its configs.
   Metal functor, or TPU spec `nodes`).
 - Column regions come from `codegen/regions.rs` (`gemm_regions`, `gemm_expanded`); the GEMM dot of a body comes
   from `codegen/kinds.rs` (`gemm_dot`).
-- CUDA and Triton GEMM launchers are Python functions registered when the Python extension module loads
-  (`graph_compiler/python.rs`); running a GEMM with none installed fails with an error.
+- CUDA and Triton GEMM launchers call into Python (`graph_compiler/python.rs`).

@@ -425,7 +425,7 @@ fn current(t: &crate::Tensor) {
 /// Launches lumen's Triton GEMM on `[a, b, out]` with `sizes`, the tile `config`, and the fused epilogue; with
 /// `gemv`, its matrix-vector kernel.
 #[allow(clippy::too_many_arguments)]
-fn triton_gemm(
+pub(crate) fn triton_gemm(
     tensors: [&crate::Tensor; 3],
     sizes: [usize; 4],
     accum_dtype: DType,
@@ -569,7 +569,7 @@ fn triton_gemm(
 
 /// Launches a generated Triton elementwise loop kernel over `n` elements in `programs` programs.
 #[allow(clippy::too_many_arguments)]
-fn triton_loop(
+pub(crate) fn triton_loop(
     kernel: &crate::codegen::devices::triton::Kernel,
     config: &crate::codegen::elementwise::triton::LoopConfig,
     functions: &[crate::runtime::kernel::triton::Function],
@@ -729,7 +729,7 @@ fn triton_loop(
 }
 
 /// Launches one of lumen's Triton flash-attention kernels (`launch.kernel`) with its tile config.
-fn triton_attention(
+pub(crate) fn triton_attention(
     launch: &crate::codegen::attention::triton::launch::Launch,
 ) -> Result<(), String> {
     let config = launch.config;
@@ -845,7 +845,7 @@ fn triton_attention(
 /// whether its tensors are 16-byte aligned; every launch is a `cuLaunchKernel` from here, passing each operand (and
 /// the product) as its address and a fused epilogue's tensors as pointers, without Python.
 #[cfg_attr(not(lumen_cuda_linked), allow(unused_variables))]
-fn cuda_gemm(
+pub(crate) fn cuda_gemm(
     a: &crate::Tensor,
     b: &crate::Tensor,
     output: crate::runtime::kernel::cuda::Output<'_>,
@@ -1050,7 +1050,7 @@ fn copy_bytes(t: &crate::Tensor) -> usize {
 /// the score ops, the causal diagonal and the config, and every launch is a `cuLaunchKernel` from here, passing each
 /// operand as its address (its tensor's plus its offset).
 #[cfg_attr(not(lumen_cuda_linked), allow(unused_variables))]
-fn cuda_attention(
+pub(crate) fn cuda_attention(
     forward: &crate::codegen::attention::cuda::Forward,
     tensors: &[crate::Tensor],
     config: &crate::codegen::attention::cuda::Config,
@@ -1215,7 +1215,7 @@ fn gemm_tensor(
 /// from here, on lumen's stream (a CUDA graph's while it captures). The shape is the fastest of
 /// `shapes()` when autotuning (timed once a kernel and argument classes), else the untuned one.
 #[cfg_attr(not(lumen_cuda_linked), allow(unused_variables))]
-fn cuda_launch(
+pub(crate) fn cuda_launch(
     name: &str,
     source: &str,
     tensors: &[crate::Tensor],
@@ -1407,14 +1407,8 @@ fn tuned(
     Ok(fastest.1)
 }
 
-/// Registers the Triton and CUDA launch hooks and the module's Python functions and class.
+/// Registers the module's Python functions and class.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    crate::runtime::kernel::cuda::set_launch(cuda_launch);
-    crate::runtime::kernel::cuda::set_gemm(cuda_gemm);
-    crate::runtime::kernel::cuda::set_attention(cuda_attention);
-    crate::codegen::dot_general::triton::launch::set_gemm(triton_gemm);
-    crate::runtime::kernel::triton::set_loop(triton_loop);
-    crate::codegen::attention::triton::launch::set_attention(triton_attention);
     m.add_function(wrap_pyfunction!(_capture_launches, m)?)?;
     m.add_function(wrap_pyfunction!(_captured_launches, m)?)?;
     m.add_function(wrap_pyfunction!(_kernel_source, m)?)?;

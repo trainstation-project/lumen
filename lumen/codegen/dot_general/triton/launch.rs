@@ -1,7 +1,5 @@
 //! Running GEMM steps (plain dots and dots with fused epilogues) through the Python Triton GEMM kernel.
 
-use std::sync::OnceLock;
-
 use crate::codegen::devices::triton::Triton;
 use crate::codegen::dot_general::GemmCodegen;
 use crate::codegen::dot_general::triton::cross_entropy;
@@ -43,14 +41,6 @@ pub(crate) const DOT_ROW: &str = "dot_row";
 
 /// Name of a matmul writing its product and partials of the normalization row reading it.
 const DOT_PARTIALS: &str = "dot_partials";
-
-/// The GEMM launcher installed from Python.
-static GEMM: OnceLock<Gemm> = OnceLock::new();
-
-/// Installs the GEMM launcher; later calls are ignored.
-pub(crate) fn set_gemm(gemm: Gemm) {
-    let _ = GEMM.set(gemm);
-}
 
 /// A tensor's shape and strides.
 fn layout(t: &Tensor) -> (&[usize], &[usize]) {
@@ -206,13 +196,11 @@ pub(crate) fn gemm(
     outs: &[Tensor],
     tuned: Option<&Config>,
 ) -> Result<(), String> {
-    let launch = GEMM
-        .get()
-        .ok_or("the Triton backend's GEMM is Python's (lumen.codegen.dot_general.triton.gemm_kernel): none is installed")?;
+    let launch: Gemm = crate::graph_compiler::python::triton_gemm;
 
     if let Primitive::LinearCrossEntropy = step.primitive {
         let config = tuned.copied().unwrap_or(CONFIGS[UNTUNED]);
-        return cross_entropy::run(*launch, step, inputs, out, &config);
+        return cross_entropy::run(launch, step, inputs, out, &config);
     }
 
     let key = layouts(inputs.iter().chain([out]).chain(outs));

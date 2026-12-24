@@ -1,39 +1,19 @@
 //! Launching CUDA kernels: a compiled kernel (a Triton or CuTe cubin) enqueued with `cuLaunchKernel` straight from
-//! Rust, through the driver entry points `driver` loads; and the CuTe launcher and GEMM Python installs.
+//! Rust, through the driver entry points `driver` loads; and what a CuTe GEMM writes (`Output`).
 
 #[cfg(lumen_cuda_linked)]
 pub(crate) mod driver;
 
 #[cfg(lumen_cuda_linked)]
 use std::ffi::{CStr, c_char, c_uint, c_void};
-use std::sync::OnceLock;
 
 #[cfg(lumen_cuda_linked)]
 use super::Launch;
 use crate::Tensor;
 #[cfg(lumen_cuda_linked)]
 use crate::codegen::devices::cuda::Cuda;
-use crate::codegen::dot_general::cuda::Config;
 #[cfg(lumen_cuda_linked)]
 use driver::{Compiled, PARAM_BYTES, Value, bytes, driver};
-
-/// Launches kernel `name` of module `source` (compiling it on its first launch) on `tensors`, its
-/// inputs then its `outputs` outputs, each a flat view of the elements it spans, over `n` elements.
-pub type Launcher = fn(
-    name: &str,
-    source: &str,
-    tensors: &[Tensor],
-    outputs: usize,
-    n: usize,
-) -> Result<(), String>;
-
-/// The launcher installed from Python (`lumen.codegen.devices.cuda`).
-pub(crate) static LAUNCH: OnceLock<Launcher> = OnceLock::new();
-
-/// Installs the launcher; later calls are ignored.
-pub(crate) fn set_launch(launch: Launcher) {
-    let _ = LAUNCH.set(launch);
-}
 
 /// What a GEMM writes: its product, or the outputs of the epilogue fused after it.
 #[cfg_attr(not(lumen_cuda_linked), allow(dead_code))]
@@ -49,27 +29,6 @@ pub enum Output<'a> {
         inputs: &'a [Tensor],
         outputs: &'a [Tensor],
     },
-}
-
-/// Writes `a @ b`, tensors (m, k) and (k, n), or batched (l, m, k) and (l, k, n), each laid out as given, to `output`,
-/// with the tile of `config` (the untuned one when `None`), compiling its GEMM on first use.
-pub type Gemm =
-    fn(a: &Tensor, b: &Tensor, output: Output<'_>, config: Option<&Config>) -> Result<(), String>;
-
-/// The GEMM installed from Python (`lumen.codegen.dot_general.cuda.launch`).
-pub(crate) static GEMM: OnceLock<Gemm> = OnceLock::new();
-
-/// Installs the GEMM; later calls are ignored.
-pub(crate) fn set_gemm(gemm: Gemm) {
-    let _ = GEMM.set(gemm);
-}
-
-/// The flash-attention forward installed from Python (`lumen.codegen.attention.cuda.launch`).
-pub(crate) static ATTENTION: OnceLock<crate::codegen::attention::cuda::Launch> = OnceLock::new();
-
-/// Installs the flash-attention forward; later calls are ignored.
-pub(crate) fn set_attention(attention: crate::codegen::attention::cuda::Launch) {
-    let _ = ATTENTION.set(attention);
 }
 
 #[cfg(lumen_cuda_linked)]

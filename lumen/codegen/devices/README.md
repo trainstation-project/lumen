@@ -34,4 +34,4 @@ kernel family needs lives in that family (`codegen/<family>/<device>`).
 
 - Constants are always emitted from their raw bits, never as decimal literals, so every dtype is exact.
 - Generated kernels are named after a hash of their source (`named`), so identical kernels share a name and a compile cache entry.
-- The Rust side compiles and launches through these Python modules. If none is installed, CUDA and Triton launches fail with an error naming the module.
+- The Rust side compiles and launches through these Python modules, calling them directly (`graph_compiler/python.rs`).

@@ -21,7 +21,7 @@ use crate::codegen::store::triton::gather_index;
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::plan::CudaStep;
 use crate::plan::step::Tensors;
-use crate::runtime::kernel::cuda::{GEMM, Output};
+use crate::runtime::kernel::cuda::Output;
 
 /// Bytes of the vectors the GEMM's epilogue moves the product by, from shared memory to its outputs.
 const VECTOR_BYTES: usize = 16;
@@ -708,9 +708,7 @@ impl Kernel for Gemm {
             unreachable!("a matmul")
         };
 
-        let gemm = GEMM.get().ok_or(
-            "the CUDA backend's GEMM runs from Python (lumen.codegen.dot_general.cuda): none is installed",
-        )?;
+        let gemm = crate::graph_compiler::python::cuda_gemm;
 
         let outputs: Vec<Tensor> = std::iter::once(out).chain(outs).cloned().collect();
 

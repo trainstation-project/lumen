@@ -1,6 +1,6 @@
 //! The CUDA (CuTe DSL) flash-attention forward: which matched attentions its kernel runs, its configs, and each
 //! fusion's operands as the kernel takes them. The kernel and its compiler are Python (`ampere/`, `launch.py`);
-//! Rust launches it (`runtime::kernel::cuda::ATTENTION`).
+//! Rust launches it (`graph_compiler::python::cuda_attention`).
 //!
 //! The CUDA (CuTe DSL) flash-attention forward kernel: its autotuning candidates, the config it launches with
 //! untuned, and its launch on attention forward steps.
@@ -13,7 +13,6 @@ use crate::plan::CudaStep;
 use crate::plan::StepBase;
 use crate::plan::step::Tensors;
 use crate::plan::step::triton::layouts;
-use crate::runtime::kernel::cuda::ATTENTION;
 use crate::tensor::contiguous_strides;
 use crate::{DType, Tensor};
 
@@ -56,9 +55,6 @@ pub struct Forward {
     /// Head dims of Q/K and of V.
     pub heads: (usize, usize),
 }
-
-/// Launches forward `forward` on `tensors` (its operands' tensors, in order) with `config`.
-pub type Launch = fn(forward: &Forward, tensors: &[Tensor], config: &Config) -> Result<(), String>;
 
 /// `acc`, of `rows` x `cols` on the grid `grid_batch` gives `batch`, as the kernel's (batch, rows, heads, cols)
 /// shape, strides and offset, with the divisor of its heads (1 when it has none): an error unless its columns are
@@ -264,9 +260,7 @@ pub(crate) fn run(
     outs: &[Tensor],
     config: Option<&Config>,
 ) -> Result<(), String> {
-    let launch = ATTENTION.get().ok_or(
-        "the CUDA backend's flash attention runs from Python (lumen.codegen.attention.cuda): none is installed",
-    )?;
+    let launch = crate::graph_compiler::python::cuda_attention;
 
     let written: Vec<Tensor> = std::iter::once(out).chain(outs).cloned().collect();
     let f = forward(step, inputs, &written)?;

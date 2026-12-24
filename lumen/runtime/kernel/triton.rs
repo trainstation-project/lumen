@@ -3,7 +3,7 @@
 //! attention's, a scatter-add's) is its codegen's.
 
 use std::any::Any;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 #[cfg(lumen_cuda_linked)]
 use super::Launch;
@@ -54,27 +54,6 @@ impl Function {
 #[cfg_attr(not(lumen_cuda_linked), allow(dead_code))]
 pub struct Launches(pub(crate) Mutex<Vec<Arc<dyn Any + Send + Sync>>>);
 
-/// Launches a loop kernel over `n` outputs on `programs` programs with the given helper functions,
-/// finding or recording its compiled kernel in `launches`.
-pub type Loop = fn(
-    kernel: &Kernel,
-    config: &LoopConfig,
-    functions: &[Function],
-    launches: &Launches,
-    inputs: &[Tensor],
-    out: &Tensor,
-    n: usize,
-    programs: usize,
-) -> Result<(), String>;
-
-/// The loop launcher installed from Python.
-static LOOP: OnceLock<Loop> = OnceLock::new();
-
-/// Installs the loop launcher; later calls are ignored.
-pub(crate) fn set_loop(launch: Loop) {
-    let _ = LOOP.set(launch);
-}
-
 /// Launches `kernel` over `n` outputs, with enough programs for the block size, lanes and splits; its
 /// compiled kernels are kept in `launches`.
 pub(crate) fn launch(
@@ -86,9 +65,7 @@ pub(crate) fn launch(
     out: &Tensor,
     n: usize,
 ) -> Result<(), String> {
-    let launch = LOOP.get().ok_or(
-        "the Triton backend's loops launch from Python (lumen.codegen.devices.triton): none is installed",
-    )?;
+    let launch = crate::graph_compiler::python::triton_loop;
 
     let programs = match kernel.segments.as_slice() {
         [] => n.div_ceil(config.block_size / kernel.lanes) * kernel.splits,

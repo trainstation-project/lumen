@@ -11,14 +11,13 @@ without waiting. Codegen generates and compiles the kernels; the `Kernel` implem
   `Mps`, `Tpu` from `codegen::devices`).
 - `cuda/mod.rs` — `CudaLaunch` (compiled kernel, grid, runtime parameter values) launched with `cuLaunchKernel`
   straight from Rust on `stream::cuda::launch_stream()`, which is a CUDA graph's capture stream while one
-  captures. Also the launchers Python installs once at import: `LAUNCH` (CuTe kernels), `GEMM` (with
-  `Output`, the product or a fused epilogue's outputs) and `ATTENTION`.
+  captures; and `Output`, what a CuTe GEMM writes (the product or a fused epilogue's outputs).
 - `cuda/driver.rs` — the CUDA driver entry points, loaded from `libcuda.so.1` with `dlopen`; `Value` (a runtime
   argument) and its Triton specialization `Class`; `Compiled` (a kernel Triton compiled for one class of launches)
   and its cache (`key`, `compiled`); `sm_count`; and `counted`, which tags the nodes a step adds to a capturing
   CUDA graph with the step's label.
-- `triton.rs` — Triton launches as a CUDA kernel. Loop (elementwise) kernels go through the `Loop` launcher
-  Python installs (`set_loop`), with their generated jit helpers (`Function`) and the compiled kernels they keep
+- `triton.rs` — Triton launches as a CUDA kernel. Loop (elementwise) kernels go through the Python launcher
+  (`graph_compiler::python::triton_loop`), with their generated jit helpers (`Function`) and the compiled kernels they keep
   (`Launches`); `launch` computes the program count from block size, lanes, splits or segments. GEMM, attention
   and scatter-add launches belong to their codegen.
 - `mps.rs` / `mps.mm` — Metal launches. `MpsLaunch` dispatches a kernel's cached pipeline on the MPS stream, or,
@@ -42,6 +41,4 @@ without waiting. Codegen generates and compiles the kernels; the `Kernel` implem
 - An MPS kernel takes at most `MAX_ARGS` (31) argument buffers; a replayed launch keeps its tensors alive only on
   the last launch of the step.
 - A TPU launch carrying host data runs on its own after flushing the batch before it.
-- Python-installed launchers are set once (`OnceLock`); later installs are ignored, and launching before one is
-  installed errors.
 - CUDA launches append two null scratch pointers after the parameters, as Triton's kernels expect.

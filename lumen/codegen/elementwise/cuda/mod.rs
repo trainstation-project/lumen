@@ -19,7 +19,6 @@ use crate::graph_compiler::passes::horizontal::segments;
 use crate::plan::CudaStep;
 use crate::plan::StepBase;
 use crate::plan::step::Tensors;
-use crate::runtime::kernel::cuda::LAUNCH;
 use crate::{DType, Tensor};
 use std::sync::Arc;
 
@@ -244,9 +243,7 @@ impl Kernel for Elementwise {
         _: Option<&()>,
         (inputs, out, outs): &Tensors,
     ) -> Result<(), String> {
-        let launch = LAUNCH.get().ok_or(
-            "the CUDA backend launches from Python (lumen.codegen.devices.cuda): none is installed",
-        )?;
+        let launch = crate::graph_compiler::python::cuda_launch;
 
         let outputs: Vec<&Tensor> = std::iter::once(out).chain(outs).collect();
         let n = outputs.iter().map(|t| t.numel()).max().unwrap_or(0);
