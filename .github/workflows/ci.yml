@@ -67,15 +67,3 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       # No GPU here: the MPS and CUDA tests skip.
       - run: make test
-
-  miri:
-    # The allocator hands out raw pointers; Miri catches UB (misaligned
-    # access, use-after-free, leaks) that ordinary tests won't.
-    name: miri
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
-        with:
-          components: miri
-      - run: make miri

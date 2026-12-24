@@ -293,11 +293,10 @@ impl<S: Step + Clone> Plan for DevicePlan<S> {
                     .any(|s| s.inputs.iter().any(|&(b, _)| b == at))
         };
 
-        let copied = |t: &Tensor, ty: &TensorType| -> Result<Tensor, String> {
-            let options = TensorOptions::new().dtype(t.dtype()).device(device);
-            let copy = unsafe { Tensor::empty(t.shape(), options) };
-            copy.copy_(t)?;
-            Ok(copy.reshape(&ty.shape))
+        // A copy into the plan's tensor of `slot`, kept from its last run: a step copies without allocating. One
+        // already in it (the last run's result passed back) is used as it is.
+        let copied = |t: &Tensor, ty: &TensorType, slot: usize| -> Result<Tensor, String> {
+            Ok(self.staging.copied(slot, t, device)?.reshape(&ty.shape))
         };
 
         let mut params = Vec::with_capacity(inputs.len());
@@ -324,7 +323,17 @@ impl<S: Step + Clone> Plan for DevicePlan<S> {
                 up.iter()
                     .copied()
                     .zip(crate::runtime::device_transfer::copy_h2d_tpu(
-                        index, &srcs, &types,
+                        index,
+                        &srcs,
+                        &types,
+                        |bytes, alignment| {
+                            let like = |k: &Tensor| k.numel() == bytes && k.device() == device;
+
+                            self.staging.get(usize::MAX, like, || unsafe {
+                                let options = TensorOptions::new().dtype(DType::U8).device(device);
+                                Tensor::empty_aligned(&[bytes], options, alignment)
+                            })
+                        },
                     ))
                     .collect()
             }
@@ -357,7 +366,7 @@ impl<S: Step + Clone> Plan for DevicePlan<S> {
                         || (t.shares_storage_with(workspace)
                             && self.overwritten(i, within(workspace, t), device))) =>
                 {
-                    params.push(copied(t, ty)?)
+                    params.push(copied(t, ty, i)?)
                 }
                 // A contiguous TPU argument that is part of a larger storage (another plan's result, say) is copied into
                 // one of its own: the plan's program takes each storage whole, so it then sees the same buffers every call.
@@ -369,7 +378,7 @@ impl<S: Step + Clone> Plan for DevicePlan<S> {
                         || t.storage().nbytes()
                             > crate::tensor::device_bytes(device, t.dtype(), t.shape())) =>
                 {
-                    params.push(copied(t, ty)?)
+                    params.push(copied(t, ty, i)?)
                 }
                 _ if t.device() != device => {
                     return Err(format!(
@@ -391,13 +400,15 @@ impl<S: Step + Clone> Plan for DevicePlan<S> {
         }
 
         self.execute(device, &params, &[], workspace)?;
+        self.staging.finish(device)?;
 
         self.outputs_at
             .iter()
             .zip(&self.outputs)
-            .map(|(at, ty)| match *at {
+            .enumerate()
+            .map(|(k, (at, ty))| match *at {
                 Buffer::Workspace(offset) => Ok(view(offset, ty)),
-                Buffer::Input(i) if self.arguments[i] => copied(&params[i], ty),
+                Buffer::Input(i) if self.arguments[i] => copied(&params[i], ty, inputs.len() + k),
                 Buffer::Input(i) | Buffer::Scalar(i) => Ok(params[i].clone()),
                 Buffer::Output(_) => unreachable!("an owned plan has no output buffers"),
             })
@@ -664,27 +675,38 @@ impl StagedPlan {
         let mut values: Vec<Vec<Tensor>> = Vec::with_capacity(staged.stages.len());
         let started = std::cell::RefCell::new(Vec::new());
 
-        let resolve = |values: &[Vec<Tensor>], source: Source| match source {
-            Source::Input(i) => inputs[i].clone(),
-            Source::Stage(s, k) => values[s][k].clone(),
-            Source::ToHost(s, k) => {
-                let value = &values[s][k];
-                let mut op = crate::profiler::record_op("to_host", || vec![value.ty()]);
-                op.outputs(|| vec![value.ty()]);
-                let host = crate::runtime::device_transfer::pending::to_host(value);
-                started.borrow_mut().push(host.clone());
-                host
-            }
-            Source::ToDevice(s, k) => {
-                let value = &values[s][k];
-                let mut op = crate::profiler::record_op("to_device", || vec![value.ty()]);
-                op.outputs(|| vec![value.ty()]);
-                value.to(device)
-            }
+        let resolve = |values: &[Vec<Tensor>], source: Source| -> Result<Tensor, String> {
+            Ok(match source {
+                Source::Input(i) => inputs[i].clone(),
+                Source::Stage(s, k) => values[s][k].clone(),
+                Source::ToHost(s, k) => {
+                    let value = &values[s][k];
+                    let mut op = crate::profiler::record_op("to_host", || vec![value.ty()]);
+                    op.outputs(|| vec![value.ty()]);
+                    let host = crate::runtime::device_transfer::pending::to_host(value);
+                    started.borrow_mut().push(host.clone());
+                    host
+                }
+                // Into a tensor kept from the last run when the plan runs in a workspace, as a compiled call does.
+                Source::ToDevice(s, k) => {
+                    let value = &values[s][k];
+                    let mut op = crate::profiler::record_op("to_device", || vec![value.ty()]);
+                    op.outputs(|| vec![value.ty()]);
+
+                    match workspace {
+                        Some(_) => return self.staging.copied((s << 32) | k, value, device),
+                        None => value.to(device),
+                    }
+                }
+            })
         };
 
         for stage in &staged.stages {
-            let mut ins: Vec<Tensor> = stage.inputs.iter().map(|&s| resolve(&values, s)).collect();
+            let mut ins: Vec<Tensor> = stage
+                .inputs
+                .iter()
+                .map(|&s| resolve(&values, s))
+                .collect::<Result<_, _>>()?;
             ins.extend(stage.blocks.iter().map(|&b| inputs[n + b].clone()));
 
             // Host stages run on CPU copies; device stages run in their slice of the shared
@@ -711,12 +733,17 @@ impl StagedPlan {
         let outputs = staged
             .outputs
             .iter()
-            .map(|&s| match s {
-                Source::Input(i) => inputs[i].to(device),
+            .enumerate()
+            .map(|(k, &s)| match s {
+                Source::Input(i) if workspace.is_some() && inputs[i].device() != device => {
+                    self.staging.copied((1 << 63) | k, &inputs[i], device)
+                }
+                Source::Input(i) => Ok(inputs[i].to(device)),
                 s => resolve(&values, s),
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
 
+        self.staging.finish(device)?;
         crate::runtime::device_transfer::pending::wait_all(started.borrow().iter());
         Ok(outputs)
     }

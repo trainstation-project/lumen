@@ -550,6 +550,7 @@ impl CpuPlan {
             },
             steps: steps.into_iter().map(CpuStep::new).collect(),
             replay: Default::default(),
+            staging: Default::default(),
         }
     }
 }
@@ -578,6 +579,7 @@ impl StagedPlan {
                 interleaved,
             },
             staged,
+            staging: Default::default(),
         }
     }
 }

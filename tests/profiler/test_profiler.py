@@ -360,11 +360,6 @@ def test_host_waits_are_profiled():
 
 @pytest.mark.mps
 def test_device_transfers_are_profiled():
-    """Transfers between the host and MPS are ranges of their own: copying a
-    host input in, ``lumen::copy_h2d`` on the CPU (into staging memory, the
-    copy queued) and its ``copy_h2d`` kernel on the GPU; reading a result
-    back, ``lumen::copy_d2h`` on the CPU (a memcpy from shared memory: no
-    kernel), its ``lumen::wait`` inside it. Each the moved type in and out."""
     import numpy as np
 
     f = lumen.compile(lambda x: F.exp(F.matmul(x, x, "float32", "float32")), device="mps")
@@ -387,9 +382,8 @@ def test_device_transfers_are_profiled():
     h2d, d2h, wait = one("lumen::copy_h2d", "op"), one("lumen::copy_d2h", "op"), one("lumen::wait", "op")
     assert h2d["inputs"] == h2d["outputs"] == [("float32", [64, 64])]
     assert d2h["inputs"] == d2h["outputs"]
-    assert by_id[one("copy_h2d", "gpu")["parent"]] is h2d
     assert by_id[wait["parent"]] is d2h
-    assert not [e for e in events if e["kind"] == "gpu" and "d2h" in e["name"]]
+    assert not [e for e in events if e["kind"] == "gpu" and "copy" in e["name"]]
 
 
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA, TPU], indirect=True)

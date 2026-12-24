@@ -1,4 +1,3 @@
-//! `Storage`: a tensor's device allocation with a unique id and parameter state.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -6,10 +5,8 @@ use super::parameter::Parameter;
 use crate::allocator::{Allocator, DataPtr};
 use crate::device::Device;
 
-/// Next storage id; ids are never reused.
 static NEXT_STORAGE_ID: AtomicUsize = AtomicUsize::new(1);
 
-/// A block of device memory that tensors view.
 pub struct Storage {
     id: usize,
     data: DataPtr,
@@ -18,15 +15,10 @@ pub struct Storage {
     pub(crate) parameter: Parameter,
 }
 
-/// The allocator for `device`, panicking when the device has none.
-fn allocator_or_panic(device: Device) -> Arc<dyn Allocator> {
-    device.allocator().unwrap_or_else(|e| panic!("{e}"))
-}
-
 impl Storage {
-    /// Allocates `nbytes` on `device` at a multiple of `alignment`; panics if the device has no allocator.
     pub fn new(nbytes: usize, alignment: usize, device: Device) -> Self {
-        Self::with_allocator(nbytes, alignment, allocator_or_panic(device), device)
+        let allocator = device.allocator().unwrap_or_else(|e| panic!("{e}"));
+        Self::with_allocator(nbytes, alignment, allocator, device)
     }
 
     /// Allocates `nbytes` at a multiple of `alignment` with `allocator`, recording the storage as on `device`.

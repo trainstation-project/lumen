@@ -1,11 +1,8 @@
-//! `TensorOptions`, the optional dtype and device a tensor is created with.
 use super::dtype::DType;
 use crate::device::Device;
 
-/// Dtype used when none is given.
 pub const DEFAULT_DTYPE: DType = DType::F32;
 
-/// Optional dtype and device for creating a tensor; unset fields fall back to defaults.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TensorOptions {
     dtype: Option<DType>,

@@ -120,10 +120,10 @@ def test_patch_sets_settings_while_in_use():
     with pytest.raises(TypeError), compiler.patch(fuse=False, split_k="yes"):
         pass
     assert compiler.fuse and compiler.split_k
-    before = lumen.config.static_allocator_bytes
-    with lumen.config.patch(static_allocator_bytes=4 << 20):
-        assert lumen.config.static_allocator_bytes == 4 << 20
-    assert lumen.config.static_allocator_bytes == before
+    before = lumen.config.tpu_kind
+    with lumen.config.patch(tpu_kind="TPU v7"):
+        assert lumen.config.tpu_kind == "TPU v7"
+    assert lumen.config.tpu_kind == before
 
 
 @pytest.mark.mps

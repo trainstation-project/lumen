@@ -31,22 +31,20 @@ fn shared() -> &'static Arc<PinnedAllocator> {
 
     PINNED.get_or_init(|| {
         Arc::new(PinnedAllocator {
-            region: Region::new(Device::Cpu(0), PINNED_ALLOCATOR_BYTES),
+            region: Region::new(
+                Device::Cpu(0),
+                PINNED_ALLOCATOR_BYTES,
+                PINNED_ALLOCATOR_BYTES,
+            ),
         })
     })
 }
 
-/// Reserves `nbytes` of page-locked host memory; panics when CUDA can't.
-fn reserve(nbytes: usize) -> NonNull<u8> {
+/// Reserves `nbytes` of page-locked host memory, or `None` when CUDA can't.
+fn reserve(nbytes: usize) -> Option<NonNull<u8>> {
     let mut ptr = std::ptr::null_mut();
     let err = unsafe { crate::runtime::stream::cuda::ffi::cudaHostAlloc(&mut ptr, nbytes, 0) };
-
-    assert_eq!(
-        err, 0,
-        "cudaHostAlloc of {nbytes} pinned bytes failed (error {err})"
-    );
-
-    NonNull::new(ptr.cast()).expect("cudaHostAlloc returned a pointer")
+    NonNull::new(ptr.cast()).filter(|_| err == 0)
 }
 
 impl Allocator for PinnedAllocator {

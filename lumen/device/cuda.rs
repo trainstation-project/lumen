@@ -79,7 +79,6 @@ impl DeviceBackend for Cuda {
 
     #[cfg(lumen_cuda_linked)]
     fn allocator(&self, index: usize) -> Arc<dyn Allocator> {
-        use crate::allocator::config;
         use crate::allocator::cuda::CudaAllocator;
         use std::collections::HashMap;
         use std::sync::{Mutex, OnceLock};
@@ -91,12 +90,10 @@ impl DeviceBackend for Cuda {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
 
-        let capacity = config::static_allocator_bytes();
-
         Arc::clone(
             allocators
                 .entry(index)
-                .or_insert_with(|| Arc::new(CudaAllocator::new(index, capacity))),
+                .or_insert_with(|| Arc::new(CudaAllocator::new(index))),
         )
     }
 

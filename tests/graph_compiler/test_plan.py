@@ -399,7 +399,7 @@ def test_cpu_inside_a_compiled_function_transfers(device):
             y = f(x)
         events = prof.events()
         by_id = {e["id"]: e for e in events}
-        assert [e["name"] for e in events if e["kind"] == "gpu"] == ["copy_h2d", "mul"]
+        assert [e["name"] for e in events if e["kind"] == "gpu"] == ["mul"]
         (copy,) = [e for e in events if e["name"] == "lumen::copy_d2h"]
         names = []
         while copy.get("parent") in by_id:

@@ -1007,7 +1007,6 @@ def save(data, names=None):
 
 
 if __name__ == "__main__":
-    lumen.config.static_allocator_bytes = 4 << 30
     dry_run = "--dry-run" in sys.argv
     args = [a for a in sys.argv[1:] if a != "--dry-run"]
     backend = "triton"

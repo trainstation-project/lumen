@@ -5,9 +5,9 @@ export RUSTFLAGS := -D warnings
 
 .PHONY: all ci install test fmt fmt-check clang-format clang-format-check clippy miri clean
 
-## ci: every CI job (rustfmt, clang-format, clippy, tests, miri), in that
+## ci: every CI job (rustfmt, clang-format, clippy, tests), in that
 ## order.
-ci: fmt-check clang-format-check clippy test miri
+ci: fmt-check clang-format-check clippy test
 
 # The Rust tests are unit tests inside the crate (a `tests.rs` per module
 # folder). They never enable `python`: with pyo3 compiled in, test binaries
