@@ -1,6 +1,7 @@
 use super::{FUSION_SEPARATOR, Lines, Node, Primitive, Scope, TensorType, intern, intern_lines};
 use std::fmt;
 
+/// A value of a graph: an index into its type table.
 pub type Var = usize;
 
 /// A traced program: value types, inputs, nodes in topological order and outputs.
@@ -8,8 +9,11 @@ pub type Var = usize;
 pub struct Graph {
     /// Type of every value, indexed by `Var`.
     pub(crate) types: Vec<TensorType>,
+    /// The graph's inputs, in the order a call passes them.
     pub(crate) inputs: Vec<Var>,
+    /// Nodes in topological order: each reads only inputs and earlier nodes' outputs.
     pub(crate) nodes: Vec<Node>,
+    /// The values the graph returns, in order.
     pub(crate) outputs: Vec<Var>,
     /// Scope stamped on nodes appended next.
     pub(crate) scope: Scope,
