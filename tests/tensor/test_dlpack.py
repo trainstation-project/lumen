@@ -8,6 +8,7 @@ import pytest
 import lumen
 from lumen.tensor import _C
 
+
 np = pytest.importorskip("numpy")
 
 

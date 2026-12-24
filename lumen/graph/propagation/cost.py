@@ -9,6 +9,7 @@ from typing import Any, Sequence
 from lumen.tensor import placements as _placements
 from lumen.tensor.placements import Partial, Replicate, Shard, Sharding
 
+
 # A collective's fixed cost, in bytes moved: of two strategies moving as much, the one with fewer
 # collectives wins.
 LATENCY = 1024

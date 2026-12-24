@@ -5,6 +5,7 @@ import lumen.functional as F
 from lumen.codegen.devices.tpu import computed, pallas
 from lumen.kernels import pallas as pl
 
+
 # Length of the SMEM row holding a cache update's fetched start row.
 SCALARS = pallas.LANES
 

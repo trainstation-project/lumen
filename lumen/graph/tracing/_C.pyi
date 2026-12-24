@@ -1,8 +1,10 @@
 from typing import Any, Callable
 
+
 class ModuleWalk:
     """One module argument's walk, cached (by ``Walker``) while its lists hold the same elements and its fields the
     same values."""
+
 
 class Walker:
     """The tracer's walk over a compiled call's arguments (``tracer._walk``)."""

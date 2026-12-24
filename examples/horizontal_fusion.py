@@ -6,6 +6,7 @@ from optim import SGD
 import lumen
 from lumen.profiler import ProfilerActivity, profile, record_function
 
+
 DIM, LAYERS, PROFILED_STEPS = 256, 8, 10
 
 rng = np.random.default_rng(0)

@@ -8,6 +8,7 @@ import lumen
 import lumen.functional as F
 from lumen.custom_op import custom_op
 
+
 DEVICES = [
     CPU,
     MPS,

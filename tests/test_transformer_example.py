@@ -7,6 +7,7 @@ from helpers import CPU, MPS, TRITON_CUDA, meta
 import lumen
 import lumen.functional as F
 
+
 VOCAB, SEQ, DIM, HEADS, HIDDEN, LAYERS = 16, 32, 64, 4, 256, 2
 BATCH, PASSES, LR = 8, 3, 3e-3
 

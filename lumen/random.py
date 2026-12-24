@@ -4,6 +4,7 @@ import contextlib
 
 from lumen.graph.tracing import prims, tracer
 
+
 __all__ = [
     "fork_rng",
     "get_rng_state",

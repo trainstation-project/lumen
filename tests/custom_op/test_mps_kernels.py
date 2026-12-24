@@ -11,6 +11,7 @@ import lumen.functional as F
 from lumen.custom_op import MetalKernel, custom_op
 from lumen.profiler import ProfilerActivity, profile
 
+
 pytestmark = pytest.mark.mps
 
 if sys.platform != "darwin":

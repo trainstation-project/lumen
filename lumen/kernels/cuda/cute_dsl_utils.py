@@ -9,6 +9,7 @@ from typing import get_origin
 
 import cuda.bindings.driver as cuda
 
+
 try:
     from triton.tools.disasm import extract
 except ImportError:
@@ -20,6 +21,7 @@ from cutlass import BFloat16, Float8E4M3FN, Float8E5M2, Float16, Float32, Int32,
 from cutlass.base_dsl.tvm_ffi_builder import spec
 from cutlass.cute.nvgpu import tcgen05
 from cutlass.cutlass_dsl import NumericMeta
+
 
 # cutlass-dsl 4.8 adds Rubin (sm_107) tcgen05 helpers (cutlass.utils.rubin_helpers) and
 # tcgen05.append_s2t_broadcast_mode. Remove these shims once QuACK requires 4.8.
@@ -45,6 +47,7 @@ cute_compile_og = cute.compile
 # Fields annotated with cutlass.Constexpr[T] are emitted as ConstNone (not runtime args).
 # At call time, pass None for these fields; the compile-time value is baked in.
 import cutlass.cute._tvm_ffi_args_spec_converter as _converter_module  # noqa
+
 
 _original_convert_single_arg = _converter_module._convert_single_arg
 

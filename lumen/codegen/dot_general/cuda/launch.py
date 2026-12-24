@@ -17,6 +17,7 @@ from cutlass.cute.runtime import make_ptr
 from lumen.codegen.devices.cuda import VECTOR_BYTES, check, compiled_cubin, modules
 from lumen.codegen.dot_general.cuda.ampere import AmpereGemm
 
+
 # The CuTe type of each dtype a GEMM reads or writes, by lumen's name for it.
 DTYPES = {"float16": cutlass.Float16, "bfloat16": cutlass.BFloat16, "float32": cutlass.Float32}
 

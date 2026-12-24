@@ -20,6 +20,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+
 CUTE_DSL_PTXAS_PATH = os.environ.get("CUTE_DSL_PTXAS_PATH", None)
 
 
@@ -51,6 +52,7 @@ if CUTE_DSL_PTXAS_PATH:
     _force_keep_ptx_env()
 
 import cutlass  # noqa: E402
+
 
 VERBOSE = os.environ.get("CUTE_DSL_PTXAS_VERBOSE", "0") == "1"
 

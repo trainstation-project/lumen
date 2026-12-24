@@ -4,6 +4,7 @@ from lumen.device._C import DeviceLike
 from lumen.graph.ir._C import Graph
 from lumen.tensor._C import Tensor
 
+
 class Plan:
     """A graph compiled for execution by ``device``'s graph compiler (on
     MPS, with its elementwise ops fused), with its memory planned."""

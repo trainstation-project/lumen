@@ -19,6 +19,7 @@ from lumen.codegen.attention.tpu.utils import (
 from lumen.codegen.devices.tpu import pallas
 from lumen.kernels import pallas as pl
 
+
 # Length of the SMEM row holding the fetched causal offset.
 SCALARS = pallas.LANES
 

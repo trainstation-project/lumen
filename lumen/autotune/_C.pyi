@@ -8,11 +8,13 @@ class CudaAttentionConfig:
 
     def fits(self, h: int, hv: int) -> bool:
         """Whether the config runs head dims ``h`` (Q and K) and ``hv`` (V)."""
+
     tile_m: int
     tile_n: int
     stages: int
     warps: int
     q_in_regs: bool
+
 
 class CudaGemmConfig:
     """A tile of the CUDA backend's SM80 GEMM: ``stages`` 0 for as many as fit."""
@@ -21,11 +23,13 @@ class CudaGemmConfig:
     @staticmethod
     def candidates() -> list[CudaGemmConfig]:
         """Every config the autotuner times, in its order."""
+
     tile_m: int
     tile_n: int
     tile_k: int
     warps: int
     stages: int
+
 
 class TritonGemmConfig:
     """A tile of the Triton backend's GEMM."""
@@ -37,12 +41,14 @@ class TritonGemmConfig:
     def candidates(row: int | None = None) -> list[TritonGemmConfig]:
         """Every config the autotuner times for a plain GEMM, or for one with a row epilogue over rows ``row``
         wide."""
+
     block_m: int
     block_n: int
     block_k: int
     stages: int
     warps: int
     group_m: int
+
 
 class TritonAttentionConfig:
     """A tile of the Triton backend's flash attention."""
@@ -51,10 +57,12 @@ class TritonAttentionConfig:
     @staticmethod
     def candidates() -> list[TritonAttentionConfig]:
         """Every config the autotuner times, in its order."""
+
     block_m: int
     block_n: int
     stages: int
     warps: int
+
 
 class TritonLoopConfig:
     """The block and warps of the Triton backend's loop kernels (elementwise, row, reduction and scan)."""
@@ -63,8 +71,10 @@ class TritonLoopConfig:
     @staticmethod
     def candidates(lanes: int | None = None) -> list[TritonLoopConfig]:
         """Every config the autotuner times, or those it times for a kernel of ``lanes``."""
+
     block_size: int
     warps: int
+
 
 class MpsGemmConfig:
     """One Metal matmul kernel variant: ``algorithm`` "tiled", "mpp", "skinny" or "gemv"."""
@@ -82,6 +92,7 @@ class MpsGemmConfig:
     @staticmethod
     def candidates(algorithm: str | None = None) -> list[MpsGemmConfig]:
         """Every config the autotuner can time, or those of ``algorithm``."""
+
     bm: int
     bn: int
     bk: int
@@ -89,6 +100,7 @@ class MpsGemmConfig:
     cols: int
     prefetch: bool
     algorithm: str
+
 
 class MpsAttentionConfig:
     """How the Metal flash-attention forward runs: ``mpp`` on Metal Performance Primitives, its simdgroups a
@@ -101,9 +113,11 @@ class MpsAttentionConfig:
 
     def fits(self, h: int, hv: int, dtype: str) -> bool:
         """Whether the config runs head dims ``h`` (Q and K) and ``hv`` (V) of ``dtype``."""
+
     mpp: bool
     groups: int
     keys: int
+
 
 class MpsElementwiseConfig:
     """The launch of a Metal elementwise kernel: ``per_thread`` elements a thread in threadgroups of ``group``."""
@@ -112,9 +126,11 @@ class MpsElementwiseConfig:
     @staticmethod
     def candidates(itemsize: int = 4) -> list[MpsElementwiseConfig]:
         """Every launch the autotuner times for an output of ``itemsize``-byte elements."""
+
     per_thread: int
     group: int
     contiguous: bool
+
 
 def _push(configs: list[object]) -> None: ...
 def _pop() -> None: ...

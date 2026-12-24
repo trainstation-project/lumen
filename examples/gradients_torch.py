@@ -8,6 +8,7 @@ from optim import AdamW
 import lumen
 import lumen.functional as F
 
+
 device = sys.argv[1] if len(sys.argv) > 1 else "cpu"
 
 

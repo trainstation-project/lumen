@@ -20,6 +20,7 @@ import lumen
 import lumen.functional as F
 from lumen import prims
 
+
 try:
     import torch
 except ImportError:

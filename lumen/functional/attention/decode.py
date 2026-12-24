@@ -7,6 +7,7 @@ from lumen.functional.functions import amax, exp, le, sum, where
 from lumen.graph.tracing import prims
 from lumen.graph.tracing.tracer import TracedTensor, _accum_dtype, _common_dtype, _dot, _lift, _require_float
 
+
 __all__ = ["attention_decode"]
 
 

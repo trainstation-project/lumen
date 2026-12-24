@@ -9,6 +9,7 @@ from helpers import MPS, TRITON_CUDA, rand
 import lumen
 import lumen.functional as F
 
+
 DEVICES = [MPS, TRITON_CUDA]
 
 # Most buffers one horizontally fused kernel binds on each device.

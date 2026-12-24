@@ -6,6 +6,7 @@ from lumen.graph.tracing import prims
 from lumen.graph.tracing.tracer import TracedTensor
 from lumen.tensor import Tensor
 
+
 # Stack of (current step index, grid) for the pipelines being traced.
 _GRID = []
 

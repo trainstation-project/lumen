@@ -1,1 +1,36 @@
-pub(crate) mod python;
+use crate::tensor::python::PyTensor;
+use pyo3::prelude::*;
+
+static CUSTOM_OPS: std::sync::RwLock<Vec<Py<PyAny>>> = std::sync::RwLock::new(Vec::new());
+
+#[pyfunction]
+fn _register_custom_op(f: Py<PyAny>) -> usize {
+    let mut ops = CUSTOM_OPS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    ops.push(f);
+    ops.len() - 1
+}
+
+pub(crate) fn call_custom_op(kernel: usize, args: &[crate::Tensor]) -> Result<(), String> {
+    Python::attach(|py| {
+        let f = {
+            let ops = CUSTOM_OPS
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+            ops[kernel].clone_ref(py)
+        };
+
+        let tensors: Vec<PyTensor> = args.iter().map(|t| PyTensor::wrap(t.clone())).collect();
+
+        f.call1(py, (tensors,))
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+}
+
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(_register_custom_op, m)?)
+}

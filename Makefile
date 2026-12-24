@@ -103,6 +103,6 @@ update-precommit:
 	uv run --extra dev --no-default-groups pre-commit autoupdate
 
 style:
-	uv run --extra dev --no-default-groups pre-commit run --all-files
+	-uv run --extra dev --no-default-groups pre-commit run --all-files
 	$(CLANG_FORMAT) -i --style=file:.clang-format $(CPP_SOURCES)
 	cargo fmt --all

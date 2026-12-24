@@ -8,6 +8,7 @@ import lumen
 import lumen.functional as F
 from lumen.profiler import ProfilerActivity, profile, record_function
 
+
 TOKENS, DIM, HIDDEN, LAYERS, PROFILED_CALLS = 256, 1024, 2048, 2, 10
 
 

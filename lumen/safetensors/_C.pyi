@@ -4,6 +4,7 @@ from typing import Any, Sequence
 from lumen.device._C import DeviceLike
 from lumen.tensor._C import Tensor
 
+
 class safe_open:
     """An open safetensors file, read a tensor at a time (``lumen.safetensors``)."""
 
@@ -18,6 +19,7 @@ class safe_open:
     def close(self) -> None: ...
     def __enter__(self) -> "safe_open": ...
     def __exit__(self, *args: Any) -> None: ...
+
 
 def _safetensors_serialize(tensors: Sequence[tuple[str, Tensor]], metadata: dict[str, str] | None = None) -> bytes: ...
 def _safetensors_save_file(

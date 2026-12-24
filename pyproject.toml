@@ -45,6 +45,8 @@ exclude = ["lumen/**/*.rs", "lumen/**/*.mm"]
 # Agree with black (.pre-commit-config.yaml), so the two hooks settle.
 profile = "black"
 line_length = 119
+# Two blank lines after the imports, in .py and .pyi files alike.
+lines_after_imports = 2
 
 [tool.pyright]
 # The `lumen.<folder>._C` modules are created at runtime by the native

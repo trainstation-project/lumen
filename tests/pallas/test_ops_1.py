@@ -11,6 +11,7 @@ import lumen.functional as F
 from lumen.graph.tracing import prims
 from lumen.kernels import pallas as pl
 
+
 pytestmark = pytest.mark.tpu
 
 _EXAMPLES = 10

@@ -14,6 +14,7 @@ import lumen
 import lumen.functional as F
 from lumen.profiler import ProfilerActivity, profile, record_function
 
+
 REPO = "meta-llama/Llama-3.2-1B-Instruct"
 MAX_TOKENS = 1024
 NEW_TOKENS = 256

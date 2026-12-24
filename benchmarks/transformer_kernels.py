@@ -10,6 +10,7 @@ import numpy as np
 import lumen
 from lumen.profiler import ProfilerActivity, profile
 
+
 EXAMPLES = pathlib.Path(__file__).resolve().parent.parent / "examples"
 
 

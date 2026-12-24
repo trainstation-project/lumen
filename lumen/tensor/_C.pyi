@@ -4,7 +4,9 @@ from lumen.device._C import DeviceLike
 from lumen.tensor.names import AxisType
 from lumen.tensor.placements import Placement, Sharding
 
+
 Scalar = bool | int | float
+
 
 class Tensor:
     def __init__(
@@ -118,6 +120,7 @@ class Tensor:
     def __len__(self) -> int: ...
     def __getitem__(self, key: int | tuple[int, ...]) -> Tensor | Scalar: ...
     def __setitem__(self, key: int | tuple[int, ...], value: Scalar) -> None: ...
+
 
 def _to_dlpack(t: Tensor, wait: bool = True) -> Any: ...
 def _to_dlpack_versioned(t: Tensor, wait: bool = True) -> Any: ...

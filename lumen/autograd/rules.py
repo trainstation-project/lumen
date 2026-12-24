@@ -11,6 +11,7 @@ from lumen.autograd.core import (
 )
 from lumen.graph.tracing import prims, tracer
 
+
 deflinear(
     prims.add,
     lambda ct, x, y: [ct if isinstance(x, UndefinedPrimal) else None, ct if isinstance(y, UndefinedPrimal) else None],

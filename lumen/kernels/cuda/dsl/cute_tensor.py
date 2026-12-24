@@ -31,6 +31,7 @@ import cutlass.cute.tensor as _cute_tensor
 from cutlass._mlir.dialects import llvm
 from cutlass.cutlass_dsl import T, dsl_user_op
 
+
 _ORIGINAL_TO_ATTR = "_quack_original_to"
 _PATCHED_TO_ATTR = "_quack_rmem_tensor_to"
 _ORIGINAL_CLONE_ATTR = "_quack_original_clone"

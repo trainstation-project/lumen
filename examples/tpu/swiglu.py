@@ -6,6 +6,7 @@ import lumen
 import lumen.functional as F
 from lumen.profiler import ProfilerActivity, profile, record_function
 
+
 M, D, H, PROFILED_CALLS = 4096, 4096, 8192, 10
 
 

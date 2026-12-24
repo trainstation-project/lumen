@@ -5,6 +5,7 @@ from typing import Any, Sequence, final
 from lumen.device._C import DeviceLike
 from lumen.tensor._C import Scalar, Tensor
 
+
 @final
 class MetalKernel:
     """A Metal kernel of your own, for a custom op to launch into lumen's
@@ -21,6 +22,7 @@ class MetalKernel:
         grid: Sequence[int] | None = None,
         threadgroups: Sequence[int] | None = None,
     ) -> None: ...
+
 
 def _register_kernel(name: str, device: DeviceLike, kernel: Any) -> None: ...
 def _unregister_kernel(name: str, device: DeviceLike) -> bool: ...

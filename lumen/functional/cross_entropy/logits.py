@@ -8,6 +8,7 @@ from lumen.functional.functions import amax, exp, log, sum
 from lumen.graph.tracing import prims
 from lumen.graph.tracing.tracer import _lift, _require_float
 
+
 __all__ = ["cross_entropy"]
 
 

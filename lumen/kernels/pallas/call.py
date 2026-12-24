@@ -4,6 +4,7 @@ from lumen.graph.tracing import prims, tracer
 
 from .pipeline import _NAMES, BoundedSlice
 
+
 # Builders of each pallas_call's Mosaic program, indexed by the handle stored in its node.
 _CALLS = []
 

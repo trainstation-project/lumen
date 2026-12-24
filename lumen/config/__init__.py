@@ -7,6 +7,7 @@ from typing import Any
 
 from lumen.config._C import config
 
+
 __all__ = ["Patch", "config"]
 
 

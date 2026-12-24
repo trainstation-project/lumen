@@ -16,6 +16,7 @@ from lumen.autotune._C import (
     _push,
 )
 
+
 # The Metal kernels' configs, in a build with Metal (None in one without).
 MpsAttentionConfig = getattr(_C, "MpsAttentionConfig", None)
 MpsElementwiseConfig = getattr(_C, "MpsElementwiseConfig", None)

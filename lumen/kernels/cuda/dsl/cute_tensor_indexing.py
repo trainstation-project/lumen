@@ -17,6 +17,7 @@ from typing import Any
 import cutlass.cute.tensor as _cute_tensor
 from cutlass.cutlass_dsl import dsl_user_op
 
+
 _ORIGINAL_GETITEM_ATTR = "_quack_original_getitem"
 _ORIGINAL_SETITEM_ATTR = "_quack_original_setitem"
 _PATCHED_ATTR = "_quack_extended_indexing"

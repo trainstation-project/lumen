@@ -12,6 +12,7 @@ from typing import Any, Sequence
 from lumen.tensor import names as _names
 from lumen.tensor.names import AxisType
 
+
 # The reductions a ``Partial`` placement may be pending.
 REDUCE_OPS = ("sum", "max", "min", "avg")
 

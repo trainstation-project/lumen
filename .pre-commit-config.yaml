@@ -7,16 +7,37 @@ repos:
     rev: v2.3.1
     hooks:
       - id: autoflake
+        types: [file]
+        types_or: [python, pyi]
   - repo: https://github.com/pycqa/isort
     rev: 7.0.0
     hooks:
       - id: isort
         name: isort (python)
+        types_or: [python]
+      # isort leaves one blank line after a stub's imports whatever its options; this sorts .pyi files as .py files.
+      - id: isort
+        name: isort (pyi)
+        types_or: [pyi]
+        args: [--ext-format=py]
   - repo: https://github.com/psf/black
     rev: 25.11.0
     hooks:
       - id: black
+        types_or: [python]
         args: [--line-length=119, --target-version=py312]
+  # Black formats .pyi files in its stub style whatever its options; this formats them as .py files instead.
+  - repo: local
+    hooks:
+      - id: black-pyi
+        name: black (pyi)
+        language: python
+        additional_dependencies: [black==25.11.0]
+        types: [pyi]
+        entry: >-
+          python -c "import sys, pathlib, black;
+          mode = black.Mode(line_length=119, target_versions={black.TargetVersion.PY312});
+          [p.write_text(black.format_str(p.read_text(), mode=mode)) for p in map(pathlib.Path, sys.argv[1:])]"
   - repo: https://github.com/pre-commit/mirrors-clang-format
     rev: v21.1.6
     hooks:

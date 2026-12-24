@@ -12,6 +12,7 @@ from cutlass.experimental import primitives as prims
 
 import lumen.kernels.cuda.utils as utils
 
+
 _operator_max = getattr(operator, "max", None)
 _operator_min = getattr(operator, "min", None)
 _cutlass_min = getattr(cutlass, "min", None)

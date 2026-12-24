@@ -6,6 +6,7 @@ import lumen
 import lumen.functional as F
 from lumen.custom_op import MetalKernel, custom_op
 
+
 kernel = MetalKernel(
     """
     #include <metal_stdlib>

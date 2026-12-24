@@ -16,6 +16,7 @@ from lumen.graph.tracing import prims
 from lumen.tensor import placements as _placements
 from lumen.tensor.placements import Partial, Replicate, Shard, Sharding, local_shape, replicated
 
+
 # Primitives that move data between processes: they take local values, never sharded ones.
 COLLECTIVES = frozenset(
     "all_reduce all_gather reduce_scatter all_to_all broadcast reduce gather_to scatter_from send recv "
