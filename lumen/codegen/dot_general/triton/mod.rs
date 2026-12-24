@@ -596,7 +596,6 @@ impl Product<'_> {
 
 /// Tile shape and launch parameters for one Triton GEMM candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub struct Config {
     /// Output rows per program.
     pub block_m: usize,
@@ -858,7 +857,6 @@ pub(crate) fn partial_tile(n: usize) -> Option<usize> {
     (n > ROW_TILE && tile >= LEAST_PARTIAL_WIDTH).then_some(tile)
 }
 
-#[cfg(feature = "python")]
 crate::autotune::python::config_class! {
     /// `lumen.autotune.TritonGemmConfig`: a tile of the Triton backend's GEMM.
     PyTritonGemmConfig(Config) = "TritonGemmConfig" {

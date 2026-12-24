@@ -223,7 +223,6 @@ pub(crate) fn copy(dst: &Tensor, src: &Tensor) -> Result<(), String> {
 
 /// Block size and warp count for a kernel that loops over a flat range or a row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub struct LoopConfig {
     /// Elements handled per program per iteration.
     pub block_size: usize,
@@ -290,7 +289,6 @@ pub(crate) fn untuned_loop(lanes: usize) -> LoopConfig {
     }
 }
 
-#[cfg(feature = "python")]
 crate::autotune::python::config_class! {
     /// `lumen.autotune.TritonLoopConfig`: the block and warps of the Triton backend's loop kernels (elementwise,
     /// row, reduction and scan kernels).

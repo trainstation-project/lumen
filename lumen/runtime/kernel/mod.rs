@@ -11,11 +11,7 @@ pub(crate) mod triton;
 
 /// A backend's kernel launcher.
 #[cfg_attr(
-    not(any(
-        lumen_mps_linked,
-        lumen_tpu_linked,
-        all(feature = "python", lumen_cuda_linked)
-    )),
+    not(any(lumen_mps_linked, lumen_tpu_linked, lumen_cuda_linked)),
     allow(dead_code)
 )]
 pub(crate) trait Launch {

@@ -5,7 +5,6 @@ use crate::DType;
 use crate::graph::{Primitive, TensorType};
 
 pub mod mosaic;
-#[cfg(feature = "python")]
 pub(crate) mod python;
 #[cfg(test)]
 mod tests;

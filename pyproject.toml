@@ -33,14 +33,12 @@ dev = ["pre-commit"]
 test = ["pytest", "pytest-xdist", "numpy", "ml_dtypes"]
 
 [tool.maturin]
-# Mixed Rust/Python project in one folder: the crate, built with the
-# `python` feature, is installed as the native submodule `lumen._native`,
+# Mixed Rust/Python project in one folder: the crate is installed as the native submodule `lumen._native`,
 # which registers each folder's bindings as `lumen.<folder>._C`; the Python
 # files in ./lumen re-export them. The Rust and Objective-C++ sources
 # that share the folder stay out of the wheel.
 module-name = "lumen._native"
 python-source = "."
-features = ["python"]
 exclude = ["lumen/**/*.rs", "lumen/**/*.mm"]
 
 [tool.isort]

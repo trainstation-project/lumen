@@ -364,7 +364,6 @@ impl Tensor {
     }
 
     /// A view of `storage` with the given layout.
-    #[cfg(feature = "python")]
     pub(crate) fn from_storage(
         storage: Arc<Storage>,
         dtype: DType,

@@ -29,7 +29,6 @@ pub type Gemm = fn(
 ) -> Result<(), String>;
 
 /// Extra operands of a fused epilogue.
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub struct Epilogue<'a> {
     /// The fusion's inputs then its secondary outputs, passed to the epilogue in `EXTRA`.
     pub tensors: &'a [Tensor],
@@ -49,7 +48,6 @@ const DOT_PARTIALS: &str = "dot_partials";
 static GEMM: OnceLock<Gemm> = OnceLock::new();
 
 /// Installs the GEMM launcher; later calls are ignored.
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub(crate) fn set_gemm(gemm: Gemm) {
     let _ = GEMM.set(gemm);
 }

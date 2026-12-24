@@ -633,7 +633,6 @@ fn launch_kind(name: &str, body: &Graph) -> (Launch, Option<Tuning>) {
 }
 
 /// Generated Metal source of fusion kernel `name`, if compiled.
-#[cfg(feature = "python")]
 pub(crate) fn fusion_source(name: &str) -> Option<String> {
     let sources = SOURCES.lock().unwrap_or_else(PoisonError::into_inner);
     sources.get(name).cloned()

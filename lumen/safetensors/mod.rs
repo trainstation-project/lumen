@@ -2,7 +2,6 @@
 //! giving each tensor's dtype, shape and byte range, then the tensors' packed bytes.
 
 mod json;
-#[cfg(feature = "python")]
 pub(crate) mod python;
 #[cfg(test)]
 mod tests;

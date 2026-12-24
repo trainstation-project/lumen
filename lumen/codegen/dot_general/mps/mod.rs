@@ -235,7 +235,6 @@ pub(crate) const MAX_THREADGROUP_BYTES: usize = 32 << 10;
 
 /// `lumen.autotune.MpsGemmConfig`: one Metal matmul kernel variant, its `algorithm` "tiled" (simdgroup matrices),
 /// "mpp" (Metal Performance Primitives), "skinny" (few output rows) or "gemv" (matrix-vector).
-#[cfg(feature = "python")]
 #[pyo3::pyclass(
     name = "MpsGemmConfig",
     module = "lumen.autotune",
@@ -247,7 +246,6 @@ pub(crate) const MAX_THREADGROUP_BYTES: usize = 32 << 10;
 pub(crate) struct PyMpsGemmConfig(pub(crate) GemmConfig);
 
 /// The Python name of each algorithm.
-#[cfg(feature = "python")]
 const ALGORITHMS: [(&str, Algorithm); 4] = [
     ("tiled", Algorithm::Tiled),
     ("mpp", Algorithm::Mpp),
@@ -255,7 +253,6 @@ const ALGORITHMS: [(&str, Algorithm); 4] = [
     ("gemv", Algorithm::Gemv),
 ];
 
-#[cfg(feature = "python")]
 #[pyo3::pymethods]
 impl PyMpsGemmConfig {
     /// The config of a `bm` x `bn` tile stepping `bk` along K on `threads` threads, `cols` simdgroup columns, the

@@ -6,8 +6,8 @@ when the flags it runs with are set (`flash_attention`, `split_k`, ...), and its
 
 ## Files
 
-- `mod.rs` - the `compiler_config!` macro defining `CompilerConfig` (flags and defaults) and, with the
-  `python` feature, its Python class `PyCompilerConfig`; the global store (`config`, `update`, `version`,
+- `mod.rs` - the `compiler_config!` macro defining `CompilerConfig` (flags and defaults) and its Python
+  class `PyCompilerConfig`; the global store (`config`, `update`, `version`,
   `touch`) and `register`.
 - `__init__.py` - re-exports `CompilerConfig` from the Rust extension.
 - `_C.pyi` - Python stubs listing every flag with its default.

@@ -42,7 +42,6 @@ impl Graph {
     }
 
     /// Sets whether nodes appended from now on compute gradients ([`Node::backward`]).
-    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     pub(crate) fn set_backward(&mut self, backward: bool) {
         self.backward = backward;
     }
@@ -93,7 +92,6 @@ impl Graph {
     }
 
     /// Overrides the source lines of the node that produces `v`.
-    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     pub(crate) fn set_sources(&mut self, v: Var, sources: Lines) {
         if let Some(node) = self.nodes.iter_mut().rev().find(|n| n.output == v) {
             node.sources = sources;

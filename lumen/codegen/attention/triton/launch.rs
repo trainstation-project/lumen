@@ -15,7 +15,6 @@ use crate::runtime::kernel::triton::{Function, Launches};
 use crate::{Scalar, Tensor, TensorOptions};
 
 /// One launch of a flash-attention kernel.
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub struct Launch<'a> {
     /// `forward`, `dkdv` or `dq`.
     pub kernel: &'static str,
@@ -43,7 +42,6 @@ pub type Attention = fn(&Launch) -> Result<(), String>;
 static ATTENTION: OnceLock<Attention> = OnceLock::new();
 
 /// Installs the flash-attention launcher; later calls are ignored.
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub(crate) fn set_attention(launch: Attention) {
     let _ = ATTENTION.set(launch);
 }

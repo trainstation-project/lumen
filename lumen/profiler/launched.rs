@@ -1,7 +1,6 @@
 //! Per-thread record of kernels launched while the profiler traces, with their generated source for inspection.
 use std::cell::{Cell, RefCell};
 
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 /// One kernel launch observed during capture.
 pub(crate) struct Launched {
     /// Index of the plan step that launched it.
@@ -22,13 +21,11 @@ thread_local! {
     static STEP: Cell<(usize, &'static str)> = const { Cell::new((0, "")) };
 }
 
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 /// Starts recording launches on this thread, discarding any earlier capture.
 pub(crate) fn capture() {
     CAPTURED.with_borrow_mut(|c| *c = Some(Vec::new()));
 }
 
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 /// Stops recording and returns the launches captured on this thread.
 pub(crate) fn captured() -> Vec<Launched> {
     CAPTURED.with_borrow_mut(Option::take).unwrap_or_default()

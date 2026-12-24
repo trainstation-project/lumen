@@ -1,8 +1,6 @@
-#[cfg(feature = "python")]
 pub(crate) mod dlpack;
 pub mod dtype;
 pub(crate) mod parameter;
-#[cfg(feature = "python")]
 pub(crate) mod python;
 pub mod scalar;
 pub mod storage;

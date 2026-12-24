@@ -25,7 +25,6 @@ pub mod graph_compiler;
 pub mod kernels;
 pub mod plan;
 pub mod profiler;
-#[cfg(feature = "python")]
 mod python;
 pub mod reference;
 pub mod runtime;

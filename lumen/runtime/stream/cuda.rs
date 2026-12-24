@@ -74,7 +74,6 @@ pub(crate) mod ffi {
 static LAUNCH_STREAM: AtomicUsize = AtomicUsize::new(0);
 
 /// The stream to launch lumen's CUDA kernels on, as a `cudaStream_t`.
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub(crate) fn launch_stream() -> *mut c_void {
     LAUNCH_STREAM.load(Ordering::Acquire) as *mut c_void
 }
@@ -86,7 +85,6 @@ pub(crate) type Labelled = (&'static str, crate::profiler::IoTypes);
 static CAPTURED: Mutex<Vec<(Labelled, std::ops::Range<usize>)>> = Mutex::new(Vec::new());
 
 /// Records that the capturing graph's nodes at `nodes` are the step labelled `label`'s, with `types`.
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub(crate) fn captured(
     label: &'static str,
     types: crate::profiler::IoTypes,
