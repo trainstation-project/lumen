@@ -1,5 +1,3 @@
-//! Python bindings for building, inspecting and running a graph: the `Graph` class of `lumen.graph.ir._C`.
-
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -8,7 +6,6 @@ use super::convert::{primitive, primitive_dict};
 use crate::graph::{Graph, TensorType, Var};
 use crate::tensor::python::{PyTensor, dtype_name, parse_dtype};
 
-/// A graph being traced from Python, exposed as `lumen.Graph`.
 #[pyclass(name = "Graph", module = "lumen")]
 #[derive(Default)]
 pub(crate) struct PyGraph {
@@ -210,20 +207,17 @@ impl PyGraph {
     /// Runs the graph on `inputs` with the reference CPU interpreter and returns its outputs.
     fn run(&self, inputs: Vec<PyRef<'_, PyTensor>>) -> PyResult<Vec<PyTensor>> {
         let inputs: Vec<_> = inputs.iter().map(|t| t.inner.clone()).collect();
-
         let outputs = crate::reference::run(&self.inner, &inputs).map_err(PyValueError::new_err)?;
 
         Ok(outputs.into_iter().map(PyTensor::wrap).collect())
     }
 
-    /// The graph in its text form.
     fn __str__(&self) -> String {
         self.inner.to_string()
     }
 
-    /// The graph in its text form.
     fn __repr__(&self) -> String {
-        self.inner.to_string()
+        self.__str__()
     }
 }
 
@@ -232,7 +226,6 @@ pub(crate) fn scope_names(scope: crate::graph::Scope) -> Vec<&'static str> {
     scope.iter().map(|r| r.name).collect()
 }
 
-/// Adds the `Graph` class and `FUSION_SEPARATOR` to `lumen.graph.ir._C`.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGraph>()?;
     m.add("FUSION_SEPARATOR", crate::graph::FUSION_SEPARATOR)
