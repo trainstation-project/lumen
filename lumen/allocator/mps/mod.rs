@@ -46,6 +46,7 @@ impl Allocator for MpsAllocator {
             0,
             "an MTLBuffer is page-aligned"
         );
+
         let total = self.allocated.fetch_add(nbytes, Ordering::Relaxed) + nbytes;
         crate::profiler::report_memory(
             Device::Mps(0),

@@ -63,7 +63,7 @@ pub(super) fn copy_d2h_async(dst: &Tensor, src: &Tensor) -> Option<usize> {
         unreachable!("the CUDA copy kernel runs on CUDA tensors")
     };
 
-    if !crate::allocator::pinned::is_pinned(dst.data_ptr()) {
+    if !crate::allocator::cuda::pinned::is_pinned(dst.data_ptr()) {
         super::copy_d2h(dst, src);
         return None;
     }

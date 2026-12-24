@@ -683,7 +683,21 @@ impl StagedPlan {
                     let value = &values[s][k];
                     let mut op = crate::profiler::record_op("to_host", || vec![value.ty()]);
                     op.outputs(|| vec![value.ty()]);
-                    let host = crate::runtime::device_transfer::pending::to_host(value);
+                    let host_for = crate::runtime::device_transfer::pending::host_for;
+
+                    // Into a host tensor kept from the last run when the plan runs in a workspace.
+                    let dst = match workspace {
+                        Some(_) => {
+                            let like = |k: &Tensor| {
+                                k.dtype() == value.dtype() && k.shape() == value.shape()
+                            };
+                            self.staging
+                                .get((1 << 62) | (s << 32) | k, like, || host_for(value))
+                        }
+                        None => host_for(value),
+                    };
+
+                    let host = crate::runtime::device_transfer::pending::to_host(value, dst);
                     started.borrow_mut().push(host.clone());
                     host
                 }

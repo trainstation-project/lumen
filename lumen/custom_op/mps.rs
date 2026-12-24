@@ -137,7 +137,6 @@ fn compile(source: &str, name: Option<&str>, key: &str) -> Result<String, String
     }
 }
 
-/// Fails: lumen was built without MPS.
 #[cfg(not(lumen_mps_linked))]
 fn compile(_source: &str, _name: Option<&str>, _key: &str) -> Result<String, String> {
     Err("lumen was built without MPS".into())

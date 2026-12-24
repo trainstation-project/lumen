@@ -1,10 +1,7 @@
-//! Tests of user Metal kernels and of `vector_size`.
-
 use super::mps::*;
 use super::vector_size;
 use crate::{Device, Tensor};
 
-/// Compiles an axpy kernel, rejects CPU tensors and checks the result on MPS; skips without MPS.
 #[test]
 fn a_custom_kernel_launches_into_the_mps_stream() {
     const AXPY: &str =
@@ -35,7 +32,6 @@ fn a_custom_kernel_launches_into_the_mps_stream() {
     assert_eq!(y.to_vec::<f32>(), [3.0, 5.0, 7.0]);
 }
 
-/// The vector width shrinks until the size, strides and address all align to it.
 #[test]
 fn the_vector_size_is_the_widest_aligned_store() {
     assert_eq!(vector_size(&[1024], &[1], 4, 256), 4);

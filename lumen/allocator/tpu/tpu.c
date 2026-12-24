@@ -2,7 +2,6 @@
 
 #include "../../device/tpu/pjrt.h"
 
-// A buffer of `rows` rows of `lanes` 32-bit lanes, `uint32[rows, 1, lanes]`.
 void *lumen_tpu_alloc(int index, size_t rows, size_t lanes) {
     if (lumen_tpu_device_count() <= index || index < 0) {
         snprintf(lumen_pjrt_error, sizeof lumen_pjrt_error, "no TPU device %d", index);

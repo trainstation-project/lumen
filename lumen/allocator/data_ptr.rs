@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::Allocator;
 
-/// What an allocation is: a device address, or a TPU runtime buffer, which has none.
+/// a device address or a TPU runtime buffer
 enum Memory {
     Ptr(NonNull<u8>),
     #[cfg(lumen_tpu_linked)]
@@ -35,6 +35,22 @@ impl DataPtr {
         }
     }
 
+    pub fn as_ptr(&self) -> *mut u8 {
+        match &self.memory {
+            Memory::Ptr(ptr) => ptr.as_ptr(),
+            #[cfg(lumen_tpu_linked)]
+            Memory::Tpu(_) => std::ptr::null_mut(),
+        }
+    }
+
+    pub fn nbytes(&self) -> usize {
+        self.nbytes
+    }
+
+    pub fn allocator(&self) -> &Arc<dyn Allocator> {
+        &self.allocator
+    }
+
     #[cfg(lumen_tpu_linked)]
     pub(crate) fn tpu(
         buffer: Arc<super::tpu::buffer::Buffer>,
@@ -56,22 +72,6 @@ impl DataPtr {
             Memory::Tpu(buffer) => Some(buffer),
             Memory::Ptr(_) => None,
         }
-    }
-
-    pub fn as_ptr(&self) -> *mut u8 {
-        match &self.memory {
-            Memory::Ptr(ptr) => ptr.as_ptr(),
-            #[cfg(lumen_tpu_linked)]
-            Memory::Tpu(_) => std::ptr::null_mut(),
-        }
-    }
-
-    pub fn nbytes(&self) -> usize {
-        self.nbytes
-    }
-
-    pub fn allocator(&self) -> &Arc<dyn Allocator> {
-        &self.allocator
     }
 }
 

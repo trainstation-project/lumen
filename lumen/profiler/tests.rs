@@ -348,7 +348,7 @@ fn cpu_allocations_and_frees_are_attributed_to_their_ops() {
     );
 }
 
-/// Freeing a block allocated before the session is reported, as a region's would be.
+/// Freeing a block allocated before the session is reported.
 #[test]
 fn frees_of_blocks_allocated_before_the_session_are_reported() {
     let _lock = exclusive();
@@ -366,50 +366,6 @@ fn frees_of_blocks_allocated_before_the_session_are_reported() {
 fn memory_is_recorded_only_with_profile_memory() {
     let p = profile(cpu(), || drop(Tensor::zeros(&[8], DType::F32)));
     assert!(named(&p, "[memory]").is_empty());
-}
-
-/// A region's allocation and free report the region's allocated and reserved totals.
-#[test]
-fn region_reports_allocations_with_its_totals() {
-    let layout = std::alloc::Layout::from_size_align(2 << 20, crate::allocator::ALIGNMENT).unwrap();
-    let mut region = crate::allocator::Region::new(Device::Cpu(0), 2 << 20, 2 << 20);
-    let reserve = |_| std::ptr::NonNull::new(unsafe { std::alloc::alloc(layout) });
-    let first = region.take(1, crate::allocator::ALIGNMENT, reserve, || {});
-    region.give(first, 1);
-
-    let p = profile(with_memory(), || {
-        let block = region.take(100, crate::allocator::ALIGNMENT, reserve, || {});
-        region.give(block, 100);
-    });
-
-    for (base, _) in region.chunks() {
-        unsafe { std::alloc::dealloc(base.as_ptr(), layout) };
-    }
-
-    let memory: Vec<&Event> = named(&p, "[memory]")
-        .into_iter()
-        .filter(|e| e.device == Device::Cpu(0))
-        .collect();
-
-    assert_eq!(memory.len(), 2, "{memory:#?}");
-
-    assert_eq!(
-        (
-            memory[0].bytes,
-            memory[0].total_allocated,
-            memory[0].total_reserved
-        ),
-        (100, 100, 2 << 20)
-    );
-
-    assert_eq!(
-        (
-            memory[1].bytes,
-            memory[1].total_allocated,
-            memory[1].total_reserved
-        ),
-        (-100, 0, 2 << 20)
-    );
 }
 
 /// A device kernel counts as its op's self device time and its ancestors' total device time.

@@ -1,4 +1,5 @@
 pub(crate) mod graph_memory;
+pub(crate) mod pinned;
 #[cfg(test)]
 mod tests;
 
