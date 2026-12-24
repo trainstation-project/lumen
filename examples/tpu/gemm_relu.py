@@ -6,6 +6,7 @@ import lumen
 import lumen.functional as F
 from lumen.profiler import ProfilerActivity, profile, record_function
 
+
 M, K, N, PROFILED_CALLS = 4096, 4096, 4096, 10
 
 rng = np.random.default_rng(0)

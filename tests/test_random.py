@@ -9,6 +9,7 @@ from helpers import CPU, MPS, TPU, TRITON_CUDA
 import lumen
 import lumen.functional as F
 
+
 DEVICES = [CPU, MPS, TPU, TRITON_CUDA]
 
 

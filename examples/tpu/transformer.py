@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
+
 # Makes the sibling `examples/optim.py` importable.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from optim import AdamW  # noqa: E402
@@ -12,6 +13,7 @@ from optim import AdamW  # noqa: E402
 import lumen  # noqa: E402
 import lumen.functional as F  # noqa: E402
 from lumen.profiler import ProfilerActivity, profile, record_function  # noqa: E402
+
 
 VOCAB, SEQ, DIM, HEADS, HIDDEN, LAYERS = 1984, 32, 64, 4, 256, 1
 BATCH, STEPS, DROPOUT = 32, 300, 0

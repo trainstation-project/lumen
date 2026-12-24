@@ -2,6 +2,7 @@ from typing import Any
 
 from lumen.config import Patch
 
+
 class CompilerConfig:
     """The compiler's settings (``lumen.config.compiler``): one set every
     device's compiler reads, each backend the flags it has a use for."""

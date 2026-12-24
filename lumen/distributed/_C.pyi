@@ -1,7 +1,9 @@
 from datetime import timedelta
 from typing import Sequence, final
 
+
 Timeout = timedelta | float
+
 
 @final
 class DeviceMesh:
@@ -26,6 +28,7 @@ class DeviceMesh:
     def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
 
+
 def init_device_mesh(
     device_type: str, mesh_shape: Sequence[int], *, mesh_dim_names: Sequence[str] | None = None
 ) -> DeviceMesh: ...
@@ -44,6 +47,7 @@ class TCPStore:
     def get(self, key: str) -> bytes: ...
     def add(self, key: str, amount: int) -> int: ...
     def wait(self, keys: Sequence[str], timeout: Timeout | None = None) -> None: ...
+
 
 def init_process_group(
     *,

@@ -7,6 +7,7 @@ import numpy as np
 
 import lumen
 
+
 SHAPES = [
     "1024x1024x1024",
     "2048x2048x2048",

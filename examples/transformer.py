@@ -10,6 +10,7 @@ import lumen
 import lumen.functional as F
 from lumen.profiler import ProfilerActivity, profile, record_function, supported_activities
 
+
 VOCAB, SEQ, DIM, HEADS, HIDDEN, LAYERS = 1984, 32, 640, 5, 256, 2
 BATCH, STEPS, DROPOUT = 32, 300, 0
 ACCUM = 1

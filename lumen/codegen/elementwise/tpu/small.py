@@ -6,6 +6,7 @@ from lumen.codegen.devices.tpu import pallas
 from lumen.graph.tracing import prims
 from lumen.kernels import pallas as pl
 
+
 # Length of the SMEM row holding a scalar input.
 SCALARS = pallas.LANES
 

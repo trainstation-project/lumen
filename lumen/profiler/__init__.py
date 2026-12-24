@@ -5,6 +5,7 @@ import functools
 
 from lumen.profiler import _C
 
+
 __all__ = [
     "ProfilerActivity",
     "profile",

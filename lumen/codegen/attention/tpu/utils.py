@@ -6,6 +6,7 @@ import lumen.functional as F
 from lumen.codegen.devices.tpu import pallas
 from lumen.kernels import pallas as pl
 
+
 LANES = pallas.LANES
 
 # Finite stand-in for -inf, so masked rows keep finite maxima and exp differences.

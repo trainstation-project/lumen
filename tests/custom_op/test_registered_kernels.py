@@ -8,6 +8,7 @@ from helpers import CUDA, MPS
 import lumen
 from lumen.custom_op import _C
 
+
 OP = "lumen::dummy_op"
 
 

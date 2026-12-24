@@ -5,6 +5,7 @@ from typing import final
 from lumen.device._C import device
 from lumen.tensor._C import Tensor
 
+
 @final
 class Stream:
     """A device's stream, modeled on ``torch.Stream``: the queue its ops
@@ -22,6 +23,7 @@ class Stream:
     def command_buffer(self) -> int: ...
     def buffer(self, tensor: Tensor) -> tuple[int, int]: ...
 
+
 @final
 class Event:
     """A point in a device's stream, modeled on ``torch.cuda.Event``:
@@ -38,6 +40,7 @@ class Event:
     def query(self) -> bool: ...
     def synchronize(self) -> None: ...
     def elapsed_time(self, end: "Event") -> float: ...
+
 
 @final
 class CudaGraph:

@@ -12,6 +12,7 @@ import pytest
 
 import lumen
 
+
 CPU = pytest.param("cpu")
 MPS = pytest.param("mps", marks=pytest.mark.mps)
 CUDA = pytest.param("cuda", marks=pytest.mark.cuda)

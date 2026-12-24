@@ -4,4 +4,5 @@ into ``dot_general`` primitives. Names themselves live on the tensors (``lumen.T
 
 from lumen.named.ops import contract, dot
 
+
 __all__ = ["dot", "contract"]

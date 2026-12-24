@@ -11,6 +11,7 @@ import lumen.functional as F
 from lumen.distributed import Partial, Replicate, Shard, from_local
 from lumen.tensor.placements import Sharding, sharding
 
+
 # Environment variables a launcher like torchrun sets for each process.
 LAUNCHER = ("RANK", "WORLD_SIZE", "MASTER_ADDR", "MASTER_PORT")
 

@@ -11,6 +11,7 @@ import lumen
 import lumen.functional as F
 from lumen import prims
 
+
 DEVICES = [CPU, MPS, TRITON_CUDA, TPU]
 
 

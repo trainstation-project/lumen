@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
+
 # An axis an op is given: a position (negative counts from the end) or the name of one of a tensor's axes.
 AxisType = str | int
 # One axis or several, where an op takes several (a reduction's).

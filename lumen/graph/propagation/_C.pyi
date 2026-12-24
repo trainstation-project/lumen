@@ -1,5 +1,6 @@
 from typing import Any, Sequence
 
+
 def names(
     name: str,
     params: dict[str, Any],
@@ -8,6 +9,7 @@ def names(
 ) -> list[str] | None:
     """The axis names of primitive ``name``'s (with ``params``) result of ``shape`` on ``operands`` (each a shape
     and its names, if named), by ``Primitive::names``; a ValueError when the operands' names conflict."""
+
 
 def strategies(
     name: str,

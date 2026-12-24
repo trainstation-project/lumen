@@ -4,6 +4,7 @@ import dataclasses
 
 from lumen.tensor._C import Tensor
 
+
 __all__ = ["Module"]
 
 

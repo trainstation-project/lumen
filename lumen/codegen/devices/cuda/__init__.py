@@ -9,6 +9,7 @@ import cutlass
 import cutlass.cute as cute
 from cutlass.cute.runtime import make_ptr
 
+
 # Alignment, in bytes, of the vectors kernels move their tensors by.
 VECTOR_BYTES = 16
 

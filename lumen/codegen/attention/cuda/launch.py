@@ -13,6 +13,7 @@ import cutlass.cute as cute
 from lumen.codegen.attention.cuda.ampere.forward import AmpereAttentionForward
 from lumen.codegen.devices.cuda import check, compiled_cubin, modules
 
+
 # The CuTe type of each dtype the kernel reads or writes, by lumen's name for it.
 DTYPES = {
     "float16": cutlass.Float16,

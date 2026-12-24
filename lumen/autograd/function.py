@@ -6,6 +6,7 @@ from lumen.autograd.core import _accumulate, _full, _value
 from lumen.graph.tracing import tracer
 from lumen.graph.tracing.tracer import TracedTensor
 
+
 _FUNCTION = "autograd.Function"
 
 

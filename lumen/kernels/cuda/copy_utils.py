@@ -22,6 +22,7 @@ from lumen.kernels.cuda import layout_utils
 from lumen.kernels.cuda.cute_dsl_utils import append_s2t_broadcast_mode
 from lumen.kernels.cuda.utils import make_vector
 
+
 Sm100MmaPeerBitMask = 0xFEFFFFFF
 _TCGEN05_TMEM_OPS = (
     tcgen05.Ld16x128bOp,

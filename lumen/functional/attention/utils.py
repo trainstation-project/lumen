@@ -6,6 +6,7 @@ from lumen.graph.tracing.tracer import (
     _accum_dtype,
 )
 
+
 __all__ = ["_expand_heads", "_scores"]
 
 

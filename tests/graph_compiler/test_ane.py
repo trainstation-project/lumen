@@ -9,6 +9,7 @@ import pytest
 import lumen
 import lumen.functional as F
 
+
 pytestmark = pytest.mark.skipif(
     platform.system() != "Darwin" or platform.machine() != "arm64", reason="the Neural Engine is Apple silicon's"
 )

@@ -29,6 +29,7 @@ from lumen.kernels.cuda import copy_utils, layout_utils
 from lumen.kernels.cuda.cute_dsl_utils import ParamsBase
 from lumen.kernels.cuda.reduce import warp_reduce
 
+
 LOG2_E = math.log2(math.e)
 
 

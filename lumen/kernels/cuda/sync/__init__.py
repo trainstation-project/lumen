@@ -10,4 +10,5 @@ from lumen.kernels.cuda.sync.barrier import (
     wait_eq,
 )
 
+
 __all__ = ["Semaphore", "GlobalSemaphore", "wait_eq", "release_store", "release_add"]

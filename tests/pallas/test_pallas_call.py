@@ -9,6 +9,7 @@ import lumen
 import lumen.functional as F
 from lumen.kernels import pallas as pl
 
+
 pytestmark = pytest.mark.tpu
 
 floatx = "float32"

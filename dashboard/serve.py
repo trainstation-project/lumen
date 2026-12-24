@@ -12,6 +12,7 @@ import bench
 
 import lumen
 
+
 ROOT = pathlib.Path(__file__).parent
 running = threading.Lock()
 DEVICES = ("mps",)
