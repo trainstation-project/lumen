@@ -3,9 +3,10 @@
 
 use std::fmt;
 
-use super::{
-    FUSION_SEPARATOR, Lines, Node, Primitive, Scope, TensorType, Var, intern, intern_lines,
-};
+use super::{FUSION_SEPARATOR, Lines, Node, Primitive, Scope, TensorType, intern, intern_lines};
+
+/// A value of a graph: an index into its type table.
+pub type Var = usize;
 
 /// A traced program: value types, inputs, nodes in topological order and outputs.
 #[derive(Debug, Clone, Default, PartialEq)]

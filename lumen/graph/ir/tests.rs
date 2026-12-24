@@ -1,5 +1,3 @@
-//! Unit tests for primitive type inference, graph display and the reference interpreter.
-
 use super::Primitive::*;
 use super::{Graph, Primitive, TensorType};
 use crate::reference;

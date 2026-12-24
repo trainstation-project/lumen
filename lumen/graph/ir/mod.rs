@@ -1,7 +1,3 @@
-//! The graph itself: typed values (`types`), nodes applying primitives with their scopes and source lines (`node`), the
-//! graph built from them (`graph`), pruning (`prune`), in-place placement views (`placements`) and precision warnings
-//! (`precision`).
-
 pub(crate) mod convert;
 mod graph;
 mod node;
@@ -10,11 +6,11 @@ mod precision;
 pub mod primitive;
 mod prune;
 pub(crate) mod python;
+mod tensor_type;
 #[cfg(test)]
 pub(crate) mod tests;
-mod types;
 
-pub use graph::Graph;
+pub use graph::{Graph, Var};
 pub(crate) use node::intern_scope;
 pub use node::{Lines, Node, Range, Scope};
 pub(crate) use node::{intern, intern_lines};
@@ -22,4 +18,4 @@ pub use placements::View;
 pub use primitive::{
     BinaryOp, FUSION_SEPARATOR, NEURAL_ENGINE, Primitive, Reduction, UPDATES, UnaryOp,
 };
-pub use types::{TensorType, Var};
+pub use tensor_type::TensorType;
