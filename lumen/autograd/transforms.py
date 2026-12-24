@@ -1,5 +1,3 @@
-"""Autodiff transforms (jvp, linearize, vjp, grad) over the nodes recorded while tracing."""
-
 import functools
 
 # ``rules`` is imported for its side effect of registering every primitive's rules.
