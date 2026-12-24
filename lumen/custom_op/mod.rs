@@ -1,22 +1,17 @@
 pub mod dummy_op;
-#[cfg(feature = "python")]
 pub(crate) mod ffi;
 pub mod mps;
-#[cfg(feature = "python")]
 pub(crate) mod python;
-#[cfg(feature = "python")]
 pub mod register;
 #[cfg(test)]
 mod tests;
 
 /// Widest vector load or store a launcher is offered, in bytes.
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 const MAX_VECTOR_BYTES: usize = 16;
 
 /// Returns the largest vector width in elements, at most `MAX_VECTOR_BYTES`, that a kernel can use on a tensor:
 /// dim 0 must be unit-stride with a size divisible by it, every other stride divisible by it, and `address`
 /// aligned to it.
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub(crate) fn vector_size(
     shape: &[usize],
     strides: &[usize],

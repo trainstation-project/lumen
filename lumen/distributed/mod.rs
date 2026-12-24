@@ -5,7 +5,6 @@ pub(crate) mod collective;
 pub(crate) mod host;
 #[cfg(lumen_cuda_linked)]
 pub(crate) mod nccl;
-#[cfg(feature = "python")]
 pub(crate) mod python;
 pub mod store;
 #[cfg(test)]

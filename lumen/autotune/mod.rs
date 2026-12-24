@@ -1,7 +1,6 @@
 //! Backend-independent kernel autotuning: benchmarks candidate configs of each plan step and keeps the fastest.
 
 pub(crate) mod forced;
-#[cfg(feature = "python")]
 pub(crate) mod python;
 
 pub(crate) use forced::forcing;

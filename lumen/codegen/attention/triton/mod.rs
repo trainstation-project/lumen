@@ -309,7 +309,6 @@ impl AttentionCodegen for Triton {
 
 /// Tile shape and launch parameters for one Triton flash-attention candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub struct AttentionConfig {
     /// Query rows per tile.
     pub block_m: usize,
@@ -388,7 +387,6 @@ pub(crate) fn untuned_attention(head_bytes: usize) -> AttentionConfig {
     }
 }
 
-#[cfg(feature = "python")]
 crate::autotune::python::config_class! {
     /// `lumen.autotune.TritonAttentionConfig`: a tile of the Triton backend's flash attention.
     PyTritonAttentionConfig(AttentionConfig) = "TritonAttentionConfig" {

@@ -59,7 +59,7 @@ pub(crate) fn traced(
     out: &Tensor,
     run: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    #[cfg(all(feature = "python", lumen_cuda_linked))]
+    #[cfg(lumen_cuda_linked)]
     let run = || crate::runtime::kernel::cuda::driver::counted(step, run);
 
     #[cfg(lumen_cupti_linked)]

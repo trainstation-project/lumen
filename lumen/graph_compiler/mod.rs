@@ -5,7 +5,6 @@ pub mod config;
 pub(crate) mod device;
 pub(crate) mod pass_container;
 pub(crate) mod passes;
-#[cfg(feature = "python")]
 pub(crate) mod python;
 pub(crate) mod remat;
 pub(crate) mod schedule;
@@ -132,7 +131,6 @@ pub(crate) fn plan_options(
 }
 
 /// Whether `p` is an elementwise primitive that fusion can merge into an elementwise fusion.
-#[cfg_attr(not(any(feature = "python", lumen_mps_linked)), allow(dead_code))]
 pub(crate) fn elementwise(p: &Primitive) -> bool {
     use Primitive::*;
 
@@ -202,7 +200,6 @@ pub(crate) fn combined(graph: &Graph, sources: &[Var]) -> Vec<usize> {
 }
 
 /// Whether `v` is computed only from `Full` constants through views and elementwise ops.
-#[cfg_attr(not(any(feature = "python", lumen_mps_linked)), allow(dead_code))]
 pub(crate) fn constant(graph: &Graph, producer: &[Option<usize>], v: Var) -> bool {
     use Primitive::*;
 

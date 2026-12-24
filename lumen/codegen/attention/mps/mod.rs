@@ -625,7 +625,6 @@ fn key_blocks(a: &Attention) -> Vec<usize> {
     }
 }
 
-#[cfg(feature = "python")]
 crate::autotune::python::config_class! {
     /// `lumen.autotune.MpsAttentionConfig`: how the Metal flash-attention forward runs (`mpp`: on Metal Performance
     /// Primitives, 32 keys a block), its simdgroups a threadgroup and its keys a block.

@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::codegen::devices::tpu::GENERATED;
 
 /// Mosaic source of `module`'s kernel for JSON `spec`, lowered by `lumen.codegen.devices.tpu.pallas`.
-#[cfg(feature = "python")]
 fn lower(module: &str, spec: &str) -> Result<String, String> {
     use pyo3::prelude::*;
 
@@ -22,7 +21,6 @@ fn lower(module: &str, spec: &str) -> Result<String, String> {
 /// Mosaic source of the generated program `source` (defining `program(device)`), traced on the device the JSON
 /// `device` describes (its scalars, host rows and memory rows, and any carried window) by
 /// `lumen.codegen.devices.tpu.pallas`.
-#[cfg(feature = "python")]
 fn lower_source(source: &str, device: &str) -> Result<String, String> {
     use pyo3::prelude::*;
 
@@ -32,20 +30,6 @@ fn lower_source(source: &str, device: &str) -> Result<String, String> {
             .extract::<String>()
     })
     .map_err(|e| e.to_string())
-}
-
-/// Fails: TPU kernels are traced from Python.
-#[cfg(not(feature = "python"))]
-fn lower_source(_: &str, _: &str) -> Result<String, String> {
-    Err("generated TPU kernels are lumen.kernels.pallas programs, traced from Python: run lumen from Python".into())
-}
-
-/// Fails: TPU kernels are traced from Python.
-#[cfg(not(feature = "python"))]
-fn lower(module: &str, _spec: &str) -> Result<String, String> {
-    Err(format!(
-        "{module}: TPU kernels are lumen.kernels.pallas kernels, traced from Python: run lumen from Python"
-    ))
 }
 
 /// Mosaic of `module` for `spec`, cached per `(module, spec)`.

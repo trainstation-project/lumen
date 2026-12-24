@@ -67,7 +67,6 @@ pub(crate) fn intern_lines(lines: &[(&'static str, u32)]) -> Lines {
 }
 
 /// Returns a `'static` copy of `ranges`, leaking each distinct scope once.
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub(crate) fn intern_scope(ranges: &[Range]) -> Scope {
     static SCOPES: Mutex<BTreeSet<Scope>> = Mutex::new(BTreeSet::new());
     let mut scopes = SCOPES.lock().unwrap_or_else(PoisonError::into_inner);

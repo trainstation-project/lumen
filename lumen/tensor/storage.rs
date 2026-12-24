@@ -55,7 +55,6 @@ impl Storage {
     }
 
     /// Wraps memory allocated elsewhere, such as an adopted DLPack buffer.
-    #[cfg(feature = "python")]
     pub(crate) fn from_data_ptr(data: DataPtr, device: Device) -> Self {
         Storage {
             id: NEXT_STORAGE_ID.fetch_add(1, Ordering::Relaxed),

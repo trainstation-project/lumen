@@ -11,7 +11,6 @@ use crate::{DType, Scalar, Tensor, TensorOptions};
 
 /// A Triton scatter-add kernel (lumen.codegen.scatter_add.triton.kernel).
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub enum Scatter {
     /// An update element a lane, added atomically.
     Atomic,
@@ -28,7 +27,6 @@ pub enum Scatter {
     Rows,
 }
 
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 impl Scatter {
     /// The kernel's name in lumen.codegen.scatter_add.triton.kernel.
     pub fn name(self) -> &'static str {

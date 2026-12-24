@@ -7,7 +7,6 @@ pub mod cuda;
 mod meta;
 #[cfg(lumen_mps_linked)]
 pub mod mps;
-#[cfg(feature = "python")]
 pub(crate) mod python;
 #[cfg(test)]
 mod tests;

@@ -5,19 +5,19 @@
 use std::any::Any;
 use std::sync::{Arc, Mutex, OnceLock};
 
-#[cfg(all(feature = "python", lumen_cuda_linked))]
+#[cfg(lumen_cuda_linked)]
 use super::Launch;
-#[cfg(all(feature = "python", lumen_cuda_linked))]
+#[cfg(lumen_cuda_linked)]
 use super::cuda::CudaLaunch;
 use crate::Tensor;
-#[cfg(all(feature = "python", lumen_cuda_linked))]
+#[cfg(lumen_cuda_linked)]
 use crate::codegen::devices::cuda::Cuda;
 use crate::codegen::devices::triton::Kernel;
-#[cfg(all(feature = "python", lumen_cuda_linked))]
+#[cfg(lumen_cuda_linked)]
 use crate::codegen::devices::triton::Triton;
 use crate::codegen::elementwise::triton::LoopConfig;
 
-#[cfg(all(feature = "python", lumen_cuda_linked))]
+#[cfg(lumen_cuda_linked)]
 /// Triton enqueues its compiled kernel on lumen's stream through CUDA's launch.
 impl Launch for Triton {
     type Args<'a> = CudaLaunch<'a>;
@@ -30,7 +30,6 @@ impl Launch for Triton {
 
 /// A jit helper bound to a kernel's constexpr parameter.
 #[derive(Debug, Clone)]
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub struct Function {
     /// The kernel parameter it is passed as (e.g. `LOAD0`, `STORE`).
     pub param: String,
@@ -52,7 +51,7 @@ impl Function {
 /// The kernels a step's launches were compiled for, kept with its generated helpers: the launcher finds
 /// a run's kernel here by its config and argument classes instead of building a key each run.
 #[derive(Default)]
-#[cfg_attr(not(all(feature = "python", lumen_cuda_linked)), allow(dead_code))]
+#[cfg_attr(not(lumen_cuda_linked), allow(dead_code))]
 pub struct Launches(pub(crate) Mutex<Vec<Arc<dyn Any + Send + Sync>>>);
 
 /// Launches a loop kernel over `n` outputs on `programs` programs with the given helper functions,
@@ -72,7 +71,6 @@ pub type Loop = fn(
 static LOOP: OnceLock<Loop> = OnceLock::new();
 
 /// Installs the loop launcher; later calls are ignored.
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub(crate) fn set_loop(launch: Loop) {
     let _ = LOOP.set(launch);
 }

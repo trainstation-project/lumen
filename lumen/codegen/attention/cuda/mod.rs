@@ -30,7 +30,7 @@ pub enum Source {
 /// A kernel operand: its tensor, the element offset of its first element there, and its kernel shape and strides,
 /// (batch, rows, heads, head dim) for Q, K, V and O, (batch, heads, rows) for the LSE.
 #[derive(Debug, Clone)]
-#[cfg_attr(not(all(feature = "python", lumen_cuda_linked)), allow(dead_code))]
+#[cfg_attr(not(lumen_cuda_linked), allow(dead_code))]
 pub struct Operand {
     pub source: Source,
     pub offset: usize,
@@ -40,7 +40,7 @@ pub struct Operand {
 
 /// A forward fusion as the kernel runs it, for one layout of its operands.
 #[derive(Debug, Clone)]
-#[cfg_attr(not(all(feature = "python", lumen_cuda_linked)), allow(dead_code))]
+#[cfg_attr(not(lumen_cuda_linked), allow(dead_code))]
 pub struct Forward {
     /// Q, K, V, O, then the LSE when the fusion writes it.
     pub operands: Vec<Operand>,
@@ -400,7 +400,7 @@ pub(crate) fn configs(h: usize, hv: usize) -> Vec<Config> {
 
 /// The config used untuned for head dims `h` and `hv`: the sweep's best for head dim 64 up to it, 64 x 64 with Q in
 /// registers above (which every head dim up to 256 fits).
-#[cfg_attr(not(all(feature = "python", lumen_cuda_linked)), allow(dead_code))]
+#[cfg_attr(not(lumen_cuda_linked), allow(dead_code))]
 pub(crate) fn untuned(h: usize, hv: usize) -> Config {
     match h.max(hv) <= 64 {
         true => CONFIGS[0],
@@ -408,7 +408,6 @@ pub(crate) fn untuned(h: usize, hv: usize) -> Config {
     }
 }
 
-#[cfg(feature = "python")]
 crate::autotune::python::config_class! {
     /// `lumen.autotune.CudaAttentionConfig`: a config of the CUDA backend's SM80 flash-attention forward, one of its
     /// autotuning candidates or any other.

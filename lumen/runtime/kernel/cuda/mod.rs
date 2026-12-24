@@ -1,20 +1,20 @@
 //! Launching CUDA kernels: a compiled kernel (a Triton or CuTe cubin) enqueued with `cuLaunchKernel` straight from
 //! Rust, through the driver entry points `driver` loads; and the CuTe launcher and GEMM Python installs.
 
-#[cfg(all(feature = "python", lumen_cuda_linked))]
+#[cfg(lumen_cuda_linked)]
 pub(crate) mod driver;
 
-#[cfg(all(feature = "python", lumen_cuda_linked))]
+#[cfg(lumen_cuda_linked)]
 use std::ffi::{CStr, c_char, c_uint, c_void};
 use std::sync::OnceLock;
 
-#[cfg(all(feature = "python", lumen_cuda_linked))]
+#[cfg(lumen_cuda_linked)]
 use super::Launch;
 use crate::Tensor;
-#[cfg(all(feature = "python", lumen_cuda_linked))]
+#[cfg(lumen_cuda_linked)]
 use crate::codegen::devices::cuda::Cuda;
 use crate::codegen::dot_general::cuda::Config;
-#[cfg(all(feature = "python", lumen_cuda_linked))]
+#[cfg(lumen_cuda_linked)]
 use driver::{Compiled, PARAM_BYTES, Value, bytes, driver};
 
 /// Launches kernel `name` of module `source` (compiling it on its first launch) on `tensors`, its
@@ -31,13 +31,12 @@ pub type Launcher = fn(
 pub(crate) static LAUNCH: OnceLock<Launcher> = OnceLock::new();
 
 /// Installs the launcher; later calls are ignored.
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub(crate) fn set_launch(launch: Launcher) {
     let _ = LAUNCH.set(launch);
 }
 
 /// What a GEMM writes: its product, or the outputs of the epilogue fused after it.
-#[cfg_attr(not(all(feature = "python", lumen_cuda_linked)), allow(dead_code))]
+#[cfg_attr(not(lumen_cuda_linked), allow(dead_code))]
 pub enum Output<'a> {
     /// The product, into this (m, n) or batched (l, m, n) tensor.
     Product(&'a Tensor),
@@ -61,7 +60,6 @@ pub type Gemm =
 pub(crate) static GEMM: OnceLock<Gemm> = OnceLock::new();
 
 /// Installs the GEMM; later calls are ignored.
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub(crate) fn set_gemm(gemm: Gemm) {
     let _ = GEMM.set(gemm);
 }
@@ -70,12 +68,11 @@ pub(crate) fn set_gemm(gemm: Gemm) {
 pub(crate) static ATTENTION: OnceLock<crate::codegen::attention::cuda::Launch> = OnceLock::new();
 
 /// Installs the flash-attention forward; later calls are ignored.
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub(crate) fn set_attention(attention: crate::codegen::attention::cuda::Launch) {
     let _ = ATTENTION.set(attention);
 }
 
-#[cfg(all(feature = "python", lumen_cuda_linked))]
+#[cfg(lumen_cuda_linked)]
 /// One CUDA launch: a compiled kernel, its grid and its runtime parameters in order.
 pub(crate) struct CudaLaunch<'a> {
     pub(crate) kernel: &'a Compiled,
@@ -83,7 +80,7 @@ pub(crate) struct CudaLaunch<'a> {
     pub(crate) values: &'a [Value],
 }
 
-#[cfg(all(feature = "python", lumen_cuda_linked))]
+#[cfg(lumen_cuda_linked)]
 /// CUDA enqueues a kernel on lumen's stream with `cuLaunchKernel`, straight from Rust.
 impl Launch for Cuda {
     type Args<'a> = CudaLaunch<'a>;

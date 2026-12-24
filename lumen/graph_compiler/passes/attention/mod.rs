@@ -24,7 +24,6 @@ pub(crate) use backward::{
     AttentionBackwards, Backward, FlashAttentionBackward, backward_of_body,
     backward_of_body_strided,
 };
-#[cfg(feature = "python")]
 pub(crate) use forward::traced;
 pub(crate) use forward::{
     Attention, Attentions, Epilogues, FlashAttention, Supports, of_body, of_body_strided,

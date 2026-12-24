@@ -11,7 +11,6 @@ pub(crate) type Forced = Arc<dyn Any + Send + Sync>;
 static FORCED: RwLock<Vec<Vec<Forced>>> = RwLock::new(Vec::new());
 
 /// Enters a block forcing `configs`, invalidating compiled plans so they are built with them.
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub(crate) fn push(configs: Vec<Forced>) {
     FORCED
         .write()
@@ -22,7 +21,6 @@ pub(crate) fn push(configs: Vec<Forced>) {
 }
 
 /// Leaves the innermost block, invalidating compiled plans built with its configs.
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub(crate) fn pop() {
     FORCED.write().unwrap_or_else(PoisonError::into_inner).pop();
     crate::graph_compiler::config::touch();

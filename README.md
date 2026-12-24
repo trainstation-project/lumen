@@ -59,7 +59,7 @@ re-export them.
 | [`benchmarks/`](benchmarks/README.md) | Per-kernel GPU timing of the transformer example's training step. |
 | [`.github/workflows/`](.github/workflows/README.md) | CI: rustfmt, clang-format, clippy, tests, Miri. |
 | `build.rs` | Detects the CUDA toolkit (sets `cfg(lumen_cuda_linked)`) and compiles the Metal shim on macOS (`cfg(lumen_mps_linked)`). |
-| `Cargo.toml` / `pyproject.toml` | Crate (features `mps` default, `cuda`, `python`) and maturin wheel (`lumen._native`, extras `cuda`, `dev`). |
+| `Cargo.toml` / `pyproject.toml` | Crate (features `mps` default, `cuda`, `tpu`) and maturin wheel (`lumen._native`, extras `cuda`, `dev`). |
 | `Makefile` | Every build/check target; CI calls these. |
 | `AGENTS.md` | Instructions for coding agents. |
 | `.clang-format`, `.pre-commit-config.yaml` | C++/Metal style; Python hooks (autoflake, isort, black at 119 columns). |
@@ -103,8 +103,8 @@ themselves where the device is missing, so one `make test` covers any machine.
   hand-written/generated kernels, not a vendor graph runtime (e.g. not
   MPSGraph).
 - **No safety checks in kernels.** Kernels read indices as given.
-- **Rust tests are in-crate** (`tests.rs` beside each `mod.rs`) and never
-  enable the `python` feature; bindings are tested from `tests/`.
+- **Rust tests are in-crate** (`tests.rs` beside each `mod.rs`); the crate
+  always links Python, and bindings are tested from `tests/`.
 - **Tests are self-contained:** they copy example code rather than importing
   or executing files from `examples/`.
 - **Unsafe code** documents itself: clippy's `missing_safety_doc` is answered

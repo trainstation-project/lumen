@@ -10,9 +10,9 @@ export RUSTFLAGS := -D warnings
 ci: fmt-check clang-format-check clippy test
 
 # The Rust tests are unit tests inside the crate (a `tests.rs` per module
-# folder). They never enable `python`: with pyo3 compiled in, test binaries
-# would link against libpython. The bindings are tested from Python
-# (tests/, test_*.py) instead.
+# folder). The crate always links Python (pyo3): the test binaries load the
+# checkout's libpython (PYTHON_LIB). The bindings are tested from Python
+# (tests/, test_*.py).
 #
 # Device tests skip themselves when their device is missing, so one run
 # covers every machine. MPS needs nothing extra: Metal is a default feature,
@@ -31,10 +31,14 @@ empty :=
 space := $(empty) $(empty)
 DEVICE_FEATURES := $(strip $(if $(HAS_CUDA),cuda) $(if $(HAS_TPU),tpu))
 CARGO_TEST_FEATURES := $(if $(DEVICE_FEATURES),--features $(subst $(space),$(comma),$(DEVICE_FEATURES)))
-MATURIN_FEATURES := $(if $(DEVICE_FEATURES),--features $(subst $(space),$(comma),python $(DEVICE_FEATURES)))
+MATURIN_FEATURES := $(CARGO_TEST_FEATURES)
 EXTRAS := $(foreach e,test dev $(DEVICE_FEATURES),--extra $(e))
 # The checkout's virtualenv, which `install` makes (uv sync) and the tests run.
 PYTHON := $(CURDIR)/.venv/bin/python
+# pyo3 builds against the checkout's Python when there is one (else python3 on PATH).
+export PYO3_PYTHON = $(if $(wildcard $(PYTHON)),$(PYTHON),python3)
+# Where the test binaries find libpython on Linux (macOS links it by path).
+PYTHON_LIB = LD_LIBRARY_PATH="$$($(PYTHON) -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')$${LD_LIBRARY_PATH:+:$$LD_LIBRARY_PATH}"
 TPU_ENV := $(if $(HAS_TPU),TPU_LIBRARY_PATH="$${TPU_LIBRARY_PATH:-$$($(PYTHON) -c 'import libtpu, os; print(os.path.join(os.path.dirname(libtpu.__file__), "libtpu.so"))')}")
 # The build Linux CI gets: the Metal backend is compiled only on macOS, so
 # building without it here catches code that breaks when it is cfg'd out.
@@ -61,8 +65,8 @@ install:
 ## needing every device (`all_devices`).
 test: install
 	$(if $(HAS_TPU),$(TPU_ENV) $(PYTHON) -c "import lumen$(comma) sys; sys.exit(0 if lumen.tpu.is_available() else 'TPU hardware found but lumen sees no TPU: is libtpu installed (pip install libtpu) or TPU_LIBRARY_PATH set?')")
-	$(TPU_ENV) cargo test --lib $(CARGO_TEST_FEATURES) -- --format=terse
-	cargo test --doc
+	$(PYTHON_LIB) $(TPU_ENV) cargo test --lib $(CARGO_TEST_FEATURES) -- --format=terse
+	$(PYTHON_LIB) cargo test --doc
 	$(TPU_ENV) $(PYTHON) -m pytest tests -q -rs -n auto -m "not all_devices"
 	$(TPU_ENV) $(PYTHON) -m pytest tests -q -rs -m all_devices
 

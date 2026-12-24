@@ -214,7 +214,6 @@ pub(crate) fn indented(lines: &str) -> String {
 
 /// A generated Triton loop kernel for one plan step.
 #[derive(Debug, Clone)]
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub struct Kernel {
     pub name: String,
     /// Python source defining the kernel (and its helpers).
@@ -235,7 +234,6 @@ pub struct Kernel {
 
 /// A fixed Triton kernel a step's generated `BODY` runs in (a scatter-add's runs without one).
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub enum Template {
     /// `elementwise_kernel` (lumen.codegen.elementwise.triton.kernel): blocks of each grid segment's elements.
     Elementwise,
@@ -261,7 +259,6 @@ pub enum Template {
     Scan(Scan),
 }
 
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 impl Template {
     /// The Python module and name of the kernel.
     pub fn kernel(self) -> (&'static str, &'static str) {
@@ -339,7 +336,6 @@ impl Template {
 
 /// A template kernel's constexpr value.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub enum Constexpr {
     Int(usize),
     /// A tuple of ints.

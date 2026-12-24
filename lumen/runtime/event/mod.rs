@@ -33,7 +33,6 @@ pub trait Event: Send + Sync {
     }
 
     /// Whether the work before the event has finished; true for an unrecorded event.
-    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     fn query(&self) -> bool {
         self.marks().is_none_or(|r| r.done())
     }
@@ -127,7 +126,6 @@ impl Recorded {
     }
 
     /// Whether completion has been recorded.
-    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     fn done(&self) -> bool {
         self.times
             .lock()

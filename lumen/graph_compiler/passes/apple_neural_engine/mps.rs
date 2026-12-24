@@ -832,7 +832,6 @@ fn run(job: Job) {
     unsafe { lumen_coreml_host_signal(job.done) };
 }
 
-#[cfg(feature = "python")]
 /// Forgets the compiled programs of `steps` so their next run recompiles with fresh weights.
 pub(crate) fn invalidate<'a>(steps: impl IntoIterator<Item = &'a StepBase>) {
     let mut programs = programs();

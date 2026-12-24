@@ -26,11 +26,9 @@ macro_rules! compiler_config {
 
         /// Python view of the compiler's settings (`lumen.config.compiler`), reading and writing the
         /// global store.
-        #[cfg(feature = "python")]
         #[pyo3::pyclass(name = "CompilerConfig", module = "lumen")]
         pub(crate) struct PyCompilerConfig;
 
-        #[cfg(feature = "python")]
         #[pyo3::pymethods]
         impl PyCompilerConfig {
             $(
@@ -147,7 +145,6 @@ impl CompilerConfig {
 }
 
 /// Adds the `CompilerConfig` class to `lumen.graph_compiler.config._C`.
-#[cfg(feature = "python")]
 pub(crate) fn register(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()> {
     use pyo3::types::PyModuleMethods;
 
@@ -155,7 +152,6 @@ pub(crate) fn register(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyRe
 }
 
 /// `value`'s Debug text as Python source (`True`, `False`, `Some(x)` as `x`).
-#[cfg(feature = "python")]
 fn py_value(value: &dyn std::fmt::Debug) -> String {
     match format!("{value:?}").as_str() {
         "true" => "True".into(),

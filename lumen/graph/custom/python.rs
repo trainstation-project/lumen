@@ -1,8 +1,4 @@
-//! Python bindings for custom ops (`lumen.graph.custom._C`): registering a custom op's Python function, and the hook
-//! that calls it when its kernel runs.
-
 use pyo3::prelude::*;
-
 use crate::tensor::python::PyTensor;
 
 /// Python callables registered as custom ops, indexed by the kernel handle stored in `CustomCall`.

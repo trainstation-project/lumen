@@ -258,7 +258,6 @@ fn tunings_up_to(most: usize) -> Vec<Tuning> {
 
 /// `lumen.autotune.MpsElementwiseConfig`: the launch of a Metal elementwise kernel, `per_thread` elements a thread in
 /// threadgroups of `group`, each thread's a contiguous run when `contiguous` (else grid-strided).
-#[cfg(feature = "python")]
 #[pyo3::pyclass(
     name = "MpsElementwiseConfig",
     module = "lumen.autotune",
@@ -269,7 +268,6 @@ fn tunings_up_to(most: usize) -> Vec<Tuning> {
 #[derive(Clone, PartialEq)]
 pub(crate) struct PyMpsElementwiseConfig(pub(crate) Tuning);
 
-#[cfg(feature = "python")]
 #[pyo3::pymethods]
 impl PyMpsElementwiseConfig {
     /// The launch of `per_thread` elements a thread in threadgroups of `group`.
