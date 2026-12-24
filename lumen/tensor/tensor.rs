@@ -924,6 +924,17 @@ impl Tensor {
         op.outputs(|| vec![self.ty()]);
         self.fill_(Scalar::Int(0))
     }
+
+    /// Formats the tensor's elements read as `T`.
+    fn fmt_typed<T: Element>(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Tensor({:?}, dtype={}, device={})",
+            self.to_vec::<T>(),
+            self.dtype,
+            self.device()
+        )
+    }
 }
 
 /// Sets `op`'s output type to `t`'s and returns `t`.
@@ -970,19 +981,6 @@ impl std::fmt::Display for Tensor {
             DType::Bool => self.fmt_typed::<bool>(f),
             narrow => dispatch_dtype!(narrow, T => self.fmt_typed::<T>(f)),
         }
-    }
-}
-
-impl Tensor {
-    /// Formats the tensor's elements read as `T`.
-    fn fmt_typed<T: Element>(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Tensor({:?}, dtype={}, device={})",
-            self.to_vec::<T>(),
-            self.dtype,
-            self.device()
-        )
     }
 }
 

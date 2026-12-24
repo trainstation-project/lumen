@@ -4,6 +4,7 @@ from lumen.autograd.core import _value
 from lumen.autograd.function import _FUNCTION, Function, FunctionCtx
 from lumen.config._C import config
 from lumen.graph.tracing import prims, tracer
+from lumen.graph_compiler._C import attentions
 
 
 __all__ = ["substitute"]
@@ -18,7 +19,7 @@ def substitute(tape):
     if not config.compiler.flash_attention:
         return tape
     graph = tracer.current_graph()
-    for m in graph.attentions():
+    for m in attentions(graph):
         # Map each recorded output var to its tape index; tuple outputs belong to multi-output nodes.
         at = {entry[3]: k for k, entry in enumerate(tape) if not isinstance(entry[3], tuple)}
         if not all(v in at for v in m["members"]):

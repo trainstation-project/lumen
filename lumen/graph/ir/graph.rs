@@ -1,19 +1,19 @@
-//! The graph: its values' types, inputs, nodes in topological order and outputs; building it node by node, reading it
-//! back, and its display.
-
+use super::{FUSION_SEPARATOR, Lines, Node, Primitive, Scope, TensorType, intern, intern_lines};
 use std::fmt;
 
-use super::{
-    FUSION_SEPARATOR, Lines, Node, Primitive, Scope, TensorType, Var, intern, intern_lines,
-};
+/// A value of a graph: an index into its type table.
+pub type Var = usize;
 
 /// A traced program: value types, inputs, nodes in topological order and outputs.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Graph {
     /// Type of every value, indexed by `Var`.
     pub(crate) types: Vec<TensorType>,
+    /// The graph's inputs, in the order a call passes them.
     pub(crate) inputs: Vec<Var>,
+    /// Nodes in topological order: each reads only inputs and earlier nodes' outputs.
     pub(crate) nodes: Vec<Node>,
+    /// The values the graph returns, in order.
     pub(crate) outputs: Vec<Var>,
     /// Scope stamped on nodes appended next.
     pub(crate) scope: Scope,
@@ -111,9 +111,7 @@ impl Graph {
         self.outputs = outputs.to_vec();
         Ok(())
     }
-}
 
-impl Graph {
     /// Errors if any of `vars` is not a value of this graph.
     fn check_vars(&self, vars: &[Var]) -> Result<(), String> {
         match vars.iter().find(|&&v| v >= self.types.len()) {

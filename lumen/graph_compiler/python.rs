@@ -1407,10 +1407,90 @@ fn tuned(
     Ok(fastest.1)
 }
 
+/// The attention patterns the compiler recognises in the graph, one dict each: the q/k/v, score,
+/// second dot and output values (the output its rounding cast's when it narrows the dot), the softmax
+/// max/sum, the score chain, causal mask, dropout and member nodes.
+#[pyfunction]
+fn attentions<'py>(
+    py: Python<'py>,
+    graph: PyRef<'_, PyGraph>,
+) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    use crate::graph_compiler::passes::attention::{Score, traced};
+    let nodes = graph.inner.nodes();
+
+    traced(&graph.inner)
+        .into_iter()
+        .map(|(a, out, members)| {
+            let d = PyDict::new(py);
+            let (d1, d2) = (&nodes[a.dot1], &nodes[a.dot2]);
+            d.set_item("q", d1.inputs[0])?;
+            d.set_item("k", d1.inputs[1])?;
+            d.set_item("v", d2.inputs[1])?;
+            d.set_item("scores", d1.output)?;
+            d.set_item("dot", d2.output)?;
+            d.set_item("out", out)?;
+            d.set_item("max", a.max)?;
+            d.set_item("sum", a.sum)?;
+
+            let chain: Vec<Bound<'py, PyAny>> = a
+                .scores
+                .iter()
+                .map(|s| match *s {
+                    Score::Round(t) => ("round", dtype_name(t))
+                        .into_pyobject(py)
+                        .map(|t| t.into_any()),
+                    Score::Mul(c, t) => ("mul", c, dtype_name(t))
+                        .into_pyobject(py)
+                        .map(|t| t.into_any()),
+                })
+                .collect::<PyResult<_>>()?;
+
+            d.set_item("chain", chain)?;
+            d.set_item("causal", a.causal)?;
+
+            let dropout = match &a.dropout {
+                Some(drop) => {
+                    let dict = PyDict::new(py);
+                    dict.set_item("mask", drop.mask)?;
+                    dict.set_item("scale", drop.scale)?;
+                    dict.into_any()
+                }
+                None => py.None().into_bound(py),
+            };
+
+            d.set_item("dropout", dropout)?;
+            d.set_item("members", members)?;
+            Ok(d)
+        })
+        .collect()
+}
+
+/// Each RMS norm written out as primitives, as dicts: its operand `x` (before a widening cast the norm
+/// alone reads), `weight` (or None), output `out`, each row's `rms` (its `1 / rms` where `inverse`), and
+/// the `members` computed between them.
+#[pyfunction]
+fn rms_norms<'py>(py: Python<'py>, graph: PyRef<'_, PyGraph>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    crate::graph_compiler::passes::rms_norm::rms_norms(&graph.inner)
+        .into_iter()
+        .map(|r| {
+            let d = PyDict::new(py);
+            d.set_item("x", r.x)?;
+            d.set_item("out", r.out)?;
+            d.set_item("weight", r.weight)?;
+            d.set_item("rms", r.rms)?;
+            d.set_item("inverse", r.inverse)?;
+            d.set_item("members", r.members)?;
+            Ok(d)
+        })
+        .collect()
+}
+
 /// Registers the module's Python functions and class.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_capture_launches, m)?)?;
     m.add_function(wrap_pyfunction!(_captured_launches, m)?)?;
     m.add_function(wrap_pyfunction!(_kernel_source, m)?)?;
+    m.add_function(wrap_pyfunction!(attentions, m)?)?;
+    m.add_function(wrap_pyfunction!(rms_norms, m)?)?;
     m.add_class::<PyPlan>()
 }

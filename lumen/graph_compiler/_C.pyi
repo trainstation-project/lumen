@@ -79,3 +79,17 @@ class Plan:
     def run(self, inputs: Sequence[Tensor], device: DeviceLike | None = None) -> list[Tensor]:
         """Run on ``device`` (where the inputs must be), or else the inputs'
         device (the CPU without inputs)."""
+
+
+def attentions(graph: Graph) -> list[dict[str, Any]]:
+    """The attentions traced so far, as the compiler matches them: each
+    dot's operands, the second dot's value (``dot``) and the output
+    (``out``: its cast to the operands' dtype, if one rounds it), the
+    softmax's max and sum, the score chain, the causal offset and the
+    values it computes."""
+
+
+def rms_norms(graph: Graph) -> list[dict[str, Any]]:
+    """The RMS norms written out as primitives so far: each one's operand
+    ``x``, output ``out``, rows' ``rms`` (``1 / rms`` where ``inverse``)
+    and the values it computes (``members``)."""

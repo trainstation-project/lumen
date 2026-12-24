@@ -52,6 +52,41 @@ impl MpsStep {
             captured: OnceLock::new(),
         }
     }
+
+    /// Encodes the step's kernels into the MPS stream on `inputs`, `output` and `scratch`, routing by primitive to
+    /// its kernel family. Errors when the output has more elements than 32-bit kernel indices reach.
+    pub(crate) fn run_raw(
+        &self,
+        inputs: &[*const u8],
+        output: *mut u8,
+        scratch: *mut u8,
+        keep: Vec<Tensor>,
+    ) -> Result<(), String> {
+        let n = self.output.1.numel();
+
+        if n > u32::MAX as usize {
+            return Err(format!(
+                "{}: {n} elements are more than MPS kernels index",
+                self.primitive.name()
+            ));
+        }
+
+        // Its tuned config applies to the views it was tuned for, unless an input is a view its kernel would load
+        // element by element.
+        let tuned = self
+            .tuned
+            .as_ref()
+            .filter(|t| t.views == self.views && !crate::codegen::fusion::mps::loads_views(self));
+
+        let encoding = Encoding {
+            inputs: inputs.to_vec(),
+            output,
+            scratch,
+            keep,
+        };
+
+        self.kernel.run(self, tuned, &encoding)
+    }
 }
 
 impl Deref for MpsStep {
@@ -263,43 +298,6 @@ impl crate::codegen::kernel::Kernel for Unsupported {
             ),
             p => format!("{}: no Metal kernel runs {}", step.label, p.name()),
         })
-    }
-}
-
-impl MpsStep {
-    /// Encodes the step's kernels into the MPS stream on `inputs`, `output` and `scratch`, routing by primitive to
-    /// its kernel family. Errors when the output has more elements than 32-bit kernel indices reach.
-    pub(crate) fn run_raw(
-        &self,
-        inputs: &[*const u8],
-        output: *mut u8,
-        scratch: *mut u8,
-        keep: Vec<Tensor>,
-    ) -> Result<(), String> {
-        let n = self.output.1.numel();
-
-        if n > u32::MAX as usize {
-            return Err(format!(
-                "{}: {n} elements are more than MPS kernels index",
-                self.primitive.name()
-            ));
-        }
-
-        // Its tuned config applies to the views it was tuned for, unless an input is a view its kernel would load
-        // element by element.
-        let tuned = self
-            .tuned
-            .as_ref()
-            .filter(|t| t.views == self.views && !crate::codegen::fusion::mps::loads_views(self));
-
-        let encoding = Encoding {
-            inputs: inputs.to_vec(),
-            output,
-            scratch,
-            keep,
-        };
-
-        self.kernel.run(self, tuned, &encoding)
     }
 }
 

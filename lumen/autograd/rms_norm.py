@@ -3,6 +3,7 @@
 from lumen.autograd.core import _value
 from lumen.autograd.function import _FUNCTION, FunctionCtx
 from lumen.graph.tracing import prims, tracer
+from lumen.graph_compiler._C import rms_norms
 
 
 __all__ = ["substitute"]
@@ -19,7 +20,7 @@ def substitute(tape):
     from lumen.functional.functions import _RMSNorm
 
     graph = tracer.current_graph()
-    for m in graph.rms_norms():
+    for m in rms_norms(graph):
         # Map each recorded output var to its tape index; tuple outputs belong to multi-output nodes.
         at = {entry[3]: k for k, entry in enumerate(tape) if not isinstance(entry[3], tuple)}
         if not all(v in at for v in m["members"]):
