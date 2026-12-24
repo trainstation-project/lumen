@@ -11,7 +11,11 @@ The Rust graph the tracer builds and every pass rewrites: values, nodes and the 
 - `prune.rs`: `prune` drops nodes no output needs, keeping all inputs.
 - `placements.rs`: `View`, `slot` and `placements`, the values stored inside another value's buffer (view slices and operands of in-place concatenates).
 - `precision.rs`: `precision_warnings`, accumulations rounded to a narrow dtype and later cast back up.
-- `primitive.rs` holds the `Primitive` enum with `UnaryOp`, `BinaryOp` and `Reduction`, their names, and `Primitive::infer`, the output type inference every `Graph::apply` runs. It also defines the label markers `FUSION_SEPARATOR`, `NEURAL_ENGINE` and `UPDATES` used in fused node names.
+- `primitive/` holds the ops a node applies:
+  - `mod.rs`: the `Primitive` enum and its names, plus the label markers `FUSION_SEPARATOR`, `NEURAL_ENGINE` and `UPDATES` used in fused node names.
+  - `ops.rs`: `UnaryOp` and `BinaryOp` (elementwise ops beyond `Primitive`'s core set) and `Reduction` (how a collective combines), with their names.
+  - `infer.rs`: `Primitive::infer`, the output type inference every `Graph::apply` runs, and its operand checks; `free_dims`.
+  - `display.rs`: how a primitive prints in graph text.
 - `python.rs` binds `Graph` to Python as `lumen.graph.ir._C.Graph` (`input`, `apply`, `prune`, `set_outputs`, `nodes`, `run` on the reference interpreter), and `scope_names`.
 - `convert.rs` converts a primitive's name plus params dict to `Primitive` (`primitive`) and back (`primitive_dict`).
 - `_C.pyi` types `lumen.graph.ir._C`; `__init__.py` marks the Python package.
