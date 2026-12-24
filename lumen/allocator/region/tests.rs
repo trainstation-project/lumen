@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::allocator::{ALIGNMENT, Region};
 use crate::{Allocator, DataPtr, Device};
 
-/// Layout of a host reservation of `nbytes`.
+/// Layout of a host reservation of `nbytes`, page-aligned so tests can place blocks at alignments up to 4096.
 fn layout(nbytes: usize) -> std::alloc::Layout {
-    std::alloc::Layout::from_size_align(nbytes, ALIGNMENT).unwrap()
+    std::alloc::Layout::from_size_align(nbytes, 4096).unwrap()
 }
 
 /// Reserves `nbytes` of host memory.
