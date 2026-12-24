@@ -1,9 +1,5 @@
-//! A node of the graph (one primitive application), the scope and source lines it was traced at, and their interning
-//! as `'static` slices.
-
 use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
-
 use super::{Primitive, Var};
 
 /// One primitive application producing a single output value.
@@ -26,7 +22,6 @@ pub struct Node {
 
 /// Interned stack of named ranges a node was traced in.
 pub type Scope = &'static [Range];
-
 /// Interned list of `(file, line)` source locations.
 pub type Lines = &'static [(&'static str, u32)];
 

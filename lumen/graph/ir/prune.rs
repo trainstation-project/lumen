@@ -1,12 +1,9 @@
-//! Pruning: the graph without the nodes no output needs.
-
 use super::{Graph, Var};
 
 impl Graph {
     /// Copies the graph keeping only nodes that reach an output; also returns the old-to-new value map
     /// (`None` for dropped values). All inputs are kept.
     pub fn prune(&self) -> (Graph, Vec<Option<Var>>) {
-        // Walk nodes backwards marking every value an output depends on.
         let mut live = vec![false; self.types.len()];
 
         for &v in &self.outputs {
