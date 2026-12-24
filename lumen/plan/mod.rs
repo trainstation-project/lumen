@@ -177,6 +177,7 @@ struct Kept {
 
 /// An MPS upload buffer: free once the run that last read it has finished.
 struct Upload {
+    #[cfg_attr(not(lumen_mps_linked), allow(dead_code))]
     buffer: Tensor,
     /// The event after the last run that read it; `None` while this run is writing it.
     read: Option<std::sync::Arc<dyn crate::runtime::event::Event>>,

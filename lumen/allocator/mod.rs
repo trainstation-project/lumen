@@ -25,5 +25,8 @@ use std::sync::Arc;
 
 pub trait Allocator: Send + Sync {
     fn allocate(self: Arc<Self>, nbytes: usize, alignment: usize) -> DataPtr;
+    /// # Safety
+    ///
+    /// `ptr` must come from this allocator's `allocate` with the same `nbytes` and `alignment`, unused after.
     unsafe fn deallocate(&self, ptr: NonNull<u8>, nbytes: usize, alignment: usize);
 }
