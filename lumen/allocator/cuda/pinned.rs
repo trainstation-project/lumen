@@ -3,8 +3,8 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::cpu::CpuAllocator;
-use super::{Allocator, DataPtr};
+use crate::allocator::cpu::CpuAllocator;
+use crate::allocator::{Allocator, DataPtr};
 use crate::device::Device;
 
 #[link(name = "cudart")]

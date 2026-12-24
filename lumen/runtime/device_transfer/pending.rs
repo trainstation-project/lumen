@@ -31,7 +31,7 @@ pub(crate) fn host_for(src: &Tensor) -> Tensor {
     if let Device::Cuda(_) = src.device()
         && src.is_contiguous()
     {
-        let pinned = crate::allocator::pinned::pinned();
+        let pinned = crate::allocator::cuda::pinned::pinned();
         return unsafe { Tensor::empty_with(src.shape(), src.dtype(), Device::Cpu(0), pinned) };
     }
 

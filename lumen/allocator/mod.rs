@@ -6,8 +6,6 @@ mod data_ptr;
 pub(crate) mod meta;
 #[cfg(lumen_mps_linked)]
 pub(crate) mod mps;
-#[cfg(lumen_cuda_linked)]
-pub(crate) mod pinned;
 #[cfg(test)]
 mod tests;
 #[cfg(lumen_tpu_linked)]
