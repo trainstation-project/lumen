@@ -77,7 +77,7 @@ def _prims():
     """`lumen.prims` while a function is being traced, else None."""
     from lumen.graph.tracing import prims, tracer
 
-    return prims if tracer._TRACES else None
+    return prims if tracer._tracing.current_trace() is not None else None
 
 
 def tensor(data, dtype=None, device=None):

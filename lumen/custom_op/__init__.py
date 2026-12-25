@@ -59,7 +59,7 @@ class CustomOp:
         """Records a custom call in the current trace; the mutated arguments take its results.
 
         Raises unless called while tracing or when a mutated argument isn't a tensor."""
-        if not tracer._TRACES:
+        if tracer._tracing.current_trace() is None:
             raise RuntimeError(f"{self.name}: a custom op runs in a function lumen.compile compiles")
         bound = self._signature.bind(*args, **kwargs)
         bound.apply_defaults()

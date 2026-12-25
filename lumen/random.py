@@ -75,8 +75,9 @@ def fork_rng(devices=None, enabled=True, device_type=None):
         yield
         return
     # Inside a trace, rewind the trace's draw count instead of the global offset.
-    if tracer._TRACES:
-        rng = tracer._RNG[-1]
+    trace = tracer._tracing.current_trace()
+    if trace is not None:
+        rng = trace.rng
         drawn = rng["drawn"]
         try:
             yield
@@ -98,7 +99,7 @@ def _set(seed, offset):
 
 def _between_calls(name):
     """Raises if called while tracing, since ``name`` touches the generator outside the trace."""
-    if tracer._TRACES:
+    if tracer._tracing.current_trace() is not None:
         raise RuntimeError(
             f"{name} reads and writes the generator between calls: call it outside the compiled function"
         )

@@ -6,6 +6,7 @@ use pyo3::types::{PyBool, PyDict, PyInt, PyList, PyTuple};
 use crate::graph::Var;
 use crate::graph::ir::convert::primitive;
 use crate::graph::ir::python::PyGraph;
+use crate::graph::tracing::trace::{current, current_graph, record};
 
 static TRACER: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
 
@@ -95,7 +96,7 @@ fn bound<'py>(
     params: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let tracer = tracer(py)?;
-    let graph = tracer.call_method0("current_graph")?;
+    let graph = current_graph(py)?;
     let lift = tracer.getattr("_lift")?;
 
     let mut operands = operands
@@ -117,12 +118,7 @@ fn bound<'py>(
     }
 
     // Scalar-only work may run on the host graph; device ops read host values as imported scalar inputs.
-    let hosts = tracer.getattr("_HOSTS")?.cast_into::<PyList>()?;
-
-    let host = match hosts.is_empty() {
-        true => None,
-        false => Some(hosts.get_item(hosts.len() - 1)?).filter(|h| !h.is_none()),
-    };
+    let host = current(py).and_then(|t| t.borrow().host(py));
 
     if let Some(host) = host {
         let out = host.call_method1("bind", (name, PyList::new(py, &operands)?, params))?;
@@ -163,24 +159,27 @@ fn bound<'py>(
         .map(|x| x.getattr("var")?.extract())
         .collect::<PyResult<Vec<Var>>>()?;
 
-    let p = primitive(name, params)?;
-    let g = graph.cast::<PyGraph>()?;
+    // The trace's graph is a `Graph`, or a graph-like (a pallas kernel) applying nodes itself.
+    let var: Var = match graph.cast::<PyGraph>() {
+        Ok(g) => g
+            .borrow_mut()
+            .inner
+            .apply(primitive(name, params)?, &inputs)
+            .map_err(PyValueError::new_err)?,
+        Err(_) => graph
+            .call_method1("apply", (name, PyList::new(py, &inputs)?, params))?
+            .extract()?,
+    };
 
-    let var = g
-        .borrow_mut()
-        .inner
-        .apply(p, &inputs)
-        .map_err(PyValueError::new_err)?;
-
-    tracer.call_method1("_record", (name, PyList::new(py, &inputs)?, params, var))?;
+    record(py, name, &inputs, params, var)?;
     let out = traced.call1((&graph, var))?;
 
     // A unary op keeps a weak (Python-scalar) operand weak only when its type is unchanged.
-    let weak = operands.len() == 1 && operands[0].getattr("weak")?.is_truthy()? && {
-        let g = g.borrow();
-        let (a, b) = (g.inner.type_of(var), g.inner.type_of(inputs[0]));
-        a.dtype == b.dtype && a.shape == b.shape
-    };
+    let weak = operands.len() == 1
+        && operands[0].getattr("weak")?.is_truthy()?
+        && graph
+            .call_method1("type_of", (var,))?
+            .eq(graph.call_method1("type_of", (inputs[0],))?)?;
 
     out.setattr("weak", weak)?;
 

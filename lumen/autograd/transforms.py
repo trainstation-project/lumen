@@ -11,17 +11,17 @@ from lumen.graph.tracing.tracer import TracedTensor
 def _record(fn, *args):
     """``fn(*args)``, and the nodes it bound."""
     tape = []
-    tracer._TAPES.append(tape)
+    tracer._tracing.push_tape(tape)
 
     try:
         return fn(*args), tape
     finally:
-        tracer._TAPES.pop()
+        tracer._tracing.pop_tape()
 
 
 def _check(fn_name, args):
     """Raises unless tracing and ``args`` hold tensors; returns their leaves."""
-    if not tracer._TRACES:
+    if tracer._tracing.current_trace() is None:
         raise RuntimeError(f"lumen.{fn_name} runs while tracing: call it inside a function passed to lumen.compile")
 
     leaves = tracer._tree_leaves(args)

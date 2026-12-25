@@ -61,13 +61,12 @@ class Function:
         ctx = FunctionCtx()
 
         # Hide the outer tapes while forward runs so its inner ops are not recorded individually.
-        tapes = tracer._TAPES[:]
-        tracer._TAPES.clear()
+        tapes = tracer._tracing.swap_tapes([])
 
         try:
             out = cls.forward(ctx, *args, **kwargs)
         finally:
-            tracer._TAPES[:] = tapes
+            tracer._tracing.swap_tapes(list(tapes))
 
         outs = (out,) if isinstance(out, TracedTensor) else tuple(out)
         if not outs or not all(isinstance(o, TracedTensor) for o in outs):

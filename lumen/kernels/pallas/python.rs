@@ -313,12 +313,6 @@ impl PyKernel {
     fn lower(&self, name: &str) -> PyResult<String> {
         super::mosaic::lower(&self.inner, name).map_err(err)
     }
-
-    /// Ignored source-location hook the tracer calls on every graph.
-    fn _set_source(&mut self, _var: Var, _file: String, _line: u32) {}
-
-    /// Ignored profiler-scope hook the tracer calls on every graph.
-    fn _set_scope(&mut self, _ranges: Vec<(String, u64)>) {}
 }
 
 impl PyKernel {
