@@ -12,27 +12,27 @@ use crate::graph::Var;
 use crate::graph::ir::python::PyGraph;
 use crate::tensor::python::PyTensor;
 
+mod call;
+mod compiled;
+mod context;
+mod make_graph;
+mod planned;
+mod prepare;
+mod run;
 mod scalars;
 mod trace;
 mod walk;
-mod compiled;
-mod prepare;
-mod call;
-mod run;
-mod planned;
-mod make_graph;
-mod context;
 
+use call::*;
+use compiled::*;
+use context::*;
+use make_graph::*;
+use planned::*;
+use prepare::*;
+use run::*;
 use scalars::*;
 use trace::*;
 use walk::*;
-use compiled::*;
-use prepare::*;
-use call::*;
-use run::*;
-use planned::*;
-use make_graph::*;
-use context::*;
 
 /// The kinds of plan inputs that are runtime scalars: an int or float argument, a value the host computes from them,
 /// and the random state.
@@ -60,7 +60,9 @@ fn type_of<'py>(x: &Any<'py>) -> Bound<'py, PyType> {
 
 fn device_name(d: &Any<'_>) -> PyResult<String> {
     let d = match d.is_instance_of::<PyString>() {
-        true => module(d.py(), "lumen.device")?.getattr("device")?.call1((d,))?,
+        true => module(d.py(), "lumen.device")?
+            .getattr("device")?
+            .call1((d,))?,
         false => d.clone(),
     };
 
@@ -78,8 +80,11 @@ pub(crate) fn graphed(target: &Any<'_>) -> PyResult<bool> {
         return Ok(false);
     }
 
-    let compiler = module(target.py(), "lumen.config._C")?.getattr("config")?.getattr("compiler")?;
-    Ok(compiler.getattr("cuda_graphs")?.is_truthy()? && compiler.getattr("use_triton_backend")?.is_truthy()?)
+    let compiler = module(target.py(), "lumen.config._C")?
+        .getattr("config")?
+        .getattr("compiler")?;
+    Ok(compiler.getattr("cuda_graphs")?.is_truthy()?
+        && compiler.getattr("use_triton_backend")?.is_truthy()?)
 }
 
 fn compiler_flags(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
@@ -87,11 +92,15 @@ fn compiler_flags(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 
     let cache = FLAGS
         .get_or_init(py, || {
-            PyList::new(py, [py.None(), py.None()]).expect("a list").unbind()
+            PyList::new(py, [py.None(), py.None()])
+                .expect("a list")
+                .unbind()
         })
         .bind(py);
 
-    let compiler = module(py, "lumen.config._C")?.getattr("config")?.getattr("compiler")?;
+    let compiler = module(py, "lumen.config._C")?
+        .getattr("config")?
+        .getattr("compiler")?;
     let version = compiler.getattr("_version")?;
 
     if !cache.get_item(0)?.eq(&version)? {
@@ -121,7 +130,12 @@ fn device_of(args: &[Any<'_>]) -> PyResult<String> {
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
-    m.add("_MODULE_WALKS", module(py, "weakref")?.getattr("WeakKeyDictionary")?.call0()?)?;
+    m.add(
+        "_MODULE_WALKS",
+        module(py, "weakref")?
+            .getattr("WeakKeyDictionary")?
+            .call0()?,
+    )?;
     m.add_class::<Compiled>()?;
     m.add_class::<MadeGraph>()?;
     m.add_class::<Tracing>()?;

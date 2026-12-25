@@ -34,7 +34,12 @@ pub(crate) fn dtype_of(t: &T<'_>) -> PyResult<DType> {
 }
 
 /// A tensor of `shape` and `dtype` filled with `value`.
-pub(crate) fn full<'py>(py: Python<'py>, shape: &[usize], value: Scalar, dtype: DType) -> PyResult<T<'py>> {
+pub(crate) fn full<'py>(
+    py: Python<'py>,
+    shape: &[usize],
+    value: Scalar,
+    dtype: DType,
+) -> PyResult<T<'py>> {
     let p = Primitive::Full {
         shape: shape.to_vec(),
         fill_value: value,

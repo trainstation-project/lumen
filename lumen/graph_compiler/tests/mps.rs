@@ -14,7 +14,7 @@ use crate::graph_compiler::passes::merge_dots::{Target, merge_dots};
 use crate::plan::Plan as _;
 use crate::plan::tests::mps::{available, check, check_within, exact_values, values};
 use crate::plan::tests::{data, mlp};
-use crate::{DType, Device, Scalar, Tensor, reference};
+use crate::{DType, Device, Scalar, Tensor};
 
 /// Dot merging target matching the MPS pipeline's.
 const MPS: Target = Target {
@@ -49,8 +49,8 @@ fn fuse(g: &Graph) -> Graph {
 /// Fuses `g`, asserts the fused graph computes the same values on `inputs`, and returns its node names.
 fn fused_primitives(g: &Graph, inputs: &[Tensor]) -> Vec<&'static str> {
     let fused = fuse(g);
-    let expected = reference::run(g, inputs).unwrap();
-    let actual = reference::run(&fused, inputs).unwrap();
+    let expected = g.run(inputs).unwrap();
+    let actual = fused.run(inputs).unwrap();
 
     for (e, a) in expected.iter().zip(&actual) {
         assert_eq!(e.shape(), a.shape());
@@ -379,8 +379,8 @@ fn dot_operands_are_put_in_matmul_form_by_a_transpose_step() {
     );
 
     let inputs = [data(&[3, 2, 4], 1), data(&[4, 5, 3], 2)];
-    let expected = reference::run(&g, &inputs).unwrap();
-    let actual = reference::run(&canonical, &inputs).unwrap();
+    let expected = g.run(&inputs).unwrap();
+    let actual = canonical.run(&inputs).unwrap();
     assert_eq!(expected[0].to_vec::<f32>(), actual[0].to_vec::<f32>());
     let mut g = Graph::new();
     let a = g.input(ty(DType::F32, &[4, 8]));
@@ -487,7 +487,7 @@ fn block(parts: &[&Tensor], dimension: usize) -> Tensor {
 
     g.set_outputs(&[out]).unwrap();
     let parts: Vec<Tensor> = parts.iter().map(|&t| t.clone()).collect();
-    reference::run(&g, &parts).unwrap().remove(0)
+    g.run(&parts).unwrap().remove(0)
 }
 
 /// Reference interleaving of `parts` element by element along `dimension`.
@@ -526,7 +526,7 @@ fn interleaved(parts: &[&Tensor], dimension: usize) -> Tensor {
     let out = apply(&mut g, Reshape { new_sizes: flat }, &[tuples]);
     g.set_outputs(&[out]).unwrap();
     let parts: Vec<Tensor> = parts.iter().map(|&t| t.clone()).collect();
-    reference::run(&g, &parts).unwrap().remove(0)
+    g.run(&parts).unwrap().remove(0)
 }
 
 /// Transposes in fusions use threadgroup tiles exactly for shapes where the tiled kernel pays off.
@@ -884,13 +884,10 @@ fn dots_of_weights_computed_elementwise_merge() {
     ];
 
     inputs.push(block(&[&inputs[1], &inputs[2], &inputs[3]], 0));
-    let expected = reference::run(&g, &inputs[..4]).unwrap();
+    let expected = g.run(&inputs[..4]).unwrap();
     let f32s = |t: &Tensor| t.to_dtype(DType::F32).unwrap().to_vec::<f32>();
 
-    for (e, a) in expected
-        .iter()
-        .zip(reference::run(&merged, &inputs).unwrap())
-    {
+    for (e, a) in expected.iter().zip(merged.run(&inputs).unwrap()) {
         assert_eq!(f32s(e), f32s(&a));
     }
 
@@ -1043,10 +1040,10 @@ fn dots_sharing_an_operand_merge() {
     ];
 
     inputs.push(interleaved(&[&inputs[1], &inputs[2]], 1));
-    let expected = reference::run(&g, &inputs[..4]).unwrap();
+    let expected = g.run(&inputs[..4]).unwrap();
 
     assert_eq!(
-        reference::run(&merged, &inputs).unwrap()[0].to_vec::<f32>(),
+        merged.run(&inputs).unwrap()[0].to_vec::<f32>(),
         expected[0].to_vec::<f32>()
     );
 
@@ -1102,12 +1099,9 @@ fn dots_sharing_an_operand_merge() {
         .collect();
 
     inputs.push(block(&[&inputs[1], &inputs[2], &inputs[3]], 0));
-    let expected = reference::run(&g, &inputs[..4]).unwrap();
+    let expected = g.run(&inputs[..4]).unwrap();
 
-    for (e, a) in expected
-        .iter()
-        .zip(reference::run(&merged, &inputs).unwrap())
-    {
+    for (e, a) in expected.iter().zip(merged.run(&inputs).unwrap()) {
         assert_eq!(
             (e.shape(), e.to_vec::<f32>()),
             (a.shape(), a.to_vec::<f32>())
@@ -1246,7 +1240,7 @@ fn owned_plans_read_packed_parameters() {
             .device(Device::Mps(0)),
     );
 
-    let expected = reference::run(&g, &inputs).unwrap()[0].to_vec::<f32>();
+    let expected = g.run(&inputs).unwrap()[0].to_vec::<f32>();
 
     for _ in 0..2 {
         let out = plan
@@ -1430,7 +1424,7 @@ fn dots_read_slices_in_place() {
         .map(|(i, s)| values(DType::F32, s, i as u64 + 1))
         .collect();
 
-    let expected = reference::run(&g, &inputs).unwrap();
+    let expected = g.run(&inputs).unwrap();
     let on_mps: Vec<Tensor> = inputs.iter().map(|t| t.to(crate::Device::Mps(0))).collect();
 
     for (e, a) in expected.iter().zip(plan.run(&on_mps).unwrap()) {
@@ -2169,8 +2163,8 @@ fn vector_dots_are_reduced() {
     let names: Vec<&str> = reduced.nodes().iter().map(|n| n.primitive.name()).collect();
     assert_eq!(names, ["mul", "reduce_sum"], "{reduced}");
     let inputs = [data(&[4, 6, 16], 1), data(&[4, 6, 16], 2)];
-    let want = reference::run(&g, &inputs).unwrap();
-    let got = reference::run(&reduced, &inputs).unwrap();
+    let want = g.run(&inputs).unwrap();
+    let got = reduced.run(&inputs).unwrap();
     let (want, got) = (want[0].to_vec::<f32>(), got[0].to_vec::<f32>());
 
     for (w, g) in want.iter().zip(&got) {
@@ -2216,8 +2210,8 @@ fn skinny_dots_split_their_contraction() {
     // K per tile is long: MLX's rule's 32 chunks, held to chunks of at least 256 (16).
     assert_eq!(split.type_of(split.nodes()[2].output).shape, [16, 8, 256]);
     let inputs = [data(&[8, 4096], 1), data(&[4096, 256], 2)];
-    let want = reference::run(&g, &inputs).unwrap();
-    let got = reference::run(&split, &inputs).unwrap();
+    let want = g.run(&inputs).unwrap();
+    let got = split.run(&inputs).unwrap();
     let (want, got) = (want[0].to_vec::<f32>(), got[0].to_vec::<f32>());
 
     for (w, g) in want.iter().zip(&got) {
@@ -2273,7 +2267,7 @@ fn skinny_dots_split_their_contraction() {
     ];
 
     let run = |g: &Graph| {
-        reference::run(g, &inputs).unwrap()[0]
+        g.run(&inputs).unwrap()[0]
             .to_dtype(DType::F32)
             .unwrap()
             .to_vec::<f32>()
@@ -2353,7 +2347,7 @@ fn every_gemm_candidate_matches_the_reference() {
 
                 g.set_outputs(&[d]).unwrap();
 
-                let expected = reference::run(&g, &inputs).unwrap()[0]
+                let expected = g.run(&inputs).unwrap()[0]
                     .to_dtype(DType::F32)
                     .unwrap()
                     .to_vec::<f32>();
@@ -2568,7 +2562,8 @@ fn every_tiled_gemm_stores_regions_halves_and_expansions_along_rows_and_columns(
             .map(|(seed, &v)| values(DType::F32, &g.type_of(v).shape, seed as u64 + 1))
             .collect();
 
-        let expected: Vec<Vec<f32>> = reference::run(&g, &inputs)
+        let expected: Vec<Vec<f32>> = g
+            .run(&inputs)
             .unwrap()
             .iter()
             .map(|t| t.to_vec::<f32>())
@@ -2762,7 +2757,8 @@ fn every_tuned_paired_and_wide_norm_gemm_matches_the_reference() {
                 })
                 .collect();
 
-            let expected: Vec<Vec<f32>> = reference::run(&g, &inputs)
+            let expected: Vec<Vec<f32>> = g
+                .run(&inputs)
                 .unwrap()
                 .iter()
                 .map(|t| t.to_dtype(DType::F32).unwrap().to_vec::<f32>())
@@ -3078,7 +3074,8 @@ fn every_tuned_gemm_kernel_stores_every_epilogue() {
                 .map(|(seed, &v)| values(DType::F32, &g.type_of(v).shape, seed as u64 + 1))
                 .collect();
 
-            let expected: Vec<Vec<f32>> = reference::run(&g, &inputs)
+            let expected: Vec<Vec<f32>> = g
+                .run(&inputs)
                 .unwrap()
                 .iter()
                 .map(|t| t.to_vec::<f32>())
@@ -3373,7 +3370,7 @@ fn strided_gemms_tune_mpp() {
         })
         .collect();
 
-    let expected: Vec<f32> = reference::run(&g, &inputs).unwrap()[0]
+    let expected: Vec<f32> = g.run(&inputs).unwrap()[0]
         .to_dtype(DType::F32)
         .unwrap()
         .to_vec::<f32>();
@@ -3520,7 +3517,7 @@ fn a_reduction_feeding_a_norm_of_other_rows_is_its_own_kernel() {
         values(DType::BF16, &[n], 4),
     ];
 
-    let expected = reference::run(&g, &inputs).unwrap()[0]
+    let expected = g.run(&inputs).unwrap()[0]
         .to_dtype(DType::F32)
         .unwrap()
         .to_vec::<f32>();
@@ -3803,7 +3800,8 @@ fn every_gemv_candidate_stores_every_epilogue() {
             })
             .collect();
 
-        let expected: Vec<Vec<f32>> = reference::run(&g, &inputs)
+        let expected: Vec<Vec<f32>> = g
+            .run(&inputs)
             .unwrap()
             .iter()
             .map(|t| t.to_dtype(DType::F32).unwrap().to_vec::<f32>())

@@ -1,7 +1,10 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyFloat, PyInt};
 
-use super::{Any, all_weak, binary, broadcast, full, full_like, is_float, operands, require_float, select, unary, weak_as};
+use super::{
+    Any, all_weak, binary, broadcast, full, full_like, is_float, operands, require_float, select,
+    unary, weak_as,
+};
 use crate::Scalar;
 use crate::graph::tracing::trace::tensor::{self, T, TracedTensor, set_weak, shape};
 use crate::graph::{BinaryOp, Primitive, UnaryOp};
@@ -44,7 +47,12 @@ pub(crate) fn elementwise<'py>(name: &str, ops: &[Any<'py>]) -> PyResult<T<'py>>
 
 /// An operator method: `name` on `x` and `other` (swapped if `reflected`), promoted and broadcast; None for a
 /// non-operand (Python's NotImplemented).
-pub(crate) fn operator<'py>(x: &T<'py>, other: Any<'py>, name: &str, reflected: bool) -> PyResult<Option<T<'py>>> {
+pub(crate) fn operator<'py>(
+    x: &T<'py>,
+    other: Any<'py>,
+    name: &str,
+    reflected: bool,
+) -> PyResult<Option<T<'py>>> {
     let other = super::lift(other)?;
 
     if !super::is_operand(&other) {
@@ -70,7 +78,14 @@ fn pair<'py>(op: &str, x: &Any<'py>, y: &Any<'py>) -> PyResult<(T<'py>, T<'py>)>
 /// Elementwise minimum; floats as `-max(-x, -y)` to keep `max`'s NaN handling.
 pub(crate) fn min<'py>(x: &T<'py>, y: &T<'py>) -> PyResult<T<'py>> {
     match is_float(&tensor::dtype(x)) {
-        true => unary(Primitive::Neg, &binary(Primitive::Max, &unary(Primitive::Neg, x)?, &unary(Primitive::Neg, y)?)?),
+        true => unary(
+            Primitive::Neg,
+            &binary(
+                Primitive::Max,
+                &unary(Primitive::Neg, x)?,
+                &unary(Primitive::Neg, y)?,
+            )?,
+        ),
         false => select(&binary(Primitive::Lt, y, x)?, y, x),
     }
 }
@@ -104,7 +119,10 @@ pub(crate) fn floor_mod<'py>(x: &Any<'py>, y: &Any<'py>) -> PyResult<T<'py>> {
     let r = binary(Primitive::Binary(BinaryOp::Rem), &x, &y)?;
     let zero = full_like(&r, Scalar::Int(0))?;
     let nonzero = ne(&r, &zero)?;
-    let signs = ne(&binary(Primitive::Lt, &r, &zero)?, &binary(Primitive::Lt, &y, &zero)?)?;
+    let signs = ne(
+        &binary(Primitive::Lt, &r, &zero)?,
+        &binary(Primitive::Lt, &y, &zero)?,
+    )?;
     let fix = binary(Primitive::Binary(BinaryOp::And), &nonzero, &signs)?;
     select(&fix, &binary(Primitive::Add, &r, &y)?, &r)
 }
@@ -114,13 +132,19 @@ pub(crate) fn floor_div<'py>(x: &Any<'py>, y: &Any<'py>) -> PyResult<T<'py>> {
     let (x, y) = pair("div", x, y)?;
 
     if is_float(&tensor::dtype(&x)) {
-        return unary(Primitive::Unary(UnaryOp::Floor), &binary(Primitive::Div, &x, &y)?);
+        return unary(
+            Primitive::Unary(UnaryOp::Floor),
+            &binary(Primitive::Div, &x, &y)?,
+        );
     }
 
     let q = binary(Primitive::Div, &x, &y)?;
     let zero = full_like(&q, Scalar::Int(0))?;
     let inexact = ne(&binary(Primitive::Binary(BinaryOp::Rem), &x, &y)?, &zero)?;
-    let signs = ne(&binary(Primitive::Lt, &x, &zero)?, &binary(Primitive::Lt, &y, &zero)?)?;
+    let signs = ne(
+        &binary(Primitive::Lt, &x, &zero)?,
+        &binary(Primitive::Lt, &y, &zero)?,
+    )?;
     let fix = binary(Primitive::Binary(BinaryOp::And), &inexact, &signs)?;
     let one = full_like(&q, Scalar::Int(1))?;
     select(&fix, &binary(Primitive::Sub, &q, &one)?, &q)
@@ -179,10 +203,15 @@ pub(crate) fn power<'py>(x: &T<'py>, y: Any<'py>) -> PyResult<T<'py>> {
 pub(crate) fn true_div<'py>(x: Any<'py>, y: Any<'py>) -> PyResult<T<'py>> {
     let py = x.py();
     const OP: &str = "true division (/)";
-    let float_of = |x: &Any<'py>| -> PyResult<()> { require_float(&x.getattr("dtype")?.extract::<String>()?, OP) };
+    let float_of = |x: &Any<'py>| -> PyResult<()> {
+        require_float(&x.getattr("dtype")?.extract::<String>()?, OP)
+    };
 
     // A static divisor folds into a multiply by its reciprocal.
-    if (y.is_instance_of::<PyInt>() || y.is_instance_of::<PyFloat>()) && !y.is_instance_of::<PyBool>() && !y.eq(0)? {
+    if (y.is_instance_of::<PyInt>() || y.is_instance_of::<PyFloat>())
+        && !y.is_instance_of::<PyBool>()
+        && !y.eq(0)?
+    {
         float_of(&x)?;
         let reciprocal = 1.0f64.into_pyobject(py)?.into_any().div(&y)?;
         return elementwise("mul", &[x, reciprocal]);

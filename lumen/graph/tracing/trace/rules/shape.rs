@@ -60,7 +60,9 @@ impl ViewOp {
         };
 
         match (self, other) {
-            (ViewOp::Reshape(a), ViewOp::Reshape(b)) | (ViewOp::Permute(a), ViewOp::Permute(b)) => a == b,
+            (ViewOp::Reshape(a), ViewOp::Reshape(b)) | (ViewOp::Permute(a), ViewOp::Permute(b)) => {
+                a == b
+            }
             (ViewOp::Slice(a, b), ViewOp::Slice(c, d)) => a == c && b == d,
             (ViewOp::DynamicSlice(a, b), ViewOp::DynamicSlice(c, d)) => {
                 b == d && a.len() == c.len() && a.iter().zip(c).all(|(x, y)| start(x, y))
@@ -78,7 +80,10 @@ impl ViewOp {
             ViewOp::Permute(p) => transposed(x, p),
             ViewOp::Slice(s, l) => sliced(x, s, l),
             ViewOp::DynamicSlice(starts, sizes) => {
-                let starts = starts.iter().map(|s| s.object(py)).collect::<PyResult<Vec<_>>>()?;
+                let starts = starts
+                    .iter()
+                    .map(|s| s.object(py))
+                    .collect::<PyResult<Vec<_>>>()?;
 
                 Ok(prims::dynamic_slice(
                     x.clone().into_any(),
@@ -94,9 +99,13 @@ impl ViewOp {
     fn starts<'py>(&self, py: Python<'py>) -> PyResult<Any<'py>> {
         match self {
             ViewOp::Slice(s, _) => Ok(PyTuple::new(py, s)?.into_any()),
-            ViewOp::DynamicSlice(s, _) => {
-                Ok(PyTuple::new(py, s.iter().map(|s| s.object(py)).collect::<PyResult<Vec<_>>>()?)?.into_any())
-            }
+            ViewOp::DynamicSlice(s, _) => Ok(PyTuple::new(
+                py,
+                s.iter()
+                    .map(|s| s.object(py))
+                    .collect::<PyResult<Vec<_>>>()?,
+            )?
+            .into_any()),
             _ => unreachable!("only slices write back at their start"),
         }
     }
@@ -104,12 +113,24 @@ impl ViewOp {
 
 /// `x` reshaped to `shape`.
 pub(crate) fn reshaped<'py>(x: &T<'py>, shape: &[usize]) -> PyResult<T<'py>> {
-    emit(x.py(), Primitive::Reshape { new_sizes: shape.to_vec() }, &[x])
+    emit(
+        x.py(),
+        Primitive::Reshape {
+            new_sizes: shape.to_vec(),
+        },
+        &[x],
+    )
 }
 
 /// `x` with result dimension `i` taken from dimension `permutation[i]`.
 pub(crate) fn transposed<'py>(x: &T<'py>, permutation: &[usize]) -> PyResult<T<'py>> {
-    emit(x.py(), Primitive::Transpose { permutation: permutation.to_vec() }, &[x])
+    emit(
+        x.py(),
+        Primitive::Transpose {
+            permutation: permutation.to_vec(),
+        },
+        &[x],
+    )
 }
 
 /// The block `[starts, limits)` of `x`.
@@ -162,7 +183,10 @@ pub(crate) fn scatter<'py>(x: &T<'py>, ops: &[ViewOp], value: &T<'py>) -> PyResu
             inverse.sort_by_key(|&i| p[i]);
             transposed(&new, &inverse)
         }
-        _ => Ok(prims::dynamic_update_slice(x.clone().into_any(), new.into_any(), op.starts(py)?)?.cast_into()?),
+        _ => Ok(
+            prims::dynamic_update_slice(x.clone().into_any(), new.into_any(), op.starts(py)?)?
+                .cast_into()?,
+        ),
     }
 }
 
@@ -186,7 +210,12 @@ pub(crate) fn view<'py>(x: &T<'py>, out: T<'py>, op: ViewOp) -> PyResult<T<'py>>
 
 /// A view of traced `x` named `names` and placed by `placement` as a tensor of global `shape`, unchecked: metadata
 /// alone, no op.
-pub(crate) fn view_as<'py>(x: &T<'py>, names: Any<'py>, placement: Any<'py>, shape: Vec<usize>) -> PyResult<T<'py>> {
+pub(crate) fn view_as<'py>(
+    x: &T<'py>,
+    names: Any<'py>,
+    placement: Any<'py>,
+    shape: Vec<usize>,
+) -> PyResult<T<'py>> {
     let py = x.py();
     let (graph, var, device) = {
         let r = x.borrow();
@@ -224,7 +253,11 @@ pub(crate) fn renamed<'py>(x: &T<'py>, names: Any<'py>) -> PyResult<T<'py>> {
 }
 
 /// `out`, the result of an op on traced `x` (`x` itself when the op changed nothing), named `names`.
-pub(crate) fn with_names<'py>(out: T<'py>, names: Any<'py>, x: Option<&T<'py>>) -> PyResult<T<'py>> {
+pub(crate) fn with_names<'py>(
+    out: T<'py>,
+    names: Any<'py>,
+    x: Option<&T<'py>>,
+) -> PyResult<T<'py>> {
     if let Some(x) = x
         && out.is(x)
     {
@@ -237,7 +270,9 @@ pub(crate) fn with_names<'py>(out: T<'py>, names: Any<'py>, x: Option<&T<'py>>) 
 
 /// The contiguous strides of `shape`.
 fn contiguous(shape: &[usize]) -> Vec<usize> {
-    (0..shape.len()).map(|d| shape[d + 1..].iter().product()).collect()
+    (0..shape.len())
+        .map(|d| shape[d + 1..].iter().product())
+        .collect()
 }
 
 /// `x`'s strides as torch's view of its base (contiguous) would have them: its ops' strides from the base's.
@@ -267,7 +302,11 @@ fn strides(x: &T<'_>) -> Vec<usize> {
 
 /// The strides of a view of `new_shape` of a tensor of `shape` at `strides`, or None if there is none (torch:
 /// `computeStride`).
-pub(crate) fn reshape_strides(shape: &[usize], strides: &[usize], new_shape: &[usize]) -> Option<Vec<usize>> {
+pub(crate) fn reshape_strides(
+    shape: &[usize],
+    strides: &[usize],
+    new_shape: &[usize],
+) -> Option<Vec<usize>> {
     if shape.is_empty() {
         return Some(vec![1; new_shape.len()]);
     }
@@ -305,7 +344,9 @@ pub(crate) fn reshape_strides(shape: &[usize], strides: &[usize], new_shape: &[u
 
 /// `dim` (a position in `[-ndim, ndim)` or an axis name of `names`) as a nonnegative dimension (`names.axis`).
 pub(crate) fn dim(dim: &Any<'_>, ndim: usize, names: &Any<'_>) -> PyResult<usize> {
-    names_module(dim.py())?.call_method1("axis", (dim, ndim, names))?.extract()
+    names_module(dim.py())?
+        .call_method1("axis", (dim, ndim, names))?
+        .extract()
 }
 
 /// A `dim=` argument (None, an int or a name, or a sequence of them) as a sorted list; None or `()` means every
@@ -337,7 +378,10 @@ pub(crate) fn dims(d: &Any<'_>, ndim: usize, names: &Any<'_>) -> PyResult<Vec<us
 /// `*sizes` or a single sequence of sizes, as `reshape` and friends take.
 pub(crate) fn sizes<'py>(args: &Bound<'py, PyTuple>) -> PyResult<Bound<'py, PyTuple>> {
     if args.len() == 1 && !args.get_item(0)?.is_instance_of::<PyInt>() {
-        let items = args.get_item(0)?.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+        let items = args
+            .get_item(0)?
+            .try_iter()?
+            .collect::<PyResult<Vec<_>>>()?;
         return PyTuple::new(args.py(), items);
     }
 
@@ -350,10 +394,16 @@ pub(crate) fn reshape<'py>(x: &T<'py>, mut new: Vec<i64>) -> PyResult<T<'py>> {
     let numel = own.iter().product::<usize>() as i64;
 
     if new.iter().filter(|&&n| n == -1).count() > 1 {
-        return Err(PyRuntimeError::new_err("only one dimension can be inferred"));
+        return Err(PyRuntimeError::new_err(
+            "only one dimension can be inferred",
+        ));
     }
 
-    let invalid = |new: &[i64]| PyRuntimeError::new_err(format!("shape '{new:?}' is invalid for input of size {numel}"));
+    let invalid = |new: &[i64]| {
+        PyRuntimeError::new_err(format!(
+            "shape '{new:?}' is invalid for input of size {numel}"
+        ))
+    };
 
     if let Some(at) = new.iter().position(|&n| n == -1) {
         let known: i64 = new.iter().filter(|&&n| n != -1).product();
@@ -420,10 +470,15 @@ pub(crate) fn merge<'py>(x: &T<'py>, axes: &Any<'py>, into: &Any<'py>) -> PyResu
     let names_mod = names_module(py)?;
 
     if !into.is_instance_of::<PyString>() {
-        return Err(PyTypeError::new_err(format!("flatten: the merged axis needs a name, got {}", into.repr()?)));
+        return Err(PyTypeError::new_err(format!(
+            "flatten: the merged axis needs a name, got {}",
+            into.repr()?
+        )));
     }
 
-    let axes: Vec<String> = names_mod.call_method1("check", (axes, axes.len()?, "flatten"))?.extract()?;
+    let axes: Vec<String> = names_mod
+        .call_method1("check", (axes, axes.len()?, "flatten"))?
+        .extract()?;
 
     if axes.is_empty() {
         return Err(PyValueError::new_err("flatten: name the axes to merge"));
@@ -444,8 +499,16 @@ pub(crate) fn merge<'py>(x: &T<'py>, axes: &Any<'py>, into: &Any<'py>) -> PyResu
     let before: Vec<&String> = own[..at].iter().filter(|n| !axes.contains(n)).collect();
     let after: Vec<&String> = own[at..].iter().filter(|n| !axes.contains(n)).collect();
 
-    let merged: Vec<&String> = before.iter().copied().chain([&into]).chain(after.iter().copied()).collect();
-    let new_names = names_mod.call_method1("check", (PyTuple::new(py, &merged)?, merged.len(), "flatten"))?;
+    let merged: Vec<&String> = before
+        .iter()
+        .copied()
+        .chain([&into])
+        .chain(after.iter().copied())
+        .collect();
+    let new_names = names_mod.call_method1(
+        "check",
+        (PyTuple::new(py, &merged)?, merged.len(), "flatten"),
+    )?;
 
     let sizes = shape(x);
     let size = |n: &String| sizes[position(n)];
@@ -457,7 +520,12 @@ pub(crate) fn merge<'py>(x: &T<'py>, axes: &Any<'py>, into: &Any<'py>) -> PyResu
         .chain(after.iter().map(|n| size(n)))
         .collect();
 
-    let order: Vec<&String> = before.iter().copied().chain(axes.iter()).chain(after.iter().copied()).collect();
+    let order: Vec<&String> = before
+        .iter()
+        .copied()
+        .chain(axes.iter())
+        .chain(after.iter().copied())
+        .collect();
     let aligned = align_to(x, PyTuple::new(py, order)?.into_any())?;
     with_names(reshape_to(&aligned, &new)?, new_names, Some(&aligned))
 }
@@ -474,7 +542,10 @@ pub(crate) fn unflatten<'py>(x: &T<'py>, dim: &Any<'py>, sizes: &Any<'py>) -> Py
         Err(_) => sizes.try_iter()?.collect::<PyResult<_>>()?,
     };
 
-    let named = !pairs.is_empty() && pairs.iter().all(|p| p.is_instance_of::<PyList>() || p.is_instance_of::<PyTuple>());
+    let named = !pairs.is_empty()
+        && pairs
+            .iter()
+            .all(|p| p.is_instance_of::<PyList>() || p.is_instance_of::<PyTuple>());
     let int = py.get_type::<PyInt>();
 
     let mut parts: Vec<i64> = pairs
@@ -486,13 +557,17 @@ pub(crate) fn unflatten<'py>(x: &T<'py>, dim: &Any<'py>, sizes: &Any<'py>) -> Py
         .collect::<PyResult<_>>()?;
 
     if parts.is_empty() {
-        return Err(PyValueError::new_err("unflatten: give the sizes to split into"));
+        return Err(PyValueError::new_err(
+            "unflatten: give the sizes to split into",
+        ));
     }
 
     let n = own[d] as i64;
 
     if parts.iter().filter(|&&p| p == -1).count() > 1 {
-        return Err(PyValueError::new_err(format!("unflatten: only one size can be inferred, got {parts:?}")));
+        return Err(PyValueError::new_err(format!(
+            "unflatten: only one size can be inferred, got {parts:?}"
+        )));
     }
 
     let bad = |parts: &[i64]| -> PyResult<PyErr> {
@@ -538,7 +613,8 @@ pub(crate) fn unflatten<'py>(x: &T<'py>, dim: &Any<'py>, sizes: &Any<'py>) -> Py
 
     new_names.extend(own_names[d + 1..].iter().cloned());
     let ndim = shape(&out).len();
-    let checked = names_module(py)?.call_method1("check", (PyTuple::new(py, new_names)?, ndim, "unflatten"))?;
+    let checked = names_module(py)?
+        .call_method1("check", (PyTuple::new(py, new_names)?, ndim, "unflatten"))?;
     with_names(out, checked, Some(x))
 }
 
@@ -570,7 +646,10 @@ pub(crate) fn squeeze<'py>(x: &T<'py>, dim: &Any<'py>) -> PyResult<T<'py>> {
 pub(crate) fn permute<'py>(x: &T<'py>, dims: Any<'py>) -> PyResult<T<'py>> {
     let ndim = shape(x).len();
     let own_names = names(x);
-    let dims: Vec<usize> = dims.try_iter()?.map(|d| dim(&d?, ndim, &own_names)).collect::<PyResult<_>>()?;
+    let dims: Vec<usize> = dims
+        .try_iter()?
+        .map(|d| dim(&d?, ndim, &own_names))
+        .collect::<PyResult<_>>()?;
 
     let mut sorted = dims.clone();
     sorted.sort();
@@ -595,8 +674,10 @@ pub(crate) fn align_to<'py>(x: &T<'py>, order: Any<'py>) -> PyResult<T<'py>> {
     let own = names(x);
     let order = names_module(py)?.call_method1("order", (&own, order, "align_to"))?;
 
-    let positions: Vec<Any<'py>> =
-        order.try_iter()?.map(|n| own.call_method1("index", (n?,))).collect::<PyResult<_>>()?;
+    let positions: Vec<Any<'py>> = order
+        .try_iter()?
+        .map(|n| own.call_method1("index", (n?,)))
+        .collect::<PyResult<_>>()?;
 
     permute(x, PyList::new(py, positions)?.into_any())
 }

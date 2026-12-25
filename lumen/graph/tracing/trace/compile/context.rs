@@ -18,9 +18,18 @@ impl Tracing {
             py,
             args.get_item(0)?.unbind(),
             arg(1)?.map(Bound::unbind),
-            arg(2)?.map(|a| a.cast_into::<PyDict>()).transpose()?.map(Bound::unbind),
-            arg(3)?.map(|a| a.cast_into::<PyList>()).transpose()?.map(Bound::unbind),
-            arg(4)?.map(|a| a.cast_into::<PyList>()).transpose()?.map(Bound::unbind),
+            arg(2)?
+                .map(|a| a.cast_into::<PyDict>())
+                .transpose()?
+                .map(Bound::unbind),
+            arg(3)?
+                .map(|a| a.cast_into::<PyList>())
+                .transpose()?
+                .map(Bound::unbind),
+            arg(4)?
+                .map(|a| a.cast_into::<PyList>())
+                .transpose()?
+                .map(Bound::unbind),
             arg(5)?.map(Bound::unbind),
         )
     }
@@ -56,7 +65,9 @@ pub(super) fn tracing<'py>(
         ],
     )?;
 
-    Ok(Tracing { args: args.unbind() })
+    Ok(Tracing {
+        args: args.unbind(),
+    })
 }
 
 #[pyfunction]

@@ -2,7 +2,7 @@
 
 Rust unit tests of the graph compiler (`#[cfg(test)] mod tests` in `graph_compiler/mod.rs`). They build
 small graphs by hand, run single passes or whole compiles, and check the rewritten graph's structure and,
-where values matter, its results against the reference interpreter (`crate::reference`).
+where values matter, its results against the reference interpreter (`Graph::run`).
 
 ## Files
 

@@ -1,7 +1,7 @@
 mod compile;
-pub(crate) mod rules;
 mod host;
 pub(crate) mod ops;
+pub(crate) mod rules;
 pub(crate) mod tensor;
 
 use std::cell::RefCell;
@@ -12,8 +12,8 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
-use crate::graph::ir::python::PyGraph;
 use super::prims;
+use crate::graph::ir::python::PyGraph;
 use crate::graph::{Range, Var, intern, intern_scope};
 
 #[pyclass(module = "lumen.graph.tracing._C", unsendable, get_all)]
@@ -62,7 +62,9 @@ fn package(py: Python<'_>) -> PyResult<&str> {
     PACKAGE
         .get_or_try_init(py, || {
             let file: String = py.import("lumen")?.getattr("__file__")?.extract()?;
-            let dir = std::path::Path::new(&file).parent().expect("lumen's directory");
+            let dir = std::path::Path::new(&file)
+                .parent()
+                .expect("lumen's directory");
             Ok::<_, PyErr>(dir.to_string_lossy().into_owned())
         })
         .map(String::as_str)
@@ -208,7 +210,8 @@ fn exit_scope(py: Python<'_>) {
     if let Some(g) = traced_graph(py) {
         let mut g = g.borrow_mut();
         let ranges = g.inner.scope;
-        g.inner.set_scope(intern_scope(&ranges[..ranges.len().saturating_sub(1)]));
+        g.inner
+            .set_scope(intern_scope(&ranges[..ranges.len().saturating_sub(1)]));
     }
 }
 

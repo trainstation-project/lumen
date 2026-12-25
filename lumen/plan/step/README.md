@@ -8,7 +8,7 @@ launches themselves go through `runtime::kernel` and `runtime::stream`.
 
 - `mod.rs` — `Buffer`, `StepBase`, `Memo`, `Tuned`, the `Step` trait, and the shared `unsupported` / `viewed`
   checks.
-- `cpu.rs` — `CpuStep`: runs the reference implementation (`reference::eval_raw`) or, for a collective, a host
+- `cpu.rs` — `CpuStep`: runs the reference implementation (`eval_raw`: `Primitive::eval` on the step's host buffers) or, for a collective, a host
   collective over the default group's store. Kernels get raw pointers (`Pointers`). Every device's codegen starts
   from a `CpuPlan` of these.
 - `cuda.rs` — `CudaStep`: CuTe DSL kernels (the GEMM, attention, generated elementwise kernels) on tensors.

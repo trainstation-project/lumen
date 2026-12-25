@@ -25,7 +25,9 @@ pub(super) fn run<'py>(
     let profiler = module(py, "lumen.profiler._C")?;
 
     if profiler.call_method0("_profiler_enabled")?.is_truthy()?
-        && !profiler.call_method0("_profiler_cuda_enabled")?.is_truthy()?
+        && !profiler
+            .call_method0("_profiler_cuda_enabled")?
+            .is_truthy()?
     {
         return plain_run();
     }
@@ -47,51 +49,60 @@ pub(super) fn run<'py>(
 
     // Copies this call's arguments into `buffers` and its runtime scalars into `vectors`, one copy a vector: on
     // `graph`'s stream when given, so the host doesn't wait for its last replay.
-    let stage = |buffers: &Any<'py>, vectors: &Any<'py>, graph: Option<&Any<'py>>| -> PyResult<()> {
-        let copy = |dst: Any<'py>, src: Any<'py>| -> PyResult<()> {
-            match graph {
-                Some(g) => g.call_method1("stage", (dst, src))?,
-                None => dst.call_method1("copy_", (src,))?,
+    let stage =
+        |buffers: &Any<'py>, vectors: &Any<'py>, graph: Option<&Any<'py>>| -> PyResult<()> {
+            let copy = |dst: Any<'py>, src: Any<'py>| -> PyResult<()> {
+                match graph {
+                    Some(g) => g.call_method1("stage", (dst, src))?,
+                    None => dst.call_method1("copy_", (src,))?,
+                };
+
+                Ok(())
             };
+
+            for (&i, buffer) in arg_positions.iter().zip(buffers.try_iter()?) {
+                let input = inputs.get_item(i)?;
+
+                let input = match input.call_method0("is_contiguous")?.is_truthy()? {
+                    true => input,
+                    false => input.call_method0("contiguous")?,
+                };
+
+                copy(buffer?, input)?;
+            }
+
+            for v in vectors.try_iter()? {
+                let v = v?;
+                let (positions, vector) = (v.get_item(0)?, v.get_item(1)?);
+
+                let items = positions
+                    .try_iter()?
+                    .map(|i| inputs.get_item(i?)?.call_method0("item"))
+                    .collect::<PyResult<Vec<_>>>()?;
+
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("dtype", vector.getattr("dtype")?)?;
+                copy(
+                    vector,
+                    tensor_fn.call((PyList::new(py, items)?,), Some(&kwargs))?,
+                )?;
+            }
 
             Ok(())
         };
 
-        for (&i, buffer) in arg_positions.iter().zip(buffers.try_iter()?) {
-            let input = inputs.get_item(i)?;
-
-            let input = match input.call_method0("is_contiguous")?.is_truthy()? {
-                true => input,
-                false => input.call_method0("contiguous")?,
-            };
-
-            copy(buffer?, input)?;
-        }
-
-        for v in vectors.try_iter()? {
-            let v = v?;
-            let (positions, vector) = (v.get_item(0)?, v.get_item(1)?);
-
-            let items = positions
-                .try_iter()?
-                .map(|i| inputs.get_item(i?)?.call_method0("item"))
-                .collect::<PyResult<Vec<_>>>()?;
-
-            let kwargs = PyDict::new(py);
-            kwargs.set_item("dtype", vector.getattr("dtype")?)?;
-            copy(vector, tensor_fn.call((PyList::new(py, items)?,), Some(&kwargs))?)?;
-        }
-
-        Ok(())
-    };
-
     if record.len()? > 0 && record.get_item(3)?.eq(&fixed)? {
-        let (graph, buffers, vectors, outputs) =
-            (record.get_item(0)?, record.get_item(1)?, record.get_item(2)?, record.get_item(4)?);
+        let (graph, buffers, vectors, outputs) = (
+            record.get_item(0)?,
+            record.get_item(1)?,
+            record.get_item(2)?,
+            record.get_item(4)?,
+        );
         stage(&buffers, &vectors, Some(&graph))?;
 
         if profiler.call_method0("_profiler_enabled")?.is_truthy()? {
-            let range = module(py, "lumen.profiler")?.call_method1("record_function", ("CUDA graph",))?;
+            let range =
+                module(py, "lumen.profiler")?.call_method1("record_function", ("CUDA graph",))?;
             range.call_method0("__enter__")?;
             let replayed = graph.call_method0("replay");
             range.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
@@ -120,21 +131,35 @@ pub(super) fn run<'py>(
 
     for &i in &arg_positions {
         let input = inputs.get_item(i)?;
-        let shape = PyList::new(py, input.call_method0("to_local")?.getattr("shape")?.try_iter()?.collect::<PyResult<Vec<_>>>()?)?;
-        buffers.push(tensor_class(py).call_method1("empty", (shape, input.getattr("dtype")?, &target))?);
+        let shape = PyList::new(
+            py,
+            input
+                .call_method0("to_local")?
+                .getattr("shape")?
+                .try_iter()?
+                .collect::<PyResult<Vec<_>>>()?,
+        )?;
+        buffers.push(
+            tensor_class(py).call_method1("empty", (shape, input.getattr("dtype")?, &target))?,
+        );
     }
 
     let by_dtype = PyDict::new(py);
 
     for &i in &scalar_positions {
         let dtype = inputs.get_item(i)?.getattr("dtype")?;
-        by_dtype.call_method1("setdefault", (&dtype, PyList::empty(py)))?.call_method1("append", (i,))?;
+        by_dtype
+            .call_method1("setdefault", (&dtype, PyList::empty(py)))?
+            .call_method1("append", (i,))?;
     }
 
     let mut vectors = Vec::new();
 
     for (dtype, positions) in by_dtype.iter() {
-        let vector = tensor_class(py).call_method1("empty", (PyList::new(py, [positions.len()?])?, &dtype, &target))?;
+        let vector = tensor_class(py).call_method1(
+            "empty",
+            (PyList::new(py, [positions.len()?])?, &dtype, &target),
+        )?;
         vectors.push(PyTuple::new(py, [positions, vector])?);
     }
 
@@ -152,7 +177,10 @@ pub(super) fn run<'py>(
         let (positions, vector) = (v.get_item(0)?, v.get_item(1)?);
 
         for (j, i) in positions.try_iter()?.enumerate() {
-            captured.set_item(i?.extract::<usize>()?, vector.call_method1("select", (0, j))?)?;
+            captured.set_item(
+                i?.extract::<usize>()?,
+                vector.call_method1("select", (0, j))?,
+            )?;
         }
     }
 

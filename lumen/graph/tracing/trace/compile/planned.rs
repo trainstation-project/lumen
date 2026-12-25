@@ -74,6 +74,13 @@ pub(super) fn planned<'py>(
 
     PyTuple::new(
         py,
-        [graph, plan, target, inputs.into_any(), workspace, PyList::new(py, scalars)?.into_any()],
+        [
+            graph,
+            plan,
+            target,
+            inputs.into_any(),
+            workspace,
+            PyList::new(py, scalars)?.into_any(),
+        ],
     )
 }

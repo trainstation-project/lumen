@@ -1,6 +1,5 @@
 use super::Primitive::*;
 use super::{Graph, Primitive, TensorType};
-use crate::reference;
 use crate::tensor::dtype::bf16;
 use crate::{DType, Scalar, Tensor};
 
@@ -307,7 +306,7 @@ fn run(p: Primitive, inputs: &[Tensor]) -> Tensor {
 
     let out = g.apply(p, &vars).unwrap();
     g.set_outputs(&[out]).unwrap();
-    reference::run(&g, inputs).unwrap().remove(0)
+    g.run(inputs).unwrap().remove(0)
 }
 
 /// A hand-built softmax graph matches the expected values, including a constant row.
@@ -342,7 +341,7 @@ fn softmax_graph() {
 
     let data = [1.0f32, 2.0, 3.0, 0.0, 0.0, 0.0];
     let x = Tensor::from_slice(&data, DType::F32).reshape(&[2, 3]);
-    let y = reference::run(&g, &[x]).unwrap().remove(0).to_vec::<f32>();
+    let y = g.run(&[x]).unwrap().remove(0).to_vec::<f32>();
     let e: Vec<f32> = [-2.0f32, -1.0, 0.0].iter().map(|v| v.exp()).collect();
     let total: f32 = e.iter().sum();
 
@@ -445,8 +444,8 @@ fn rejects_mismatched_inputs() {
     let mut g = Graph::new();
     g.input(ty(DType::F32, &[2]));
     let x = Tensor::from_slice(&[1.0f64, 2.0], DType::F64);
-    assert!(reference::run(&g, &[x]).is_err());
-    assert!(reference::run(&g, &[]).is_err());
+    assert!(g.run(&[x]).is_err());
+    assert!(g.run(&[]).is_err());
 }
 
 /// Shifts by at least the bit width, remainder sign, `not`, popcount and clz match XLA semantics.

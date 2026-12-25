@@ -3,10 +3,14 @@ use pyo3::prelude::*;
 use pyo3::types::{PySet, PyString};
 
 use super::shape::{align_to, base, renamed, reshape, scatter, view_as};
-use super::{Any, as_tensor, broadcast_shapes, broadcast_to, elementwise, emit, lift, names_module, select};
+use super::{
+    Any, as_tensor, broadcast_shapes, broadcast_to, elementwise, emit, lift, names_module, select,
+};
 use crate::graph::Primitive;
-use crate::graph::tracing::trace::tensor::{self, T, TracedTensor, names, placement, shape, var_of};
 use crate::graph::tracing::prims;
+use crate::graph::tracing::trace::tensor::{
+    self, T, TracedTensor, names, placement, shape, var_of,
+};
 
 /// Python's `list(shape)` text: `[2, 3]`.
 pub(crate) fn listed(shape: &[usize]) -> String {
@@ -34,7 +38,11 @@ pub(crate) fn copy<'py>(x: &T<'py>, value: Any<'py>) -> PyResult<T<'py>> {
     }
 
     let typed = match value.cast::<TracedTensor>() {
-        Ok(v) => tensor::dtype(v) == tensor::dtype(x) && shape(v) == shape(x) && placement(v).eq(placement(x))?,
+        Ok(v) => {
+            tensor::dtype(v) == tensor::dtype(x)
+                && shape(v) == shape(x)
+                && placement(v).eq(placement(x))?
+        }
         Err(_) => false,
     };
 
@@ -114,11 +122,17 @@ pub(crate) fn assign_float<'py>(x: &T<'py>, p: Primitive, op: &str) -> PyResult<
 }
 
 /// In-place clamp of `x` to `[min, max]`.
-pub(crate) fn clamp<'py>(x: &T<'py>, min: Option<Any<'py>>, max: Option<Any<'py>>) -> PyResult<T<'py>> {
+pub(crate) fn clamp<'py>(
+    x: &T<'py>,
+    min: Option<Any<'py>>,
+    max: Option<Any<'py>>,
+) -> PyResult<T<'py>> {
     let (min, max) = (min.filter(|m| !m.is_none()), max.filter(|m| !m.is_none()));
 
     if min.is_none() && max.is_none() {
-        return Err(PyRuntimeError::new_err("clamp_: at least one of 'min' or 'max' must not be None"));
+        return Err(PyRuntimeError::new_err(
+            "clamp_: at least one of 'min' or 'max' must not be None",
+        ));
     }
 
     let mut value = x.clone();
@@ -152,7 +166,11 @@ pub(crate) fn fill<'py>(x: &T<'py>, value: Any<'py>) -> PyResult<T<'py>> {
 pub(crate) fn masked_fill<'py>(x: &T<'py>, mask: Any<'py>, value: Any<'py>) -> PyResult<T<'py>> {
     let mask = match lift(mask)?.cast_into::<TracedTensor>() {
         Ok(m) if tensor::dtype(&m) == "bool" => m,
-        _ => return Err(PyTypeError::new_err("masked_fill_ only supports boolean masks")),
+        _ => {
+            return Err(PyTypeError::new_err(
+                "masked_fill_ only supports boolean masks",
+            ));
+        }
     };
 
     let own = shape(x);
@@ -199,8 +217,8 @@ pub(crate) fn set_item<'py>(x: &T<'py>, key: Any<'py>, value: Any<'py>) -> PyRes
         short = &short[1..];
     }
 
-    let fits =
-        short.len() <= target.len() && broadcast_shapes(&[short.to_vec(), target.clone()]).is_ok_and(|s| s == target);
+    let fits = short.len() <= target.len()
+        && broadcast_shapes(&[short.to_vec(), target.clone()]).is_ok_and(|s| s == target);
 
     if !fits {
         return Err(PyRuntimeError::new_err(format!(
@@ -219,7 +237,14 @@ pub(crate) fn set_item<'py>(x: &T<'py>, key: Any<'py>, value: Any<'py>) -> PyRes
 pub(crate) fn device_type(d: &Any<'_>) -> PyResult<Option<String>> {
     match d.is_none() {
         true => Ok(None),
-        false => Ok(Some(d.str()?.to_str()?.split(':').next().unwrap_or("").to_string())),
+        false => Ok(Some(
+            d.str()?
+                .to_str()?
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .to_string(),
+        )),
     }
 }
 
@@ -230,12 +255,19 @@ pub(crate) fn is_device(x: &Any<'_>) -> PyResult<bool> {
     }
 
     Ok(x.is_instance_of::<PyString>()
-        && matches!(device_type(x)?.as_deref(), Some("cpu" | "mps" | "cuda" | "tpu" | "meta")))
+        && matches!(
+            device_type(x)?.as_deref(),
+            Some("cpu" | "mps" | "cuda" | "tpu" | "meta")
+        ))
 }
 
 /// `x` converted to `dtype` and/or on `device` (`Tensor.to`): on the CPU, `cpu`; on another, a host value copied to
 /// the plan's device (`prims.to_device`), a device value as it is.
-pub(crate) fn to<'py>(x: &T<'py>, dtype: Option<Any<'py>>, device: Option<Any<'py>>) -> PyResult<T<'py>> {
+pub(crate) fn to<'py>(
+    x: &T<'py>,
+    dtype: Option<Any<'py>>,
+    device: Option<Any<'py>>,
+) -> PyResult<T<'py>> {
     let mut out = match dtype.filter(|d| !d.is_none()) {
         Some(d) if !d.eq(tensor::dtype(x))? => prims::cast(x.clone().into_any(), d)?.cast_into()?,
         _ => x.clone(),
@@ -251,7 +283,9 @@ pub(crate) fn to<'py>(x: &T<'py>, dtype: Option<Any<'py>>, device: Option<Any<'p
     match kind.as_deref() {
         Some("cpu") => out = cpu(&out)?,
         Some("meta") | None => {}
-        Some(_) if here.as_deref() == Some("cpu") => out = emit(x.py(), Primitive::ToDevice, &[&out])?,
+        Some(_) if here.as_deref() == Some("cpu") => {
+            out = emit(x.py(), Primitive::ToDevice, &[&out])?
+        }
         Some(_) => {}
     }
 
@@ -311,12 +345,19 @@ pub(crate) fn to_local<'py>(x: &T<'py>) -> PyResult<T<'py>> {
 
     let py = x.py();
     let graph = x.borrow().graph.bind(py).clone();
-    let local: Vec<usize> = graph.call_method1("type_of", (var_of(x)?,))?.get_item(1)?.extract()?;
+    let local: Vec<usize> = graph
+        .call_method1("type_of", (var_of(x)?,))?
+        .get_item(1)?
+        .extract()?;
     view_as(x, names(x), py.None().into_bound(py), local)
 }
 
 /// `lumen.tensor.names`, for `rename`, `refine_names` and `dim_of`.
-pub(crate) fn renamed_by<'py>(x: &T<'py>, how: &str, args: (Any<'py>, Any<'py>)) -> PyResult<T<'py>> {
+pub(crate) fn renamed_by<'py>(
+    x: &T<'py>,
+    how: &str,
+    args: (Any<'py>, Any<'py>),
+) -> PyResult<T<'py>> {
     let ndim = shape(x).len();
     let names_mod = names_module(x.py())?;
 

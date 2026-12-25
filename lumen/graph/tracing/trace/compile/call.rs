@@ -5,7 +5,10 @@ pub(super) fn call<'py>(c: &Bound<'py, Compiled>, args: Vec<Any<'py>>) -> PyResu
     let py = c.py();
     let latest = get(c, "_latest")?.cast_into::<PyList>()?;
     let set_latest = |key: &Any<'py>| -> PyResult<()> {
-        latest.call_method1("__setitem__", (pyo3::types::PySlice::full(py), PyList::new(py, [key])?))?;
+        latest.call_method1(
+            "__setitem__",
+            (pyo3::types::PySlice::full(py), PyList::new(py, [key])?),
+        )?;
         Ok(())
     };
 
@@ -15,16 +18,29 @@ pub(super) fn call<'py>(c: &Bound<'py, Compiled>, args: Vec<Any<'py>>) -> PyResu
     if plain_tensors {
         let signature = PyTuple::new(
             py,
-            args.iter().map(|a| a.getattr("_signature")).collect::<PyResult<Vec<_>>>()?,
+            args.iter()
+                .map(|a| a.getattr("_signature"))
+                .collect::<PyResult<Vec<_>>>()?,
         )?;
 
         let hit = get(c, "_fast")?.call_method1("get", ((signature, compiler_flags(py)?),))?;
 
         if !hit.is_none() {
-            let (plan, workspace, out, to_host, key) =
-                (hit.get_item(0)?, hit.get_item(1)?, hit.get_item(2)?, hit.get_item(3)?, hit.get_item(4)?);
+            let (plan, workspace, out, to_host, key) = (
+                hit.get_item(0)?,
+                hit.get_item(1)?,
+                hit.get_item(2)?,
+                hit.get_item(3)?,
+                hit.get_item(4)?,
+            );
             set_latest(&key)?;
-            let ran = run(c, &key, &plan, &workspace, &PyList::new(py, &args)?.into_any())?;
+            let ran = run(
+                c,
+                &key,
+                &plan,
+                &workspace,
+                &PyList::new(py, &args)?.into_any(),
+            )?;
 
             if to_host.is_none() {
                 return ran.get_item(0);
@@ -98,14 +114,18 @@ pub(super) fn call<'py>(c: &Bound<'py, Compiled>, args: Vec<Any<'py>>) -> PyResu
             let mut outs = Vec::new();
 
             for v in graph.call_method0("outputs")?.try_iter()? {
-                let (dtype, shape) = graph.call_method1("type_of", (v?,))?.extract::<(Any<'py>, Any<'py>)>()?;
+                let (dtype, shape) = graph
+                    .call_method1("type_of", (v?,))?
+                    .extract::<(Any<'py>, Any<'py>)>()?;
                 let shape = PyList::new(py, shape.try_iter()?.collect::<PyResult<Vec<_>>>()?)?;
                 outs.push(tensor_class(py).call_method1("empty", (shape, dtype, "meta"))?);
             }
 
             outs
         }
-        true => run(c, &key, &plan, &workspace, &inputs)?.try_iter()?.collect::<PyResult<_>>()?,
+        true => run(c, &key, &plan, &workspace, &inputs)?
+            .try_iter()?
+            .collect::<PyResult<_>>()?,
     };
 
     let mut outputs = outputs.into_iter();
@@ -130,16 +150,24 @@ pub(super) fn call<'py>(c: &Bound<'py, Compiled>, args: Vec<Any<'py>>) -> PyResu
     let record = plans.get_item(&key)?;
 
     if ran && plain_tensors {
-        let (written, written_scalars, written_arguments, host) = record.get_item(2)?.extract::<(Any<'py>, Any<'py>, Any<'py>, Any<'py>)>()?;
+        let (written, written_scalars, written_arguments, host) =
+            record
+                .get_item(2)?
+                .extract::<(Any<'py>, Any<'py>, Any<'py>, Any<'py>)>()?;
         let drawn = record.get_item(3)?;
 
         let plain = host.get_item(0)?.is_none()
-            && !(written.is_truthy()? || written_scalars.is_truthy()? || written_arguments.is_truthy()? || !drawn.is_none());
+            && !(written.is_truthy()?
+                || written_scalars.is_truthy()?
+                || written_arguments.is_truthy()?
+                || !drawn.is_none());
 
         if plain && !plan.getattr("neural_engine")?.is_truthy()? && inputs.len()? == args.len() {
             let signature = PyTuple::new(
                 py,
-                args.iter().map(|a| a.getattr("_signature")).collect::<PyResult<Vec<_>>>()?,
+                args.iter()
+                    .map(|a| a.getattr("_signature"))
+                    .collect::<PyResult<Vec<_>>>()?,
             )?;
 
             let lone = out.cast::<TracedTensor>().is_ok()
@@ -180,7 +208,10 @@ pub(super) fn call<'py>(c: &Bound<'py, Compiled>, args: Vec<Any<'py>>) -> PyResu
                 false => w.clone(),
             };
 
-            if !value.getattr("storage_id")?.eq(memory.getattr("storage_id")?)? {
+            if !value
+                .getattr("storage_id")?
+                .eq(memory.getattr("storage_id")?)?
+            {
                 w.call_method1("copy_", (value,))?;
             } else if parameter {
                 w.call_method0("_mark_written")?;

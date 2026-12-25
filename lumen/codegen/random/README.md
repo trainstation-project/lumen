@@ -1,7 +1,7 @@
 # random
 
 Random bits for `random_bits`: Philox-4x32-10 words for 64-bit counters under a 64-bit seed. Every backend
-must produce bit-for-bit the same words as the CPU reference (`reference::philox_bits`). Generated kernels call
+must produce bit-for-bit the same words as the CPU reference (`philox_bits`, `lumen/graph/ir/primitive/eval.rs`). Generated kernels call
 a shared `philox_bits` function; on MPS, a lone `random_bits` step also has its own fixed kernel.
 
 ## Files

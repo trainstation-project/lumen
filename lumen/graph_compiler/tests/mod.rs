@@ -7,7 +7,7 @@ use super::passes::cse::cse;
 use crate::graph::Primitive::*;
 use crate::graph::{Graph, Primitive, TensorType, Var};
 use crate::plan::tests::data;
-use crate::{DType, Scalar, reference};
+use crate::{DType, Scalar};
 
 /// `g` as the `Simplify` pass leaves it, with `matched` as given.
 fn simplified(g: &Graph, matched: bool) -> Graph {
@@ -98,10 +98,7 @@ fn repeated_computations_run_once() {
 
     let inputs = [data(&[4, 8], 1), data(&[8, 16], 2)];
 
-    let (e, a) = (
-        reference::run(&g, &inputs).unwrap(),
-        reference::run(&out, &inputs).unwrap(),
-    );
+    let (e, a) = (g.run(&inputs).unwrap(), out.run(&inputs).unwrap());
 
     assert_eq!(e[0].to_vec::<f32>(), a[0].to_vec::<f32>());
 }
@@ -141,8 +138,8 @@ fn equal_collectives_are_kept() {
 
 /// Asserts `g` and `simplified` produce identical `f32` outputs on `inputs`.
 fn same_values(g: &Graph, simplified: &Graph, inputs: &[crate::Tensor]) {
-    let want = reference::run(g, inputs).unwrap();
-    let got = reference::run(simplified, inputs).unwrap();
+    let want = g.run(inputs).unwrap();
+    let got = simplified.run(inputs).unwrap();
 
     for (w, g) in want.iter().zip(&got) {
         assert_eq!(w.to_vec::<f32>(), g.to_vec::<f32>());
@@ -590,10 +587,7 @@ fn pair_swaps_become_swap_pairs() {
     );
 
     let input = [data(&[2, 8], 1)];
-    let (want, got) = (
-        reference::run(&g, &input).unwrap(),
-        reference::run(&rewritten, &input).unwrap(),
-    );
+    let (want, got) = (g.run(&input).unwrap(), rewritten.run(&input).unwrap());
 
     for (w, r) in want.iter().zip(&got) {
         assert_eq!(w.to_vec::<f32>(), r.to_vec::<f32>());
@@ -658,8 +652,8 @@ fn half_swaps_become_swap_pairs_of_half_the_width() {
         );
 
         let input = [data(&[3, 2, d], 1)];
-        let want = reference::run(&g, &input).unwrap();
-        let got = reference::run(&rewritten, &input).unwrap();
+        let want = g.run(&input).unwrap();
+        let got = rewritten.run(&input).unwrap();
         assert_eq!(want[0].to_vec::<f32>(), got[0].to_vec::<f32>());
     }
 
@@ -896,7 +890,7 @@ fn row_scale_moves_past_its_matmul() {
     ];
 
     let values = |g: &Graph| {
-        reference::run(g, &inputs).unwrap()[0]
+        g.run(&inputs).unwrap()[0]
             .to_dtype(DType::F32)
             .unwrap()
             .to_vec::<f32>()
@@ -941,8 +935,8 @@ fn row_division_moves_past_its_matmul() {
     );
 
     let inputs = [data(&[8, 32], 1), data(&[8, 1], 2), data(&[32, 16], 3)];
-    let want = reference::run(&g, &inputs).unwrap()[0].to_vec::<f32>();
-    let got = reference::run(&out, &inputs).unwrap()[0].to_vec::<f32>();
+    let want = g.run(&inputs).unwrap()[0].to_vec::<f32>();
+    let got = out.run(&inputs).unwrap()[0].to_vec::<f32>();
 
     for (w, v) in want.iter().zip(&got) {
         assert!((w - v).abs() <= 1e-4 * w.abs().max(1.0), "{w} {v}");
@@ -1017,8 +1011,8 @@ fn column_scale_of_the_weight_moves_past_its_matmul() {
     );
 
     let inputs = [data(&[8, 32], 1), data(&[32, 16], 2), data(&[16], 3)];
-    let want = reference::run(&g, &inputs).unwrap()[0].to_vec::<f32>();
-    let got = reference::run(&out, &inputs).unwrap()[0].to_vec::<f32>();
+    let want = g.run(&inputs).unwrap()[0].to_vec::<f32>();
+    let got = out.run(&inputs).unwrap()[0].to_vec::<f32>();
 
     for (w, v) in want.iter().zip(&got) {
         assert!((w - v).abs() <= 1e-4 * w.abs().max(1.0), "{w} {v}");
@@ -1126,8 +1120,8 @@ fn assert_reordered(g: &Graph, out: &Graph, shapes: &[Vec<usize>], moved: usize,
         .map(|(s, seed)| data(s, seed))
         .collect();
 
-    let want = reference::run(g, &inputs).unwrap()[0].to_vec::<f32>();
-    let got = reference::run(out, &inputs).unwrap()[0].to_vec::<f32>();
+    let want = g.run(&inputs).unwrap()[0].to_vec::<f32>();
+    let got = out.run(&inputs).unwrap()[0].to_vec::<f32>();
 
     for (w, v) in want.iter().zip(&got) {
         assert!((w - v).abs() <= 1e-4 * w.abs().max(1.0), "{case}: {w} {v}");
