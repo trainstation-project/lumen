@@ -6,7 +6,7 @@ Attention variants of `lumen.functional`. All three are traced as ordinary primi
 
 - `__init__.py` exports `flash_attention`, `naive_attention` and `attention_decode`.
 - `flash.py` holds `flash_attention` and `_FlashAttention`, an `autograd.Function`. The forward also produces each query row's log-sum-exp; the backward is FlashAttention-2's, recomputing probabilities from that log-sum-exp instead of saving them. With dropout, the mask is drawn again where the backward needs it, never stored.
-- `naive.py` holds `naive_attention`: the same attention written out as plain primitives, with autograd going through the generic rules (and `lumen/autograd/attention.py`'s substitution).
+- `naive.py` holds `naive_attention`: the same attention written out as plain primitives, with autograd going through the generic rules (and `lumen/autograd/fused/attention.rs`'s substitution).
 - `decode.py` holds `attention_decode`: new query tokens against a KV cache, query row `i` seeing keys `0..=start + i`, where `start` is an int or a 0-d integer tensor.
 - `utils.py` holds `_expand_heads` (repeat each key/value head for its group of query heads) and `_scores` (`q k^T * scale` in the accumulation dtype, with the optional causal mask).
 
@@ -17,4 +17,4 @@ Attention variants of `lumen.functional`. All three are traced as ordinary primi
 - `is_causal` aligns the mask to the bottom right: key `j` is masked for query `i` when `j > i + Sk - Sq`, so with a KV cache each new query sees every earlier key.
 - Scores and the softmax are computed in float32 or wider (`_accum_dtype`); the probabilities are cast back to the inputs' dtype before the dot with `value`.
 - Inputs must be float and share one dtype; shapes are checked up front with a `ValueError`.
-- `lumen/autograd/attention.py` imports these functions to build its replacement nodes, so a signature change here must be reflected there.
+- `lumen/autograd/fused/attention.rs` matches the attention these functions trace to and writes its backward in Rust.

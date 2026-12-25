@@ -1,0 +1,248 @@
+use std::collections::{HashMap, HashSet};
+
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::{PySlice, PyTuple};
+
+use super::{Kind, dot, entry, full, out_of, to, value};
+use crate::DType;
+use crate::graph::tracing::prims;
+use crate::graph::tracing::trace::rules::{self as r, Any};
+use crate::graph::tracing::trace::tensor::{T, shape};
+use crate::graph::{Primitive, Var};
+use crate::tensor::python::parse_dtype;
+
+/// Name of a `Function` call's entry on a tape.
+const FUNCTION: &str = "autograd.Function";
+
+/// `cross_entropy(h @ w', target)`, differentiated a chunk of rows at a time from each row's log-sum-exp, the logits
+/// recomputed.
+pub(crate) struct LinearCrossEntropy {
+    h: Var,
+    w: Var,
+    target: Var,
+    lse: Var,
+    /// Rows per chunk.
+    chunk: usize,
+    /// Whether the logits are `h @ w` (else `h @ w.T`).
+    transposed: bool,
+}
+
+/// `tape` with each cross entropy of a dot's logits nothing else reads replaced by one node of the dot's operands and
+/// the classes (where the cross entropy was), the dot dropped.
+pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
+    let Some(py) = tape.first().map(|e| e.py()) else {
+        return Ok(tape);
+    };
+
+    let Some(chunk) = crate::graph_compiler::config::config().fused_linear_cross_entropy_chunk_size
+    else {
+        return Ok(tape);
+    };
+
+    let cross_entropy = py
+        .import("lumen.functional.cross_entropy.logits")?
+        .getattr("_CrossEntropy")?;
+
+    // Tape index of each single-output node, and which tape entries read each var.
+    let mut at = HashMap::new();
+    let mut readers: HashMap<Var, HashSet<usize>> = HashMap::new();
+
+    for (k, e) in tape.iter().enumerate() {
+        if let Some(v) = out_of(e)? {
+            at.insert(v, k);
+        }
+
+        for v in e.get_item(1)?.extract::<Vec<Var>>()? {
+            readers.entry(v).or_default().insert(k);
+        }
+    }
+
+    let mut replaced: HashMap<usize, Option<Any<'_>>> = HashMap::new();
+
+    for (k, e) in tape.iter().enumerate() {
+        let params = e.get_item(2)?;
+        let name: String = e.get_item(0)?.extract()?;
+
+        if name != FUNCTION || !params.get_item("function")?.is(&cross_entropy) {
+            continue;
+        }
+
+        let inputs: Vec<Var> = e.get_item(1)?.extract()?;
+        let Some(&d) = at.get(&inputs[0]) else {
+            continue;
+        };
+        let dot_entry = &tape[d];
+        let only = readers
+            .get(&inputs[0])
+            .is_some_and(|r| r.len() == 1 && r.contains(&k));
+
+        if dot_entry.get_item(0)?.extract::<String>()? != "dot_general" || !only {
+            continue;
+        }
+
+        let p = dot_entry.get_item(2)?;
+        let operands: Vec<Var> = dot_entry.get_item(1)?.extract()?;
+        let (h, w) = (value(py, operands[0])?, value(py, operands[1])?);
+        let rhs: Vec<usize> = p.get_item("rhs_contracting")?.extract()?;
+
+        // Only plain 2-D `h @ w` or `h @ w.T` with float32 logits is fused.
+        let fits = shape(&h).len() == 2
+            && shape(&w).len() == 2
+            && h.borrow().dtype == w.borrow().dtype
+            && !p.get_item("lhs_batch")?.is_truthy()?
+            && p.get_item("lhs_contracting")?.extract::<Vec<usize>>()? == [1]
+            && (rhs == [0] || rhs == [1])
+            && p.get_item("accum_dtype")?.extract::<String>()? == "float32";
+
+        if !fits {
+            continue;
+        }
+
+        let saved = params.get_item("ctx")?.getattr("saved_tensors")?;
+        let (target, lse): (Var, Var) = (
+            saved.get_item(1)?.getattr("var")?.extract()?,
+            saved.get_item(2)?.getattr("var")?.extract()?,
+        );
+
+        let fused = LinearCrossEntropy {
+            h: operands[0],
+            w: operands[1],
+            target,
+            lse,
+            chunk,
+            transposed: rhs == [0],
+        };
+
+        let outputs: Vec<Var> = e.get_item(3)?.extract()?;
+        let node = entry(
+            py,
+            &[operands[0], operands[1], target],
+            Kind::CrossEntropy(fused),
+            &outputs,
+        )?;
+        replaced.insert(k, Some(node));
+        replaced.insert(d, None);
+    }
+
+    Ok(tape
+        .into_iter()
+        .enumerate()
+        .filter_map(|(k, e)| match replaced.remove(&k) {
+            Some(node) => node,
+            None => Some(e),
+        })
+        .collect())
+}
+
+/// `x @ y` of 2-D operands accumulated in `accum`, cast to `output` (`F.matmul`'s).
+fn matmul<'py>(x: &T<'py>, y: &T<'py>, accum: DType, output: DType) -> PyResult<T<'py>> {
+    r::common_dtype("matmul", &[x.clone().into_any(), y.clone().into_any()])?;
+    let (xd, yd) = (r::dtype_of(x)?, r::dtype_of(y)?);
+
+    if output != xd && output != yd && output != accum {
+        return Err(PyValueError::new_err(format!(
+            "dot_general: outputs the operands' dtype or accum_dtype ({accum:?}): got output_dtype {output:?} for {xd:?}"
+        )));
+    }
+
+    to(&dot(x, y, (&[1], &[0]), (&[], &[]), accum)?, output)
+}
+
+/// `x`'s transpose (`Tensor.t`, a view).
+fn t<'py>(x: &T<'py>) -> PyResult<T<'py>> {
+    let py = x.py();
+    r::transpose(
+        x,
+        &0i64.into_pyobject(py)?.into_any(),
+        &(-1i64).into_pyobject(py)?.into_any(),
+    )
+}
+
+/// `x` as a column, `[n, 1]` (a view when it can be).
+fn column<'py>(x: &T<'py>) -> PyResult<T<'py>> {
+    r::reshape(x, vec![-1, 1])
+}
+
+/// `a op b` of traced operands, promoted and broadcast.
+fn op<'py>(a: &T<'py>, b: &T<'py>, name: &str) -> PyResult<T<'py>> {
+    Ok(r::operator(a, b.clone().into_any(), name, false)?.expect("a traced operand"))
+}
+
+impl LinearCrossEntropy {
+    /// The gradients of `h` and `w` (none for `target`) from the per-row loss gradient `g`, one chunk of rows of
+    /// logits at a time.
+    pub(super) fn backward<'py>(&self, g: &T<'py>) -> PyResult<Vec<Option<T<'py>>>> {
+        let py = g.py();
+        let (h, w, target, lse) = (
+            value(py, self.h)?,
+            value(py, self.w)?,
+            value(py, self.target)?,
+            value(py, self.lse)?,
+        );
+        let f32 = DType::F32;
+        let (hd, wd) = (r::dtype_of(&h)?, r::dtype_of(&w)?);
+
+        let wt = match self.transposed {
+            true => w.clone(),
+            false => t(&w)?,
+        };
+
+        let (b, d, v) = (shape(&h)[0], shape(&h)[1], shape(&wt)[1]);
+        let mut dh = full(py, &[b, d], 0.0, hd)?;
+        let mut dw: Option<T<'py>> = None;
+
+        for start in (0..b).step_by(self.chunk) {
+            let rows = PySlice::new(py, start as isize, (start + self.chunk).min(b) as isize, 1)
+                .into_any();
+            let hc = r::index(&h, rows.clone())?;
+
+            // Softmax minus one-hot, scaled by the incoming per-row gradient.
+            let x = matmul(&hc, &wt, f32, f32)?;
+            let shifted = op(&x, &column(&r::index(&lse, rows.clone())?)?, "sub")?;
+            let p = r::unary(Primitive::Exp, &shifted)?;
+            let hot = one_hot(&r::index(&target, rows.clone())?, v)?;
+            let scaled = op(&op(&p, &hot, "sub")?, &column(&r::index(g, rows)?)?, "mul")?;
+            let ds = to(&scaled, hd)?;
+
+            let update = matmul(&ds, &t(&wt)?, f32, hd)?;
+            let starts = PyTuple::new(py, [start, 0])?.into_any();
+            dh = prims::dynamic_update_slice(dh.into_any(), update.into_any(), starts)?
+                .cast_into()?;
+
+            let part = matmul(&t(&ds)?, &hc, f32, f32)?;
+
+            dw = Some(match dw {
+                None => part,
+                Some(dw) => op(&dw, &part, "add")?,
+            });
+        }
+
+        let dw = dw.expect("a chunk");
+
+        let dw = match self.transposed {
+            true => t(&dw)?,
+            false => dw,
+        };
+
+        Ok(vec![Some(dh), Some(to(&dw, wd)?), None])
+    }
+}
+
+/// `target`'s classes of `n` as float32 rows of zeros and a one.
+fn one_hot<'py>(target: &T<'py>, n: usize) -> PyResult<T<'py>> {
+    let py = target.py();
+    let mut column = shape(target).iter().map(|&s| s as i64).collect::<Vec<_>>();
+    column.push(1);
+    let column = r::reshape(target, column)?;
+
+    let classes = Primitive::Iota {
+        dtype: parse_dtype(&target.borrow().dtype)?,
+        shape: vec![n],
+        dimension: 0,
+    };
+
+    let classes = r::emit(py, classes, &[])?;
+    let hit = r::elementwise("eq", &[column.into_any(), classes.into_any()])?;
+    r::cast(&hit, DType::F32)
+}

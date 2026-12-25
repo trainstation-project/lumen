@@ -11,7 +11,7 @@ Cross entropy over the last dimension of logits, `lumen.functional.cross_entropy
 ## How it connects
 
 - The MPS compiler runs the traced forward as one row kernel (an online max and sum of exponentials) that also writes each row's log-sum-exp for the gradient.
-- `lumen/autograd/cross_entropy.py` finds a `_CrossEntropy` node whose logits are a dot's output that nothing else reads, and replaces the pair with a linear cross entropy whose backward works a chunk of rows at a time. It imports `_CrossEntropy` and `_one_hot` from here.
+- `lumen/autograd/fused/cross_entropy.rs` finds a `_CrossEntropy` node whose logits are a dot's output that nothing else reads, and replaces the pair with a linear cross entropy whose backward works a chunk of rows at a time. It finds `_CrossEntropy` here; its backward (in Rust) builds the one-hot as `_one_hot` does.
 
 ## Conventions
 

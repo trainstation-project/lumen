@@ -1,7 +1,10 @@
 use super::build::{Builder, Error, Producers};
+use super::fused::{self, FUSED, Fused};
 use super::rules::{self, Operand};
 use crate::graph::ir::python::PyGraph;
 use crate::graph::tracing::trace::record;
+use crate::graph::tracing::trace::rules as traced;
+use crate::graph::tracing::trace::tensor::{TracedTensor, var_of};
 use crate::graph::{Range, Scope, Var, intern, intern_scope};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -18,6 +21,14 @@ pub(crate) enum Entry {
         inputs: Vec<Var>,
         outputs: Vec<Var>,
     },
+    /// A pattern differentiated as a whole (`fused::substitute`); linearized, `inputs` are its arguments' tangents
+    /// and `tangents` the tangent of each argument it transposes into.
+    Fused {
+        fused: Py<Fused>,
+        inputs: Vec<Var>,
+        outputs: Vec<Var>,
+        tangents: Vec<Option<Var>>,
+    },
 }
 
 impl Entry {
@@ -25,13 +36,19 @@ impl Entry {
     pub(crate) fn of(entry: &Bound<'_, PyAny>) -> PyResult<Self> {
         let name: String = entry.get_item(0)?.extract()?;
 
-        match name == FUNCTION {
-            true => Ok(Entry::Function {
+        match name.as_str() {
+            FUNCTION => Ok(Entry::Function {
                 params: entry.get_item(2)?.cast_into::<PyDict>()?.unbind(),
                 inputs: entry.get_item(1)?.extract()?,
                 outputs: entry.get_item(3)?.extract()?,
             }),
-            false => Ok(Entry::Node(entry.get_item(3)?.extract()?)),
+            FUSED => Ok(Entry::Fused {
+                fused: entry.get_item(2)?.cast_into::<Fused>()?.unbind(),
+                inputs: entry.get_item(1)?.extract()?,
+                outputs: entry.get_item(3)?.extract()?,
+                tangents: Vec::new(),
+            }),
+            _ => Ok(Entry::Node(entry.get_item(3)?.extract()?)),
         }
     }
 
@@ -39,7 +56,7 @@ impl Entry {
     fn forward(&self) -> Var {
         match self {
             Entry::Node(v) => *v,
-            Entry::Function { outputs, .. } => outputs[0],
+            Entry::Function { outputs, .. } | Entry::Fused { outputs, .. } => outputs[0],
         }
     }
 }
@@ -256,6 +273,43 @@ pub(crate) fn jvp_tape(
                     }
                 }
             }
+            Entry::Fused {
+                fused,
+                inputs,
+                outputs,
+                ..
+            } => {
+                let ts: Vec<Option<Var>> =
+                    inputs.iter().map(|v| tangents.get(v).copied()).collect();
+
+                if ts.iter().all(Option::is_none) {
+                    continue;
+                }
+
+                let Some(log) = linear.as_deref_mut() else {
+                    return Err(raised(Error::NotImplemented(
+                        "a fused node is only linearized".into(),
+                    )));
+                };
+
+                // Its outputs' tangents are placeholders: the outputs of the one linear node its backward transposes.
+                let placeholders: Vec<Var> = outputs
+                    .iter()
+                    .map(|&o| t.build(|b| b.full_like(o, 0.0)))
+                    .collect::<PyResult<_>>()?;
+
+                tangents.extend(outputs.iter().copied().zip(placeholders.iter().copied()));
+                log.extend(t.made[logged..].iter().map(|&v| Entry::Node(v)));
+
+                log.push(Entry::Fused {
+                    fused: fused.clone_ref(t.py),
+                    inputs: ts.iter().flatten().copied().collect(),
+                    outputs: placeholders,
+                    tangents: ts,
+                });
+
+                continue;
+            }
             Entry::Node(out) => {
                 let (primitive, inputs, float) = {
                     let graph = t.graph.borrow(t.py);
@@ -323,6 +377,9 @@ pub(crate) fn linearize(
             }
             Entry::Function {
                 inputs, outputs, ..
+            }
+            | Entry::Fused {
+                inputs, outputs, ..
             } => (inputs.clone(), outputs.clone()),
         };
 
@@ -367,6 +424,60 @@ pub(crate) fn backward_pass(
                 })?;
                 set_backward(t, true);
                 *cts = dict.extract()?;
+            }
+            Entry::Fused {
+                fused,
+                outputs,
+                tangents,
+                ..
+            } => {
+                let given: Vec<Option<Var>> = outputs.iter().map(|o| cts.remove(o)).collect();
+
+                if given.iter().all(Option::is_none) {
+                    continue;
+                }
+
+                t.flush()?;
+                t.set_scope(scope);
+                let py = t.py;
+                let graph = crate::graph::tracing::trace::current_graph(py)?;
+
+                // Each output's cotangent, zeros for one without.
+                let cs = given
+                    .iter()
+                    .zip(outputs)
+                    .map(|(c, &o)| match c {
+                        Some(c) => TracedTensor::create(&graph, *c, None),
+                        None => {
+                            let o = TracedTensor::create(&graph, o, None)?;
+                            traced::full(
+                                py,
+                                &o.borrow().shape.clone(),
+                                crate::Scalar::Float(0.0),
+                                traced::dtype_of(&o)?,
+                            )
+                        }
+                    })
+                    .collect::<PyResult<Vec<_>>>()?;
+
+                let grads = fused::backward(fused.bind(py), cs)?;
+
+                for (t, g) in tangents.iter().zip(grads) {
+                    let (Some(t), Some(g)) = (t, g) else { continue };
+
+                    let sum = match cts.get(t) {
+                        Some(&prev) => {
+                            let prev = TracedTensor::create(&graph, prev, None)?;
+                            var_of(&traced::binary(crate::graph::Primitive::Add, &prev, &g)?)?
+                        }
+                        None => var_of(&g)?,
+                    };
+
+                    cts.insert(*t, sum);
+                }
+
+                t.set_scope(scope);
+                set_backward(t, true);
             }
             Entry::Node(out) => {
                 let Some(ct) = cts.remove(out) else { continue };
