@@ -70,29 +70,6 @@ impl PyGraph {
         map
     }
 
-    fn _set_source(&mut self, var: Var, file: String, line: u32) {
-        let line = (crate::graph::intern(file), line);
-
-        self.inner
-            .set_sources(var, crate::graph::intern_lines(&[line]));
-    }
-
-    fn _set_backward(&mut self, backward: bool) {
-        self.inner.set_backward(backward);
-    }
-
-    fn _set_scope(&mut self, ranges: Vec<(String, u64)>) {
-        let ranges: Vec<crate::graph::Range> = ranges
-            .into_iter()
-            .map(|(name, call)| crate::graph::Range {
-                name: crate::graph::intern(name),
-                call,
-            })
-            .collect();
-
-        self.inner.set_scope(crate::graph::intern_scope(&ranges));
-    }
-
     fn precision_warnings(&self) -> Vec<(Var, Var, String)> {
         self.inner.precision_warnings()
     }

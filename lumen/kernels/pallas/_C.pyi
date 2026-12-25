@@ -57,6 +57,3 @@ class Kernel:
     def lower(self, name: str) -> str:
         """The kernel as Mosaic (libtpu's serialized form), its function
         named ``name``."""
-
-    def _set_source(self, var: int, file: str, line: int) -> None: ...
-    def _set_scope(self, ranges: Sequence[tuple[str, int]]) -> None: ...

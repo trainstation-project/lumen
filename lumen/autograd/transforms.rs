@@ -1,6 +1,7 @@
 use super::build::{Builder, Error, Producers};
 use super::rules::{self, Operand};
 use crate::graph::ir::python::PyGraph;
+use crate::graph::tracing::trace::record;
 use crate::graph::{Range, Scope, Var, intern, intern_scope};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -49,8 +50,8 @@ pub(crate) struct Linear {
     pub(crate) vars: HashSet<Var>,
 }
 
-/// The traced graph as autograd appends to it: the nodes it made, handed to the Python tracer before any Python
-/// runs and when it is done, so the tracer's tapes, producers, sources and scopes stay in order.
+/// The traced graph as autograd appends to it: the nodes it made, recorded in the trace before any Python runs and
+/// when it is done, so the tapes and source lines stay in order.
 pub(crate) struct Tracer<'py> {
     py: Python<'py>,
     graph: Py<PyGraph>,
@@ -122,10 +123,10 @@ impl<'py> Tracer<'py> {
         intern_scope(&ranges)
     }
 
-    /// Hands the nodes made since the last flush to the Python tracer (`tracer._recorded`), and makes the Python
-    /// tracer's scope `scope`, before Python code runs.
+    /// Records the nodes made since the last flush in the trace (`trace::record`: tapes and source lines), before
+    /// Python code runs and when autograd is done.
     pub(crate) fn flush(&mut self) -> PyResult<()> {
-        let entries = PyList::empty(self.py);
+        let mut nodes = Vec::new();
 
         {
             let graph = self.graph.borrow(self.py);
@@ -136,40 +137,38 @@ impl<'py> Tracer<'py> {
                     .of(&graph.inner, v)
                     .expect("a node autograd made");
                 let params = crate::graph::ir::convert::params_of(self.py, &node.primitive)?;
-                let scope: Vec<(&str, u64)> = node.scope.iter().map(|r| (r.name, r.call)).collect();
-                entries.append((node.primitive.name(), node.inputs.clone(), params, v, scope))?;
+                nodes.push((node.primitive.name(), node.inputs.clone(), params, v));
             }
         }
 
         self.flushed = self.made.len();
 
-        if !entries.is_empty() {
-            tracer(self.py)?.call_method1("_recorded", (entries,))?;
+        for (name, inputs, params, v) in nodes {
+            // Params as `prims` passes them: tuples, not lists.
+            for (k, value) in params.iter().collect::<Vec<_>>() {
+                if let Ok(list) = value.cast::<PyList>() {
+                    params.set_item(k, list.to_tuple())?;
+                }
+            }
+
+            record(self.py, name, &inputs, &params, v)?;
         }
 
         Ok(())
     }
 
-    /// Calls `f`, Python code appending to the graph in `scope`, after handing over the nodes made so far.
+    /// Calls `f`, Python code appending to the graph in `scope`, after recording the nodes made so far.
     fn python<R>(
         &mut self,
         scope: Scope,
         f: impl FnOnce(&Bound<'py, PyModule>) -> PyResult<R>,
     ) -> PyResult<R> {
         self.flush()?;
-        let ranges: Vec<(&str, u64)> = scope.iter().map(|r| (r.name, r.call)).collect();
-        let tracer = tracer(self.py)?;
-        let saved = tracer.call_method1("_set_scope", (ranges,))?;
+        self.set_scope(scope);
         let out = f(&function(self.py)?);
-        tracer.call_method1("_set_scope", (saved,))?;
         self.set_scope(scope);
         out
     }
-}
-
-/// The tracer module, `lumen.graph.tracing.tracer`.
-fn tracer(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
-    py.import("lumen.graph.tracing.tracer")
 }
 
 /// `lumen.autograd.function`, where `Function` nodes' Python side lives.

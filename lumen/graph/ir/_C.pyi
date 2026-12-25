@@ -35,18 +35,6 @@ class Graph:
         """Remove the nodes no output depends on; each value's new number,
         or None if removed."""
 
-    def _set_source(self, var: int, file: str, line: int) -> None:
-        """Records ``file:line`` as the Python source of the node producing
-        ``var``."""
-
-    def _set_backward(self, backward: bool) -> None:
-        """Sets whether nodes appended from now on compute gradients
-        (autograd's backward pass)."""
-
-    def _set_scope(self, ranges: Sequence[tuple[str, int]]) -> None:
-        """Sets the profiler scope (``(name, call)`` ranges) of nodes appended
-        from now on."""
-
     def precision_warnings(self) -> list[tuple[int, int, str]]:
         """A warning for each dot or sum rounded to a narrower dtype than it
         accumulates in, then cast back up: its output, the cast's, the

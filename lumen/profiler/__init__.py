@@ -191,19 +191,19 @@ class record_function:
 
     def __enter__(self):
         """Opens the range in the profiler and as a scope in any active trace."""
-        from lumen.graph.tracing import tracer
+        from lumen.graph.tracing import _C as tracing
 
-        tracer._enter_scope(self.name)
+        tracing.enter_scope(self.name)
         self._handle = _C._record_function_enter(self.name)
         return self
 
     def __exit__(self, *exc):
         """Closes the profiler range and the trace scope."""
-        from lumen.graph.tracing import tracer
+        from lumen.graph.tracing import _C as tracing
 
         self._handle.exit()
         self._handle = None
-        tracer._exit_scope()
+        tracing.exit_scope()
         return False
 
     def __call__(self, fn):

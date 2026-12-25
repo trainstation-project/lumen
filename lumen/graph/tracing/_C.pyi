@@ -426,3 +426,63 @@ def nextafter(x: Any, y: Any) -> Any:
 def reduce_precision(x: Any, exponent_bits: Any, mantissa_bits: Any) -> Any:
     """``x`` rounded to a float of ``exponent_bits`` and ``mantissa_bits``,
     of its dtype."""
+
+
+class Trace:
+    """One open trace (``tracer.tracing``): the graph its ops record into (a ``Graph``, or a graph-like such as a
+    ``lumen.kernels.pallas`` kernel), its device, the host graph its scalars' math runs on (a ``_Host``, or None),
+    its random state (``{"state", "drawn"}``), its tape and the leaves ``.backward()`` differentiates, the values kept
+    for their effect alone (``effects``), and its values' source lines (``sources``)."""
+
+    graph: Any
+    device: Any
+    host: Any
+    rng: dict[str, Any]
+    tape: list
+    leaves: list
+    effects: list
+    sources: dict[int, tuple[str, int]]
+
+
+def enter(
+    graph: Any,
+    device: Any = None,
+    sources: dict | None = None,
+    tape: list | None = None,
+    leaves: list | None = None,
+    host: Any = None,
+) -> Trace:
+    """Opens a trace into ``graph`` (innermost from now on) and pushes its tape; returns it."""
+
+
+def exit() -> None:
+    """Closes the innermost trace and pops its tape."""
+
+
+def current_trace() -> Trace | None:
+    """The innermost open trace, None outside one."""
+
+
+def current_graph() -> Any:
+    """The graph being traced into; raises outside ``lumen.compile``."""
+
+
+def enter_scope(name: str) -> None:
+    """Opens ``record_function`` range ``name`` in the trace's graph, if one is being traced: the nodes traced until it
+    closes are in it."""
+
+
+def exit_scope() -> None:
+    """Closes the innermost ``record_function`` range of the trace's graph, if one is being traced."""
+
+
+def push_tape(tape: list) -> None:
+    """Opens ``tape``: each node traced from now on is appended to it, ``(name, inputs, params, var)``."""
+
+
+def pop_tape() -> None:
+    """Closes the innermost tape."""
+
+
+def swap_tapes(tapes: list[list]) -> tuple[list, ...]:
+    """Makes ``tapes`` the open tapes; returns the ones open before."""

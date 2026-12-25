@@ -8,8 +8,6 @@ import dataclasses
 import functools
 import itertools
 import math
-import os
-import sys
 import warnings
 import weakref
 from typing import Sequence
@@ -31,63 +29,11 @@ __all__ = [
     "make_graph",
 ]
 
-# Stacks with one entry per open ``tracing`` context, innermost last.
-_TRACES = []
-# One entry per backward pass being traced: nodes appended meanwhile compute gradients.
-_BACKWARD = []
-_RNG = []
-_DEVICES = []
-_HOSTS = []
-_SCOPES = []
-_SCOPE_OF = []
-_CALLS = itertools.count()
-_SOURCES = []
-_PRODUCERS = []
 # Precision warnings shown so far, so one at the same source line with the same text shows once (per layer it repeats).
 _WARNED = {}
 
-
-_PACKAGE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-
-_TAPES = []
-_BACKWARD = []
-# Per trace, the values computed for their effect alone (sends' tokens), output after everything else.
-_EFFECTS = []
-
-
-def _record(name, inputs, params, var, scope=None):
-    """Record node ``var = name(inputs, **params)``: its source line, its
-    scope (``scope``, else the ranges open now), and on each open tape."""
-    for tape in _TAPES:
-        tape.append((name, inputs, params, var))
-    frame = sys._getframe(1)
-    while frame is not None and frame.f_code.co_filename.startswith(_PACKAGE):
-        frame = frame.f_back
-    _PRODUCERS[-1][var] = (name, inputs, params)
-    if frame is not None:
-        _SOURCES[-1][var] = (frame.f_code.co_filename, frame.f_lineno)
-        _TRACES[-1]._set_source(var, *_SOURCES[-1][var])
-    scope = tuple(_SCOPES[-1]) if scope is None and _SCOPES else tuple(scope or ())
-    if scope:
-        _SCOPE_OF[-1][var] = scope
-
-
-def _recorded(entries):
-    """Record the nodes autograd appended natively (``lumen.autograd._C``), each ``(name, inputs, params, var,
-    scope)``, as ``_record`` records traced ones; their params as ``prims`` passes them (tuples, not lists)."""
-    for name, inputs, params, var, scope in entries:
-        params = {k: tuple(v) if isinstance(v, list) else v for k, v in params.items()}
-        _record(name, inputs, params, var, [tuple(r) for r in scope])
-
-
-def _set_scope(ranges):
-    """Trace inside the ``record_function`` ranges ``ranges`` (outermost first, each ``(name, call)``) from now on;
-    returns the ones open before."""
-    saved = list(_SCOPES[-1])
-    _SCOPES[-1][:] = [tuple(r) for r in ranges]
-    _TRACES[-1]._set_scope(_SCOPES[-1])
-    return saved
+# The trace state lives in Rust (``lumen/graph/tracing/trace.rs``): the open traces, the tapes and recording nodes.
+current_graph = _tracing.current_graph
 
 
 def _is_device(x):
@@ -139,70 +85,12 @@ def _random_bits(shape):
     graph, after the weights, made at the first draw (the seed and the
     stream's position, uint64 runtime scalars: kernels take them by value)."""
     graph = current_graph()
-    rng = _RNG[-1]
+    rng = _tracing.current_trace().rng
     if rng["state"] is None:
         rng["state"] = [TracedTensor(graph, graph.input("uint64", [])) for _ in range(2)]
     offset = rng["drawn"]
     rng["drawn"] += math.prod(shape)
     return prims.random_bits(*rng["state"], shape, offset)
-
-
-def _enter_scope(name):
-    """Open ``record_function`` range ``name`` in the trace, if one is
-    running: the nodes traced until it closes are in it."""
-    if _TRACES:
-        _SCOPES[-1].append((name, next(_CALLS)))
-        _TRACES[-1]._set_scope(_SCOPES[-1])
-
-
-def _exit_scope():
-    """Close the trace's innermost ``record_function`` range, if one runs."""
-    if _TRACES:
-        _SCOPES[-1].pop()
-        _TRACES[-1]._set_scope(_SCOPES[-1])
-
-
-def _backward_scope(var, base):
-    """The scope of value ``var``'s gradient ops: ``base`` (the ranges open
-    where the backward runs), then each range ``var`` was traced in as
-    ``name (backward)``, of the same call (one backward range per forward
-    call)."""
-    return tuple(base) + tuple((f"{name} (backward)", call) for name, call in _SCOPE_OF[-1].get(var, ()))
-
-
-@contextlib.contextmanager
-def _gradients():
-    """Trace autograd's backward pass: the nodes appended meanwhile are
-    marked as computing gradients (``Node::backward``), which tells the
-    compiler what a forward value's gradient readers are (the activations
-    saved for backward)."""
-    _BACKWARD.append(True)
-    _TRACES[-1]._set_backward(True)
-    try:
-        yield
-    finally:
-        _BACKWARD.pop()
-        _TRACES[-1]._set_backward(bool(_BACKWARD))
-
-
-@contextlib.contextmanager
-def _scope(ranges):
-    """Trace inside the ``record_function`` ranges ``ranges`` (outermost
-    first, each ``(name, call)``), the open ones back after."""
-    saved = list(_SCOPES[-1])
-    _SCOPES[-1][:] = ranges
-    _TRACES[-1]._set_scope(_SCOPES[-1])
-    try:
-        yield
-    finally:
-        _SCOPES[-1][:] = saved
-        _TRACES[-1]._set_scope(saved)
-
-
-def producer(var):
-    """The op of the current trace that computed value ``var``: ``(name,
-    input vars, params)``, or None (an input)."""
-    return _PRODUCERS[-1].get(var)
 
 
 @contextlib.contextmanager
@@ -211,47 +99,18 @@ def tracing(graph, device=None, sources=None, tape=None, leaves=None, host=None)
     a ``lumen.kernels.pallas`` kernel) inside: a trace of its own, on ``device``,
     its values' source lines in ``sources``, its nodes on ``tape`` (for
     ``.backward()`` of ``leaves``), its scalars' math on ``host`` (a
-    ``_Host``, or None). Yields its random state."""
-    tape = [] if tape is None else tape
-    rng = {"state": None, "drawn": 0}
-    _TRACES.append(graph)
-    _SCOPES.append([])
-    _SCOPE_OF.append({})
-    _DEVICES.append(device)
-    _RNG.append(rng)
-    _SOURCES.append({} if sources is None else sources)
-    _PRODUCERS.append({})
-    _TAPES.append(tape)
-    _BACKWARD.append((tape, [] if leaves is None else leaves))
-    _HOSTS.append(host)
-    _EFFECTS.append([])
+    ``_Host``, or None). Yields the trace (``_C.Trace``)."""
+    trace = _tracing.enter(graph, device, sources, tape, leaves, host)
     try:
-        yield rng
+        yield trace
     finally:
-        _TRACES.pop()
-        _SCOPES.pop()
-        _SCOPE_OF.pop()
-        _DEVICES.pop()
-        _RNG.pop()
-        _SOURCES.pop()
-        _PRODUCERS.pop()
-        _TAPES.pop()
-        _BACKWARD.pop()
-        _HOSTS.pop()
-        _EFFECTS.pop()
+        _tracing.exit()
 
 
 def keep(x):
     """Keeps traced ``x`` (a send's token) computed though nothing reads it: the trace outputs it after
     every other output, and a compiled function drops it."""
-    _EFFECTS[-1].append(x)
-
-
-def current_graph():
-    """The graph being traced into; raises outside ``lumen.compile``."""
-    if not _TRACES:
-        raise RuntimeError("lumen ops run only while tracing, inside a function passed to lumen.compile")
-    return _TRACES[-1]
+    _tracing.current_trace().effects.append(x)
 
 
 def _weights(args):
@@ -465,7 +324,7 @@ def _trace(fn, args, device, runtime=_runtime(()), portable=False, split=False):
     tape = []
     leaves = [t for t in traced if isinstance(t, TracedTensor) and not t.weak] + list(weights.values())
 
-    with tracing(graph, device, sources, tape, leaves, host) as rng:
+    with tracing(graph, device, sources, tape, leaves, host) as trace:
         out = fn(*traced)
         changed = []
         positions = {slot: k for k, (slot, _) in enumerate(runtime_slots)}
@@ -485,9 +344,10 @@ def _trace(fn, args, device, runtime=_runtime(()), portable=False, split=False):
                 scalars[k] = now if now.dtype == dtype else now.to(dtype)
         if host is not None:
             out = _tree_map(lambda o: _renamed(host.imported(o), o.names) if host.owns(o) else o, out)
-        effects = [t.var for t in _EFFECTS[-1]]
+        effects = [t.var for t in trace.effects]
     if host is not None:
         kinds.update({host.imports[v].var: ("hoisted", j) for j, v in enumerate(host.hoisted)})
+    rng = trace.rng
     kinds.update({t.var: ("rng", k) for k, t in enumerate(rng["state"] or ())})
     # Map each graph input to its kind and index, in the graph's input order.
     layout = [kinds[v] for v in graph.inputs()]
@@ -597,7 +457,7 @@ def _like(t, ref, op):
 def _lift(x):
     """``x`` as an operand of the graph being traced; a tensor the function
     closes over is an error (it would be invisible to the graph)."""
-    if isinstance(x, Tensor) and _TRACES:
+    if isinstance(x, Tensor) and _tracing.current_trace() is not None:
         raise TypeError(
             f"a compiled function cannot close over a tensor ({x.device}, shape {x.shape}): pass data as an argument, and weights in a lumen.nn.Module argument"
         )
@@ -1656,7 +1516,8 @@ class TracedTensor:
         self.recipe = None
         self.names = None
         self.placement = None
-        self.device = device or (_DEVICES[-1] if _DEVICES else None)
+        trace = _tracing.current_trace()
+        self.device = device or (trace.device if trace is not None else None)
         dtype, shape = graph.type_of(var)
         self.dtype = dtype
         self.shape = tuple(shape)
@@ -2006,7 +1867,8 @@ class TracedTensor:
         within the trace: return them). As ``lumen.grad`` computes it."""
         from lumen.autograd.transforms import backward
 
-        tape, leaves = _BACKWARD[-1]
+        trace = _tracing.current_trace()
+        tape, leaves = trace.tape, trace.leaves
 
         if gradient is None:
             if self.shape != () or not _is_float(self.dtype):

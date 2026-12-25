@@ -469,5 +469,6 @@ impl Walker {
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Walker>()?;
     m.add_class::<ModuleWalk>()?;
-    super::prims::register(m)
+    super::prims::register(m)?;
+    super::trace::register(m)
 }
