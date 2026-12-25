@@ -1,5 +1,3 @@
-//! The walk over a compiled call's arguments (`_C.Walker`), set up once, and the plan key it gives.
-
 use super::*;
 
 /// A module argument's walked structure: a tuple hashed once, since a cached walk is keyed into plans on every call.

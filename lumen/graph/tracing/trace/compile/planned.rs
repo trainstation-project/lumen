@@ -1,5 +1,3 @@
-//! A fresh plan, inputs and workspace for a signature, for `dump_graph` and `dump_code`.
-
 use super::*;
 
 /// Graph, a fresh plan on `device`, ones-filled inputs and a workspace for `args`' signature, for `name`.

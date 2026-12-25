@@ -1,5 +1,3 @@
-//! Tracing a function into a graph (`_trace`), and tracing it again until its scalars settle (`_settled`).
-
 use super::*;
 
 /// The weights of `args`' modules (`lumen.nn.Module`), each tensor once, in order: whole meta tensors.

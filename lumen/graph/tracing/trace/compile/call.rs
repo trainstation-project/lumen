@@ -1,5 +1,3 @@
-//! A compiled function's call: its plan run, its results returned, and what it wrote written back.
-
 use super::*;
 
 /// Runs `fn`'s plan for `args`, compiling one for a new signature.

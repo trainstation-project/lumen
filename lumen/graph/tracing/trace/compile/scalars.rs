@@ -107,7 +107,6 @@ pub(super) fn scalar_dtype(device: &Any<'_>, value: &Any<'_>, portable: bool) ->
     })
 }
 
-/// A numpy scalar's Python value; any other scalar as it is.
 pub(super) fn plain<'py>(value: &Any<'py>) -> PyResult<Any<'py>> {
     let python = value.is_instance_of::<PyInt>() || value.is_instance_of::<PyFloat>();
 
@@ -117,7 +116,6 @@ pub(super) fn plain<'py>(value: &Any<'py>) -> PyResult<Any<'py>> {
     }
 }
 
-/// `value` (a 0-d tensor's) as a scalar of `like`'s type.
 pub(super) fn python_value<'py>(value: &Any<'py>, like: &Any<'py>) -> PyResult<Any<'py>> {
     let v = value.call_method0("tolist")?.get_item(0)?;
     type_of(like).call1((v,))

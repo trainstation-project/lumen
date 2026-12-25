@@ -1,5 +1,3 @@
-//! `Compiled`, a function `lumen.compile` compiled, and the plans and workspaces it makes.
-
 use super::*;
 
 #[pyfunction]

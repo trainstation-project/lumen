@@ -1,7 +1,3 @@
-//! The tracer's elementwise semantics: dtype promotion (weakly typed runtime scalars take their tensor operand's
-//! dtype), broadcasting (positional, or by name when several operands are named), the operators built from
-//! primitives (`min`, `<=`, `!=`, floor division, ...), and the helpers `lumen.functional` shares.
-
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
