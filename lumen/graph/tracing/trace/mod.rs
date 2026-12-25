@@ -1,3 +1,9 @@
+mod compile;
+mod rules;
+mod host;
+pub(crate) mod ops;
+pub(crate) mod tensor;
+
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -7,6 +13,7 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
 use crate::graph::ir::python::PyGraph;
+use super::prims;
 use crate::graph::{Range, Var, intern, intern_scope};
 
 #[pyclass(module = "lumen.graph.tracing._C", unsendable, get_all)]
@@ -81,17 +88,22 @@ fn source(py: Python<'_>) -> PyResult<Option<(String, u32)>> {
 
 /// Records node `var = name(inputs, **params)` of the innermost trace: on each open tape, and its source line (the
 /// innermost frame outside lumen) in the trace's sources and graph.
-pub(crate) fn record(
-    py: Python<'_>,
+/// `params` is called only when a tape is open.
+pub(crate) fn record<'py>(
+    py: Python<'py>,
     name: &str,
     inputs: &[Var],
-    params: &Bound<'_, PyDict>,
+    params: impl FnOnce() -> PyResult<Bound<'py, PyDict>>,
     var: Var,
 ) -> PyResult<()> {
-    let entry = (name, PyList::new(py, inputs)?, params, var).into_pyobject(py)?;
+    let tapes = TAPES.with_borrow(|t| t.iter().map(|t| t.clone_ref(py)).collect::<Vec<_>>());
 
-    for tape in TAPES.with_borrow(|t| t.iter().map(|t| t.clone_ref(py)).collect::<Vec<_>>()) {
-        tape.bind(py).append(&entry)?;
+    if !tapes.is_empty() {
+        let entry = (name, PyList::new(py, inputs)?, params()?, var).into_pyobject(py)?;
+
+        for tape in tapes {
+            tape.bind(py).append(&entry)?;
+        }
     }
 
     let Some(trace) = current(py) else {
@@ -121,7 +133,7 @@ fn traced_graph(py: Python<'_>) -> Option<Bound<'_, PyGraph>> {
 
 #[pyfunction]
 #[pyo3(signature = (graph, device = None, sources = None, tape = None, leaves = None, host = None))]
-fn enter<'py>(
+pub(crate) fn enter<'py>(
     py: Python<'py>,
     graph: Py<PyAny>,
     device: Option<Py<PyAny>>,
@@ -156,7 +168,7 @@ fn enter<'py>(
 }
 
 #[pyfunction]
-fn exit() {
+pub(crate) fn exit() {
     TRACES.with_borrow_mut(|t| t.pop());
     TAPES.with_borrow_mut(|t| t.pop());
 }
@@ -218,6 +230,9 @@ fn swap_tapes<'py>(py: Python<'py>, tapes: Vec<Py<PyList>>) -> PyResult<Bound<'p
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Trace>()?;
+    m.add_class::<tensor::TracedTensor>()?;
+    ops::register(m)?;
+    compile::register(m)?;
     m.add_function(wrap_pyfunction!(enter, m)?)?;
     m.add_function(wrap_pyfunction!(exit, m)?)?;
     m.add_function(wrap_pyfunction!(current_trace, m)?)?;
