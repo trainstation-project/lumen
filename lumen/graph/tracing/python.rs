@@ -498,9 +498,9 @@ impl Walker {
     }
 }
 
-/// Adds the `Walker` and `ModuleWalk` classes to `lumen.graph.tracing._C`.
+/// Adds the `Walker` and `ModuleWalk` classes and the primitive wrappers to `lumen.graph.tracing._C`.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Walker>()?;
     m.add_class::<ModuleWalk>()?;
-    Ok(())
+    super::prims::register(m)
 }
