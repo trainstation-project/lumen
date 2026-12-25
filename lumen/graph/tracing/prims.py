@@ -1,5 +1,3 @@
-"""Python wrappers that record each lumen primitive into the graph being traced."""
-
 from lumen.graph.propagation import _C, sharding
 from lumen.graph.tracing import tracer
 
