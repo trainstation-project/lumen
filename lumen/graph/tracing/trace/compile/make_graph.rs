@@ -1,8 +1,5 @@
-//! `make_graph`: the graph a function traces to on given arguments.
-
 use super::*;
 
-/// The graph a function traces to on the given arguments (`make_graph`'s result).
 #[pyclass(module = "lumen.graph.tracing._C", dict, unsendable)]
 pub(crate) struct MadeGraph {
     fn_: Py<PyAny>,

@@ -1,9 +1,5 @@
-//! Scalar arguments: which are baked into a plan and which are runtime inputs (`_runtime`), where each sits (its
-//! slot), and its dtype as a plan input.
-
 use super::*;
 
-/// Whether `path` passes through a module field (a name, not an index).
 pub(super) fn in_field(path: &Any<'_>) -> PyResult<bool> {
     for p in path.try_iter()? {
         if p?.is_instance_of::<PyString>() {
@@ -14,8 +10,6 @@ pub(super) fn in_field(path: &Any<'_>) -> PyResult<bool> {
     Ok(false)
 }
 
-/// Whether the scalar `value` at `slot` `(argument, path)` is baked in until a call passes it another value: an int
-/// or a bool, or a float field of a module argument.
 pub(super) fn baked(slot: &Any<'_>, value: &Any<'_>) -> PyResult<bool> {
     let py = value.py();
     let kind = type_of(value);
@@ -27,7 +21,6 @@ pub(super) fn baked(slot: &Any<'_>, value: &Any<'_>) -> PyResult<bool> {
     Ok(kind.is(py.get_type::<PyFloat>()) && in_field(&slot.get_item(1)?)?)
 }
 
-/// Which scalars are runtime: those `baked` does not bake in, and those at the slots in `dynamic`.
 #[pyclass(module = "lumen.graph.tracing._C", frozen)]
 pub(crate) struct Runtime {
     dynamic: Py<PyAny>,
@@ -41,7 +34,6 @@ impl Runtime {
     }
 }
 
-/// The runtime predicate of the slots in `dynamic`.
 pub(super) fn runtime<'py>(dynamic: &Any<'py>) -> PyResult<Any<'py>> {
     Ok(Bound::new(dynamic.py(), Runtime { dynamic: dynamic.clone().unbind() })?.into_any())
 }
@@ -79,8 +71,6 @@ pub(super) fn runtime_slots<'py>(args: &[Any<'py>], runtime: &Any<'py>) -> PyRes
     Ok(out)
 }
 
-/// The dtype of a runtime scalar of `value` on `device`: a bool's, a numpy scalar's own, an int's int64, a float's
-/// float64; 64-bit types 32-bit where the device has none, and float64 in a `portable` graph.
 pub(super) fn scalar_dtype(device: &Any<'_>, value: &Any<'_>, portable: bool) -> PyResult<String> {
     let np = module(value.py(), "numpy")?;
 

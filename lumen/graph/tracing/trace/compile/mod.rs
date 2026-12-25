@@ -1,6 +1,3 @@
-//! `lumen.compile`: a function traced into a graph (`_trace`, retraced until its scalars settle: `_settled`) and
-//! compiled into a plan per input signature (`Compiled`), each call running its signature's plan, and `make_graph`.
-
 use pyo3::exceptions::{PyException, PyRuntimeError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -40,32 +37,26 @@ use context::*;
 /// and the random state.
 const SCALARS: [&str; 3] = ["scalar", "hoisted", "rng"];
 
-/// Python module `name`.
 fn module<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyModule>> {
     py.import(name)
 }
 
-/// The `Tensor` class.
 fn tensor_class(py: Python<'_>) -> Bound<'_, PyType> {
     py.get_type::<PyTensor>()
 }
 
-/// Whether `x` is a `Tensor` (or a subclass: `isinstance`).
 fn is_tensor(x: &Any<'_>) -> bool {
     x.cast::<PyTensor>().is_ok()
 }
 
-/// Whether `x`'s type is exactly `Tensor`.
 fn exactly_tensor(x: &Any<'_>) -> bool {
     x.get_type().is(tensor_class(x.py()))
 }
 
-/// The Python value of `x`'s type for comparing types (`type(x)`).
 fn type_of<'py>(x: &Any<'py>) -> Bound<'py, PyType> {
     x.get_type()
 }
 
-/// Device `d` (a string or a `lumen.device`) as `"type:index"`.
 fn device_name(d: &Any<'_>) -> PyResult<String> {
     let d = match d.is_instance_of::<PyString>() {
         true => module(d.py(), "lumen.device")?.getattr("device")?.call1((d,))?,
@@ -81,7 +72,6 @@ fn device_name(d: &Any<'_>) -> PyResult<String> {
     Ok(format!("{}:{index}", d.getattr("type")?.str()?))
 }
 
-/// Whether calls on `target` replay as CUDA graphs: `config.compiler.cuda_graphs` on CUDA with the Triton backend.
 pub(crate) fn graphed(target: &Any<'_>) -> PyResult<bool> {
     if device_type(target)?.as_deref() != Some("cuda") {
         return Ok(false);
@@ -91,7 +81,6 @@ pub(crate) fn graphed(target: &Any<'_>) -> PyResult<bool> {
     Ok(compiler.getattr("cuda_graphs")?.is_truthy()? && compiler.getattr("use_triton_backend")?.is_truthy()?)
 }
 
-/// `repr(config.compiler)`, the flags plans are compiled with, cached by the config's version.
 fn compiler_flags(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     static FLAGS: PyOnceLock<Py<PyList>> = PyOnceLock::new();
 
@@ -112,8 +101,6 @@ fn compiler_flags(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     cache.get_item(1)
 }
 
-/// Where a function of `args` runs: `device`, or the first tensor argument with data's, or the meta device if all
-/// are meta, or the CPU.
 fn device_of(args: &[Any<'_>]) -> PyResult<String> {
     let tensors: Vec<&Any<'_>> = args.iter().filter(|a| is_tensor(a)).collect();
 
@@ -131,7 +118,6 @@ fn device_of(args: &[Any<'_>]) -> PyResult<String> {
     })
 }
 
-/// Adds `compile` and its parts to `lumen.graph.tracing._C`.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     m.add("_MODULE_WALKS", module(py, "weakref")?.getattr("WeakKeyDictionary")?.call0()?)?;

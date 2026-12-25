@@ -1023,3 +1023,271 @@ def _random_bits(shape: Any) -> Any:
     the stream, from the trace's random state: two hidden inputs of the
     graph, after the weights, made at the first draw (the seed and the
     stream's position, uint64 runtime scalars: kernels take them by value)."""
+
+
+class Compiled:
+    """A function ``lumen.compile`` compiled: calling it runs the plan for
+    its arguments' signature, compiling one on a new signature (see
+    ``compile``). ``print`` it to read the latest signature's traced
+    program; ``dump_graph`` and ``dump_code`` show its plans, and
+    ``deallocate_memory`` and ``allocate_memory`` free and take back the
+    current plan's workspace."""
+
+    def __init__(self, fn: Any, device: Any = None) -> Any:
+        """Compiles ``fn`` for ``device`` (default: its tensor arguments') on its calls."""
+
+    def _prepare(self, args: Any, walked: Any = None) -> Any:
+        """The plan for ``args`` (``walked``: their ``_walk``, when the caller
+        has it) and its inputs: the graph, the plan, its workspace, what
+        ``fn`` returns (its outputs' structure), and the plan's inputs (the
+        arguments, then the weights placed, and their blocks)."""
+
+    def __call__(self, *args: Any) -> Any:
+        """Run ``fn``'s plan for ``args``, compiling one for a new signature; see ``compile``."""
+
+    def _run(self, key: Any, plan: Any, workspace: Any, inputs: Any) -> Any:
+        """``plan.run_in(workspace, inputs)`` for signature ``key``; on CUDA with
+        ``config.compiler.cuda_graphs``, a plan a graph can capture
+        (``_capturable``) runs as usual on its first call, is captured on its
+        second, its arguments copied into device buffers of its own and its
+        runtime scalars into a device vector per dtype, and from then on
+        replays: each call copies them in (a copy a vector) and launches the
+        graph, then writes back as usual. Weights and the
+        workspace are read where they were captured; when one moves, the plan
+        is captured again. While the profiler times CUDA, a replay runs in a
+        ``CUDA graph`` range, each kernel timed under the step that launched
+        it; while it records the host alone, calls run uncaptured, so its
+        trace has their steps."""
+
+    def _capturable(self, key: Any, plan: Any) -> Any:
+        """Whether a CUDA graph may capture ``plan``, signature ``key``'s:
+        its calls replay as graphs (``_graphed``, which compiled its runtime
+        scalars as device inputs) and ``plan.capturable``."""
+
+    def dump_graph(
+        self, path: Any, *args: Any, device: Any = None, runs: Any = 5, json_path: Any = None, fragment: Any = False
+    ) -> Any:
+        """Write the graph and plan for ``args``' signature (default: the
+        latest call's; meta tensors trace it without data) to ``path`` as an
+        HTML page, compiled for and profiled on ``device`` (default: the
+        function's) over ``runs`` runs on new tensors of the signature's
+        types; ``json_path`` also gets the page's data, which is returned.
+        ``fragment`` leaves out the doctype, for a host that wraps the page
+        (a published artifact)."""
+
+    def dump_code(self, directory: Any, *args: Any, device: Any = None) -> Any:
+        """Write the code of every kernel the plan for ``args`` (default: the latest call's) runs to ``directory``."""
+
+    def __repr__(self) -> Any:
+        """The latest call's signature's traced program as Python: the ``program.py`` of ``dump_code``."""
+
+    def deallocate_memory(self) -> Any:
+        """Frees the workspace of the current plan, the latest call's
+        signature's, back to its device's allocator. The plan stays
+        compiled and the plans of other signatures keep theirs; the
+        weights, shared with their modules and other compiled functions,
+        stay placed. Results of earlier calls are views of the workspace
+        and keep it until they go. Calls with that signature raise until
+        ``allocate_memory``."""
+
+    def allocate_memory(self) -> Any:
+        """Allocates the current plan's workspace again, after ``deallocate_memory`` freed it."""
+
+    def _planned(self, name: Any, args: Any, device: Any) -> Any:
+        """Graph, a fresh plan on ``device``, ones-filled inputs and a workspace for ``args``' signature, for ``name``."""
+
+
+class _Host:
+    """The host part of a trace: the ops of 0-d values computed from runtime
+    scalars and constants alone (a step count's ``t + 1``, a bias
+    correction), recorded into ``graph`` to run on the CPU each call, before
+    the device plan. A device op reading one of its values reads it as a
+    scalar input of the device graph, passed by value (``imported``): the
+    scalars' own inputs, or values it computes (``hoisted``). When calls
+    replay as CUDA graphs (``mirrored``), each host op is also recorded in
+    the device graph, on the scalars' inputs there: device ops read those
+    copies, computed inside the graph, and nothing is hoisted."""
+
+    def __init__(self, device_graph: Any, device: Any) -> Any:
+        """A host trace feeding ``device_graph`` on ``device``."""
+
+    def owns(self, x: Any) -> Any:
+        """Whether ``x`` is a value of the host graph."""
+
+    def precreate(self, var: Any, dtype: Any, shape: Any) -> Any:
+        """The device input for host value ``var``, created now."""
+
+    def imported(self, x: Any) -> Any:
+        """Host value ``x`` as a value of the device graph: its input."""
+
+    def replay(self, x: Any) -> Any:
+        """Constant ``x`` of the device graph (``recipe``) recorded again in
+        the host graph: its value there."""
+
+    def value(self, x: Any) -> Any:
+        """``x`` (a host value or a constant) as a value of the host graph."""
+
+    def bind(self, name: Any, operands: Any, params: Any) -> Any:
+        """``name`` of ``operands`` recorded in the host graph if they are
+        its values and constants, 0-d, and so is the result; else None."""
+
+
+class _Structure:
+    """A module argument's walked structure: a tuple hashed once, since a cached walk (``ModuleWalk``) is keyed into
+    plans on every call."""
+
+    def __init__(self, tuple: tuple) -> None: ...
+
+
+class Runtime:
+    """Which scalars are runtime (``_runtime``): those not baked in, and those at the slots in its ``dynamic``."""
+
+    def __call__(self, slot: tuple, value: Any) -> bool: ...
+
+
+class MadeGraph:
+    """The function ``make_graph`` returns: called, the graph its function traces to on the arguments."""
+
+    def __call__(self, *args: Any) -> Any: ...
+
+
+class Tracing:
+    """The context ``tracing`` returns: it opens the trace on entering (giving the ``Trace``) and closes it on leaving."""
+
+    def __enter__(self) -> Trace: ...
+    def __exit__(self, *exc: Any) -> bool: ...
+
+
+_MODULE_WALKS: Any
+"""Each module argument's walk (a ``ModuleWalk``), while the module lives and its walk holds (a ``WeakKeyDictionary``)."""
+
+
+def _field_names(cls: type) -> tuple[str, ...]:
+    """The field names of module class ``cls``, in order (looked up once a class)."""
+
+
+def compile(fn: Any, device: Any = None) -> Any:
+    """``fn`` compiled (``torch.compile``, ``jax.jit``): traced into a graph
+    and compiled into a static plan for ``device`` on its first call with
+    each input signature (the tensor arguments' dtypes and shapes, and the
+    values of the other arguments but floats), which every call then runs.
+    Float arguments are runtime scalars, as in ``jax.jit``: inputs of the
+    plan, whose values each call passes (another value reuses the plan),
+    weakly typed (each takes its tensor operand's dtype). Ints, bools and
+    float fields of module arguments (a norm's ``eps``) are static, baked
+    into the plan, until a call passes one another value: from then on it
+    is runtime too. ``device``
+    defaults to the first tensor argument with data's (the CPU without
+    any).
+
+    The compiled function owns its memory (XLA: buffer assignment over the
+    whole program). Its plan places every value, its tensor arguments and
+    results included, in one workspace, allocated once: each call copies
+    the arguments in (from any device) and returns views of the results,
+    which the next call overwrites (``.clone()`` one to keep it).
+
+    Its weights are the tensors of its ``lumen.nn.Module`` arguments (meta
+    tensors): never the caller's to allocate, they are placed on the device
+    when the first compiled function taking them compiles, and every
+    compiled function taking them shares that memory, read in place (a
+    module argument costs no copy). Where dots that share an operand merge
+    into one (``x @ w1`` and ``x @ w3``), their weights are placed side by side
+    in one block, read by the merged dot, never concatenated. A call with
+    meta tensor arguments compiles without running (meta results); then
+    ``model.load_state_dict`` (or ``w.copy_``) writes the weights' data into
+    their memory, once::
+
+        f = lumen.compile(lambda model, x: model(x), device="mps")
+        f(model, lumen.empty([seq, dim], device="meta"))  # compile: place weights
+        model.load_state_dict(lumen.safetensors.load_file("model.safetensors"))
+        y = f(model, x)  # each call copies x in
+
+    With only meta tensors and no ``device``, nothing is compiled for a
+    device: results are meta tensors of the right types.
+
+    A weight the function assigns (``w.copy_(value)``, an optimizer's
+    step) is written back into the weight's memory after each call; a
+    module's float so assigned (a step count), into the module.
+
+    It returns a ``Compiled``, called as ``fn`` is. ``print`` it to read
+    the latest call's signature's traced program as Python (the
+    ``program.py`` of ``dump_code``). ``compiled.dump_graph(path)`` writes
+    the graph and plan of the latest call's signature, profiled, as an HTML
+    page (``lumen.viz``); ``compiled.dump_graph(path, *args)``, those of
+    ``args``' signature. ``compiled.dump_code(directory)`` writes the code
+    of every kernel a call of that signature runs, in the order it runs
+    them, a file each (``lumen.viz.dump_code``).
+    ``compiled.deallocate_memory()`` frees the workspace of the current
+    plan (the latest call's signature's) and ``compiled.allocate_memory()``
+    allocates it again; the plan stays compiled.
+
+    With ``lumen.config.compiler.neural_engine``, an MPS plan runs the large
+    float16 dots of the weights the function does not write (and the
+    float16 work after them) on the Apple Neural Engine, their values baked
+    into Core ML programs: compiled again once a weight is written
+    (``copy_``, or by another compiled function)."""
+
+
+def make_graph(fn: Any) -> Any:
+    """A function returning the graph ``fn`` traces to on the given
+    arguments (``jax.make_jaxpr``), which may be meta tensors; ``print`` it
+    to read it. Its runtime scalars are portable (``_scalar_dtype``): the
+    graph compiles for any device."""
+
+
+def tracing(
+    graph: Any, device: Any = None, sources: Any = None, tape: Any = None, leaves: Any = None, host: Any = None
+) -> Any:
+    """Ops record into ``graph`` (a ``Graph``, or anything answering as one:
+    a ``lumen.kernels.pallas`` kernel) inside: a trace of its own, on ``device``,
+    its values' source lines in ``sources``, its nodes on ``tape`` (for
+    ``.backward()`` of ``leaves``), its scalars' math on ``host`` (a
+    ``_Host``, or None). Yields the trace (``_C.Trace``)."""
+
+
+def keep(x: Any) -> Any:
+    """Keeps traced ``x`` (a send's token) computed though nothing reads it: the trace outputs it after
+    every other output, and a compiled function drops it."""
+
+
+def _trace(fn: Any, args: Any, device: Any, runtime: Any = None, portable: Any = False, split: Any = False) -> Any:
+    """``fn`` traced on ``args``: the graph, and what ``fn`` returned (a
+    traced tensor, or modules, lists and tuples of them: the structure the
+    graph's outputs, its traced tensors in order, are returned in). The graph's inputs
+    are the tensor arguments, then the runtime scalars (``_runtime_slots``
+    of ``runtime``: 0-d inputs of ``_scalar_dtype`` (``portable``), weakly typed: each
+    takes its tensor operand's dtype; a module's scalar field assigned in
+    ``fn`` written back), then the weights of the module arguments
+    (``_weights``), each a whole meta tensor, then, if ``fn`` draws random
+    numbers (``lumen.random``), the random state (the seed and the stream's
+    position, uint64 runtime scalars), and the host values device ops read
+    (``hoisted``), in the order they are first read; the numbers it draws
+    are returned, then the static scalars ``fn`` assigned (``(slot,
+    value)``), then each input's kind and index in its kind (``layout``:
+    ``arg``, ``scalar``, ``hoisted``, ``weight``, ``rng``).
+
+    With ``split``, the scalars' math runs on the host (``_Host``): the host
+    graph computes the hoisted values and the scalars ``fn`` assigns from
+    scalars alone, from the scalars, each call; without (``make_graph``),
+    in the one graph. Precision warnings point at the line computing the
+    value they are about."""
+
+
+def _settled(
+    fn: Any, args: Any, device: Any, dynamic: Any, pinned: Any, proven: Any, portable: Any = False, split: Any = True
+) -> Any:
+    """``fn`` traced on ``args`` (``_trace``) with the ints and bools at the
+    slots in ``dynamic`` runtime, traced again until it settles: one ``fn``
+    assigns is made runtime, written back each call; one that cannot be
+    (used as a shape or a condition, which a runtime scalar cannot be) is
+    ``pinned`` static, its new value baked in. A trace that fails with
+    module float fields baked in (one read as a tensor: ``copy_`` into it)
+    is traced again with them runtime. ``proven``: the slots traced runtime
+    before. With ``split``, the scalars' math runs on the host
+    (``_trace``)."""
+
+
+def _runtime(dynamic: Any) -> Any:
+    """Which scalars are runtime: those ``_baked`` does not bake in (float
+    arguments, numpy scalars), and those at the slots ``(argument, path)`` in
+    ``dynamic``."""

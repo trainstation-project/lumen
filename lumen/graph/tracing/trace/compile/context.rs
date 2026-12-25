@@ -1,8 +1,5 @@
-//! The `tracing` context and `keep`.
-
 use super::*;
 
-/// `tracing(graph, ...)`'s context: opens the trace on entering (yielding it) and closes it on leaving.
 #[pyclass(module = "lumen.graph.tracing._C", unsendable)]
 pub(crate) struct Tracing {
     args: Py<PyTuple>,
