@@ -1,3 +1,5 @@
+mod compile;
+mod host;
 pub(crate) mod ops;
 pub(crate) mod tensor;
 
@@ -125,7 +127,7 @@ fn traced_graph(py: Python<'_>) -> Option<Bound<'_, PyGraph>> {
 
 #[pyfunction]
 #[pyo3(signature = (graph, device = None, sources = None, tape = None, leaves = None, host = None))]
-fn enter<'py>(
+pub(crate) fn enter<'py>(
     py: Python<'py>,
     graph: Py<PyAny>,
     device: Option<Py<PyAny>>,
@@ -160,7 +162,7 @@ fn enter<'py>(
 }
 
 #[pyfunction]
-fn exit() {
+pub(crate) fn exit() {
     TRACES.with_borrow_mut(|t| t.pop());
     TAPES.with_borrow_mut(|t| t.pop());
 }
@@ -224,6 +226,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Trace>()?;
     m.add_class::<tensor::TracedTensor>()?;
     ops::register(m)?;
+    compile::register(m)?;
     m.add_function(wrap_pyfunction!(enter, m)?)?;
     m.add_function(wrap_pyfunction!(exit, m)?)?;
     m.add_function(wrap_pyfunction!(current_trace, m)?)?;
