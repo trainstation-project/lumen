@@ -1,4 +1,4 @@
-from lumen.graph.tracing._C import (  # noqa: F401
+from lumen.graph.tracing._C import (
     _custom_call,
     abs,
     acos,
