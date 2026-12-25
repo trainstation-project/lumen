@@ -5,7 +5,8 @@ use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PySet, PyString, PyTup
 
 use super::host::Host;
 use super::ops::{Any, as_tensor, tree_leaves, tree_map};
-use super::tensor::{T, TracedTensor, device_type, renamed, var_of};
+use super::rules::{device_type, renamed};
+use super::tensor::{T, TracedTensor, var_of};
 use super::{Trace, enter, exit};
 use crate::graph::Var;
 use crate::graph::ir::python::PyGraph;

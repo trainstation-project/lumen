@@ -151,7 +151,7 @@ impl<'py> Tracer<'py> {
                 }
             }
 
-            record(self.py, name, &inputs, &params, v)?;
+            record(self.py, name, &inputs, || Ok(params.clone()), v)?;
         }
 
         Ok(())
