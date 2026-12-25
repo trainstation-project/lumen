@@ -1,13 +1,16 @@
 # autograd
 
-Automatic differentiation, written in Python and run during tracing. The transforms read the nodes the tracer (`lumen/graph/tracing/tracer.py`) recorded while running a function and bind new primitives for the derivative into the same graph, so forward and backward reach the graph compiler as one program. They raise when called outside a trace.
+Automatic differentiation, run during tracing: the rules and the transforms' loops are Rust, the public API, `Function` and the tape rewrites Python. The transforms read the nodes the tracer (`lumen/graph/tracing/tracer.py`) recorded while running a function and bind new primitives for the derivative into the same graph, so forward and backward reach the graph compiler as one program. They raise when called outside a trace.
 
 ## Files
 
 - `__init__.py` exports the public API: `Function`, `grad`, `value_and_grad`, `jvp`, `vjp`, `linearize` and `backward_pass`. `lumen/__init__.py` re-exports `grad`, `jvp`, `value_and_grad` and `vjp`.
-- `transforms.py` holds the transforms. `jvp` runs forward mode over the recorded tape. `linearize` builds the linear program at the primals; `vjp`, `grad`, `value_and_grad` and `TracedTensor.backward` (through `backward`) transpose that program in reverse order (`backward_pass`).
-- `core.py` holds the rule registries `primitive_jvps` and `primitive_transposes`, the helpers `defjvp` and `deflinear` that fill them, and `UndefinedPrimal`, the stand-in for a linear operand during transposition.
-- `rules.py` registers the JVP and transpose rule of every differentiable primitive on import (elementwise, casts, layout, slicing, gather and scatter, scans, reductions, `dot_general` and the collectives).
+- `transforms.py` holds the transforms' Python side: checking arguments, walking trees, the sharding edges and the tape rewrites. `jvp` runs forward mode over the recorded tape. `linearize` builds the linear program at the primals; `vjp`, `grad`, `value_and_grad` and `TracedTensor.backward` (through `backward`) transpose that program in reverse order (`backward_pass`). The loops themselves run natively (`_C`).
+- `core.py` holds helpers the Python side shares: `_value`, `_full`, `_is_float` and `_accumulate`.
+- `rules.rs` holds the JVP and transpose rule of every differentiable primitive (elementwise, casts, layout, slicing, gather and scatter, scans, reductions, `dot_general` and the collectives), as JAX defines them; `Operand` is a linear operand (JAX's `UndefinedPrimal`) or a known value.
+- `build.rs` holds `Builder`, which appends the derivative's nodes to the graph, and `Producers`, the node producing each value.
+- `transforms.rs` holds the loops: `jvp_tape` (forward mode, or the linear program's nodes when linearizing), `linearize` and `backward_pass`. It hands the nodes it makes to the tracer (`tracer._recorded`) before any Python runs, so tapes, producers, sources and scopes stay in order, and calls a `Function`'s Python side (`_linear_params`, `_function_jvp`, `_function_transpose`).
+- `python.rs` binds them as `lumen.autograd._C` (`jvp`, `linearize`, `backward_pass`, `Linear`, and `dot_general_transpose` and `narrowed` for `dots.py`); `_C.pyi` types it.
 - `function.py` holds `Function` and `FunctionCtx`, for ops with a hand-written `forward`, `backward` and `jvp`. A `Function` call enters the tape as one node named `autograd.Function`.
 - `attention.py`, `rms_norm.py`, `cross_entropy.py` and `dots.py` each hold a `substitute(tape)` pass that pattern-matches the recorded tape before linearizing:
   - `attention.py` replaces a written-out attention with one node whose backward is flash attention's (gated by `config.compiler.flash_attention`).
@@ -29,5 +32,4 @@ Automatic differentiation, written in Python and run during tracing. The transfo
 - Only float leaves get tangents; integer and bool values have none.
 - Sharded values (placements) need nothing of the rules: the tape holds local values and explicit collectives, whose existing rules transpose them. The transforms translate at the edges (`lumen/graph/propagation/sharding.py`): a cotangent of a replicated output enters on one process of each group (the others' zero), so the copies' gradients add up to it once; a replicated leaf's gradient (partial over its processes) is all-reduced, a partial sum leaf's partitioned; a cotangent of a partial average is divided among the parts, of a partial max or min given to the parts equal to the whole (ties share), and such a leaf's parts' gradients are summed; gradients come back placed as their leaves. A `Function` with a sharded argument runs on replicated arguments, its results replicated.
 - Tangents and cotangents must match their primal's dtype and shape exactly; the transforms raise `TypeError` otherwise.
-- `rules.py` must be imported for its side effect before any transform runs; `transforms.py` does this.
-- A new differentiable primitive needs its rules registered in `rules.py` with `defjvp`, `deflinear` or a direct entry in the registries.
+- A new differentiable primitive needs its rules in `rules.rs`: an arm of `jvp`, and of `transpose` if it is linear (or listed in `is_linear`, whose JVP is the primitive itself on the tangents).

@@ -1,13 +1,19 @@
 """Merges dots that share an lhs and differ only in their weight's free dimension, for one backward."""
 
-from lumen.autograd.core import UndefinedPrimal, _value
+from lumen.autograd import _C
+from lumen.autograd.core import _value
 from lumen.autograd.function import _FUNCTION, Function, FunctionCtx
-from lumen.autograd.rules import _dot_dims, _dot_general_transpose, _narrowed
 from lumen.config._C import config
 from lumen.graph.tracing import prims, tracer
 
 
 __all__ = ["substitute"]
+
+
+def _dot_dims(params):
+    """``((lhs_contracting, rhs_contracting), (lhs_batch, rhs_batch))`` from dot params."""
+    p = params
+    return (p["lhs_contracting"], p["rhs_contracting"]), (p["lhs_batch"], p["rhs_batch"])
 
 
 def _free(rank, *used):
@@ -70,9 +76,10 @@ class _MergedDot(Function):
         (dim,) = _free(ws[0].ndim, rc, rb)
         w = prims.concatenate(ws, dim)
         # Each dot's cotangent in the weights' dtype, so the concatenation is not cast back down.
-        g = prims.concatenate([_narrowed(g, w.dtype) for g in grads], grads[0].ndim - 1)
-        dx = _dot_general_transpose(g, UndefinedPrimal(x.shape, x.dtype), w, **p)[0]
-        dw = _dot_general_transpose(g, x, UndefinedPrimal(w.shape, w.dtype), **p)[1]
+        graph = tracer.current_graph()
+        g = prims.concatenate([_value(_C.narrowed(graph, g.var, w.dtype)) for g in grads], grads[0].ndim - 1)
+        dx = _value(_C.dot_general_transpose(graph, g.var, x.var, w.var, True, p))
+        dw = _value(_C.dot_general_transpose(graph, g.var, x.var, w.var, False, p))
         out, start = [dx], 0
         # Split the merged weight gradient back into each weight's slice.
         for wi in ws:

@@ -7,6 +7,7 @@ from helpers import CPU, MPS, TRITON_CUDA, rand
 import lumen
 import lumen.functional as F
 from lumen.graph.tracing import tracer
+from lumen.graph_compiler._C import rms_norms
 
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
@@ -462,4 +463,4 @@ def test_written_out_rms_norm_is_differentiated_as_rms_norm(device, spelling):
         rms = F.sqrt(F.mean(h * h, -1, keepdim=True) + 1e-6)
         return h / rms, rms
 
-    assert lumen.make_graph(lambda x: kept(x))(X).rms_norms() == []
+    assert rms_norms(lumen.make_graph(lambda x: kept(x))(X)) == []

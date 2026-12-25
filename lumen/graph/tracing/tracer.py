@@ -56,9 +56,9 @@ _BACKWARD = []
 _EFFECTS = []
 
 
-def _record(name, inputs, params, var):
-    """Record node ``var = name(inputs, **params)``: its source line, and
-    on each open tape."""
+def _record(name, inputs, params, var, scope=None):
+    """Record node ``var = name(inputs, **params)``: its source line, its
+    scope (``scope``, else the ranges open now), and on each open tape."""
     for tape in _TAPES:
         tape.append((name, inputs, params, var))
     frame = sys._getframe(1)
@@ -68,8 +68,26 @@ def _record(name, inputs, params, var):
     if frame is not None:
         _SOURCES[-1][var] = (frame.f_code.co_filename, frame.f_lineno)
         _TRACES[-1]._set_source(var, *_SOURCES[-1][var])
-    if _SCOPES and _SCOPES[-1]:
-        _SCOPE_OF[-1][var] = tuple(_SCOPES[-1])
+    scope = tuple(_SCOPES[-1]) if scope is None and _SCOPES else tuple(scope or ())
+    if scope:
+        _SCOPE_OF[-1][var] = scope
+
+
+def _recorded(entries):
+    """Record the nodes autograd appended natively (``lumen.autograd._C``), each ``(name, inputs, params, var,
+    scope)``, as ``_record`` records traced ones; their params as ``prims`` passes them (tuples, not lists)."""
+    for name, inputs, params, var, scope in entries:
+        params = {k: tuple(v) if isinstance(v, list) else v for k, v in params.items()}
+        _record(name, inputs, params, var, [tuple(r) for r in scope])
+
+
+def _set_scope(ranges):
+    """Trace inside the ``record_function`` ranges ``ranges`` (outermost first, each ``(name, call)``) from now on;
+    returns the ones open before."""
+    saved = list(_SCOPES[-1])
+    _SCOPES[-1][:] = [tuple(r) for r in ranges]
+    _TRACES[-1]._set_scope(_SCOPES[-1])
+    return saved
 
 
 def _is_device(x):

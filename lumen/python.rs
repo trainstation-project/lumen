@@ -2,8 +2,9 @@ use pyo3::prelude::*;
 
 type Register = fn(&Bound<'_, PyModule>) -> PyResult<()>;
 
-const PACKAGES: [(&str, Register); 16] = [
+const PACKAGES: [(&str, Register); 17] = [
     ("device", crate::device::python::register),
+    ("autograd", crate::autograd::python::register),
     ("autotune", crate::autotune::python::register),
     ("distributed", crate::distributed::python::register),
     ("tensor", crate::tensor::python::register),
