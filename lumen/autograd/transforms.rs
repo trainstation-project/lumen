@@ -1,10 +1,10 @@
-use std::collections::{HashMap, HashSet};
-use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
 use super::build::{Builder, Error, Producers};
 use super::rules::{self, Operand};
 use crate::graph::ir::python::PyGraph;
 use crate::graph::{Range, Scope, Var, intern, intern_scope};
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList};
+use std::collections::{HashMap, HashSet};
 
 /// Name of a `Function` call's entry on a tape (`lumen.autograd.function._FUNCTION`).
 const FUNCTION: &str = "autograd.Function";
