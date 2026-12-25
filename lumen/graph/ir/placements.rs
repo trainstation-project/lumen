@@ -1,9 +1,6 @@
-//! Values stored inside another value's buffer (view slices, operands of in-place concatenates) and where.
-
 use super::{Graph, Node, Primitive, Var};
 use crate::tensor::contiguous_strides;
 
-/// Where a value lives inside another value's buffer: element offset and strides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct View {
     pub offset: usize,
@@ -13,7 +10,7 @@ pub struct View {
 impl Graph {
     /// View of the `k`-th operand of concatenate `node` inside its output buffer.
     /// Panics if `node` is not a concatenate.
-    pub fn slot(&self, node: &Node, k: usize) -> View {
+    pub fn concat_operand_view(&self, node: &Node, k: usize) -> View {
         let Primitive::Concatenate { dimension, .. } = node.primitive else {
             panic!("{}: not a concatenate", node.primitive)
         };
@@ -34,7 +31,7 @@ impl Graph {
 
     /// For each value stored inside another's buffer (view slices, operands of in-place concatenates),
     /// the host value and the view; `None` for values with their own storage.
-    pub fn placements(&self) -> Vec<Option<(Var, View)>> {
+    pub fn views_into_other_buffers(&self) -> Vec<Option<(Var, View)>> {
         let mut placed = vec![None; self.types.len()];
 
         for node in &self.nodes {
@@ -51,7 +48,7 @@ impl Graph {
                 }
                 Primitive::Concatenate { in_place: true, .. } => {
                     for (k, &v) in node.inputs.iter().enumerate() {
-                        placed[v] = Some((node.output, self.slot(node, k)));
+                        placed[v] = Some((node.output, self.concat_operand_view(node, k)));
                     }
                 }
                 _ => {}

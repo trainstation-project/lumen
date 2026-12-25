@@ -27,7 +27,7 @@ fn slot_writes(
     match (pending(producer), &producer.primitive) {
         (Some(Kernel::AttentionBackward), Primitive::Fusion { body, .. }) => {
             let atomic = body.outputs().len() == 3 && index == 2;
-            let at = m.graph.slot(concat, k);
+            let at = m.graph.concat_operand_view(concat, k);
             let views = std::collections::HashMap::from([(index, (at.offset, at.strides))]);
             !atomic
                 && crate::graph_compiler::passes::attention::backward_of_body_into(body, views)
