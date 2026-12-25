@@ -3,7 +3,7 @@ mod eval;
 mod infer;
 mod ops;
 
-pub(crate) use eval::{Values, eval_graph, from_scalars};
+pub(crate) use eval::{Values, from_scalars, to_elements};
 #[cfg(test)]
 pub(crate) use eval::{philox_bits, philox4x32};
 pub(crate) use infer::free_dims;

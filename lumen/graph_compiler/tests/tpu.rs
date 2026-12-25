@@ -1,7 +1,6 @@
 //! Tests for the TPU graph compiler passes.
 use crate::graph::Primitive::*;
 use crate::graph::{Graph, Primitive, TensorType, Var};
-use crate::reference;
 use crate::{DType, Device, Scalar, Tensor};
 
 /// Applies `p` to `inputs`, panicking on a type error.
@@ -122,8 +121,8 @@ fn rows_fuse_where_what_others_read_of_them_is_written() {
         })
         .collect();
 
-    let expected = reference::run(&g, &inputs).unwrap();
-    let actual = reference::run(&fused, &inputs).unwrap();
+    let expected = g.run(&inputs).unwrap();
+    let actual = fused.run(&inputs).unwrap();
 
     for (e, a) in expected.iter().zip(&actual) {
         assert_eq!(e.to_vec::<f32>(), a.to_vec::<f32>(), "{fused}");

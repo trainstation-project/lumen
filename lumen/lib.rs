@@ -27,7 +27,6 @@ pub mod kernels;
 pub mod plan;
 pub mod profiler;
 mod python;
-pub mod reference;
 pub mod runtime;
 pub mod safetensors;
 pub mod tensor;

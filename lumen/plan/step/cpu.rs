@@ -5,12 +5,13 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use super::{unsupported, viewed};
-use crate::Device;
+use crate::{Device, Element};
 use crate::codegen::kernel::Runner;
-use crate::graph::TensorType;
+use crate::graph::{Primitive, TensorType};
 use crate::plan::run::Buffers;
 use crate::plan::{Step, StepBase};
-use crate::reference;
+use crate::graph::ir::primitive::{Values, from_scalars, to_elements};
+use crate::tensor::dtype::dispatch_dtype;
 
 /// The raw buffers a CPU step runs on: its inputs and its output.
 pub(crate) struct Pointers {
@@ -138,7 +139,7 @@ impl crate::codegen::kernel::Kernel for Wait {
     }
 }
 
-/// The reference implementation of a step's primitive (`reference::eval_raw`).
+/// The reference implementation of a step's primitive (`eval_raw`).
 pub(crate) struct Reference;
 
 impl crate::codegen::kernel::Kernel for Reference {
@@ -150,8 +151,43 @@ impl crate::codegen::kernel::Kernel for Reference {
     fn run(&self, step: &CpuStep, _: Option<&()>, p: &Pointers) -> Result<(), String> {
         let types: Vec<&TensorType> = step.inputs.iter().map(|(_, ty)| ty).collect();
         unsafe {
-            reference::eval_raw(&step.primitive, &p.inputs, &types, p.output, &step.output.1)
+            eval_raw(&step.primitive, &p.inputs, &types, p.output, &step.output.1)
         };
         Ok(())
     }
+}
+
+/// Evaluates primitive `p` on raw host buffers and writes the result to `output`.
+///
+/// # Safety
+/// Each `inputs[i]` must point to `types[i].numel()` readable elements of `types[i].dtype`, and `output` to
+/// `out.numel()` writable elements of `out.dtype`.
+unsafe fn eval_raw(
+    p: &Primitive,
+    inputs: &[*const u8],
+    types: &[&TensorType],
+    output: *mut u8,
+    out: &TensorType,
+) {
+    let args: Vec<Values> = inputs
+        .iter()
+        .zip(types)
+        .map(|(&ptr, ty)| {
+            dispatch_dtype!(ty.dtype, T => {
+                let ptr = ptr.cast::<T>();
+                let scalars = (0..ty.numel()).map(|i| unsafe { ptr.add(i).read_unaligned() }.to_scalar());
+                from_scalars(scalars, ty.dtype)
+            })
+        })
+        .collect();
+
+    let values = p.eval(&args.iter().collect::<Vec<_>>(), types, out);
+
+    dispatch_dtype!(out.dtype, T => {
+        let ptr = output.cast::<T>();
+
+        for (i, x) in to_elements::<T>(&values).enumerate() {
+            unsafe { ptr.add(i).write_unaligned(x) };
+        }
+    })
 }

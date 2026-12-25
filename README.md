@@ -38,8 +38,8 @@ graph_compiler         lumen/graph_compiler: a pass pipeline per device
 Plan                   lumen/plan: every value placed in one
       |                workspace allocated once; the steps to run
       v
-Kernels                lumen/reference/mod.rs (CPU reference: what each
-                       primitive computes), Metal launched by lumen/runtime/mps
+Kernels                lumen/graph/ir/primitive/eval.rs (CPU reference:
+                       what each primitive computes), Metal launched by lumen/runtime/mps
                        (lumen/codegen/*/mps), Core ML on the Neural
                        Engine (opt-in), CUDA (allocator, streams, fill_)
 ```

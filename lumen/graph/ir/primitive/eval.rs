@@ -3,7 +3,8 @@ use super::Primitive;
 use crate::graph::{Graph, TensorType};
 use crate::tensor::dtype::{f8e4m3b11fnuz, f8e4m3fn, f8e5m2, to_bf16, to_f16};
 use crate::tensor::for_each_index;
-use crate::{DType, Scalar};
+use crate::tensor::dtype::dispatch_dtype;
+use crate::{DType, Device, Element, Scalar, Tensor, TensorOptions};
 
 /// A tensor's elements flattened row-major: integers and bools widened to i128, floats to f64.
 #[derive(Debug, Clone)]
@@ -71,6 +72,65 @@ pub(crate) fn eval_graph(graph: &Graph, inputs: Vec<Values>) -> Vec<Values> {
         .iter()
         .map(|&v| env[v].clone().expect("graph values are defined before use"))
         .collect()
+}
+
+impl Graph {
+    /// Evaluates the graph on `inputs` (its reference semantics) and returns its outputs as tensors on the first
+    /// input's device.
+    pub fn run(&self, inputs: &[Tensor]) -> Result<Vec<Tensor>, String> {
+        let graph = self;
+
+    if inputs.len() != graph.inputs().len() {
+        return Err(format!(
+            "the graph takes {} inputs, got {}",
+            graph.inputs().len(),
+            inputs.len()
+        ));
+    }
+
+    for (&var, t) in graph.inputs().iter().zip(inputs) {
+        let ty = graph.type_of(var);
+
+        if t.dtype() != ty.dtype || t.shape() != ty.shape {
+            return Err(format!(
+                "input %{var} must be {ty}, got {}",
+                TensorType::new(t.dtype(), t.shape())
+            ));
+        }
+    }
+
+    let outputs = eval_graph(graph, inputs.iter().map(load).collect());
+    let device = inputs.first().map_or(Device::Cpu(0), Tensor::device);
+
+    Ok(graph
+        .outputs()
+        .iter()
+        .zip(&outputs)
+        .map(|(&v, values)| store(values, graph.type_of(v), device))
+        .collect())
+}
+}
+
+/// Reads a tensor's elements into `Values`.
+fn load(t: &Tensor) -> Values {
+    let dtype = t.dtype();
+    dispatch_dtype!(dtype, T => from_scalars(t.to_vec::<T>().into_iter().map(Element::to_scalar), dtype))
+}
+
+/// Converts values to elements of `T`.
+pub(crate) fn to_elements<T: Element>(values: &Values) -> Box<dyn Iterator<Item = T> + '_> {
+    match values {
+        Values::Int(v) => Box::new(v.iter().map(|&x| T::from_scalar(Scalar::Int(x as i64)))),
+        Values::Float(v) => Box::new(v.iter().map(|&x| T::from_scalar(Scalar::Float(x)))),
+    }
+}
+
+/// Builds a tensor of type `ty` on `device` from values.
+fn store(values: &Values, ty: &TensorType, device: Device) -> Tensor {
+    dispatch_dtype!(ty.dtype, T => {
+        let data: Vec<T> = to_elements(values).collect();
+        Tensor::from_slice(&data, TensorOptions::new().device(device)).reshape(&ty.shape)
+    })
 }
 
 impl Primitive {

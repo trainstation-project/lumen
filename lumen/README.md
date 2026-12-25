@@ -33,7 +33,6 @@ tracing (`graph`, `functional`, `autograd`) -> graph (`graph`) -> graph compiler
 - `custom_op/` - user custom ops called from compiled code, Python kernel registration, user Metal kernels.
 - `distributed/` - process groups, TCP store, device meshes and collectives (NCCL on CUDA, the store on CPU).
 - `profiler/` - a `torch.profiler`-compatible profiler with device kernel timings and Chrome trace export.
-- `reference/` - the element-by-element host interpreter used as ground truth and by CPU plans.
 - `safetensors/` - safetensors save and load, mirroring `safetensors.torch`.
 - `viz/` - HTML graph and plan pages and generated-code dumps.
 - `stream/` - empty; streams live in `runtime/stream`.

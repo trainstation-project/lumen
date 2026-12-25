@@ -4,7 +4,6 @@ use super::Buffer;
 use super::{CpuPlan, Plan};
 use crate::graph::Primitive::*;
 use crate::graph::{Graph, Primitive, TensorType};
-use crate::reference;
 use crate::{DType, Scalar, Tensor};
 
 /// Shorthand for `TensorType::new`.
@@ -33,7 +32,7 @@ pub(crate) fn data(shape: &[usize], seed: u64) -> Tensor {
 /// Compiles `g`, checks it matches the reference evaluator bitwise and returns the plan.
 fn check_against_reference(g: &Graph, inputs: &[Tensor]) -> CpuPlan {
     let plan = CpuPlan::compile(g);
-    let expected = reference::run(g, inputs).unwrap();
+    let expected = g.run(inputs).unwrap();
     let actual = plan.run(inputs).unwrap();
     assert_eq!(expected.len(), actual.len());
 
@@ -191,7 +190,7 @@ fn plan_rematerializes_under_a_memory_limit() {
     let d = g.apply(Mul, &[c, h]).unwrap();
     g.set_outputs(&[d]).unwrap();
     let inputs = [data(&[N], 4)];
-    let expected = reference::run(&g, &inputs).unwrap();
+    let expected = g.run(&inputs).unwrap();
 
     let plan = |limit| {
         let options = super::PlanOptions {
@@ -267,7 +266,7 @@ fn random_bits_are_a_counter_stream() {
         let seed = Tensor::from_slice(&[42u64 << 40 | 7], DType::U64).reshape(&[]);
         let start = Tensor::from_slice(&[1000u64], DType::U64).reshape(&[]);
 
-        reference::run(&g, &[seed, start])
+        g.run(&[seed, start])
             .unwrap()
             .remove(0)
             .to_vec::<u32>()
@@ -471,7 +470,7 @@ fn donated_inputs_hold_outputs_written_in_place() {
     let (plan, out) = donating(&g);
     assert_eq!(out, Buffer::Input(0), "{plan}");
     let input = data(&[2, 3], 1);
-    let expected = reference::run(&g, std::slice::from_ref(&input)).unwrap();
+    let expected = g.run(std::slice::from_ref(&input)).unwrap();
     let result = plan.run(std::slice::from_ref(&input)).unwrap();
     assert!(result[0].shares_storage_with(&input));
     assert_eq!(result[0].to_vec::<f32>(), expected[0].to_vec::<f32>());
@@ -563,7 +562,7 @@ fn inputs_donated_into_an_output_hold_it_alone() {
 
     assert!(!written.contains(&Buffer::Input(0)), "{plan}");
     let input = data(&[2, 3], 1);
-    let expected = reference::run(&g, std::slice::from_ref(&input)).unwrap();
+    let expected = g.run(std::slice::from_ref(&input)).unwrap();
     let result = plan.run(std::slice::from_ref(&input)).unwrap();
 
     for (e, r) in expected.iter().zip(&result) {
@@ -824,7 +823,6 @@ pub(crate) mod mps {
     use super::Primitive::*;
     use super::{data, mlp};
     use crate::graph::{Graph, Primitive, TensorType};
-    use crate::reference;
     use crate::tensor::dtype::dispatch_dtype;
     use crate::{DType, Device, Element, Scalar, Tensor, TensorOptions};
 
@@ -901,7 +899,7 @@ pub(crate) mod mps {
 
     /// `check`, allowing `slack` extra absolute error for float dtypes.
     pub(crate) fn check_within(g: &Graph, inputs: &[Tensor], slack: f64) {
-        let expected = reference::run(g, inputs).unwrap();
+        let expected = g.run(inputs).unwrap();
         let on_mps: Vec<Tensor> = inputs.iter().map(|t| t.to(Device::Mps(0))).collect();
         let plan = crate::graph_compiler::compile(g, Device::Mps(0)).unwrap();
         let actual = plan.run(&on_mps).unwrap();
@@ -1464,7 +1462,7 @@ pub(crate) mod mps {
                 check(&g, &inputs);
 
                 if fused {
-                    let expected = reference::run(&g, &inputs).unwrap();
+                    let expected = g.run(&inputs).unwrap();
 
                     let options = crate::graph_compiler::Options {
                         scalars: vec![true, true],
@@ -1547,9 +1545,7 @@ pub(crate) mod mps {
 
         let x = values(DType::F32, &[4, 6], 1).to(Device::Mps(0));
 
-        let want = reference::run(
-            &g,
-            &[
+        let want = g.run(&[
                 x.clone(),
                 values(DType::F32, &[1, 6], 2),
                 index(DType::I32, 2),
