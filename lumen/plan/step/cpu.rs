@@ -5,13 +5,13 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use super::{unsupported, viewed};
-use crate::{Device, Element};
 use crate::codegen::kernel::Runner;
+use crate::graph::ir::primitive::{Values, from_scalars, to_elements};
 use crate::graph::{Primitive, TensorType};
 use crate::plan::run::Buffers;
 use crate::plan::{Step, StepBase};
-use crate::graph::ir::primitive::{Values, from_scalars, to_elements};
 use crate::tensor::dtype::dispatch_dtype;
+use crate::{Device, Element};
 
 /// The raw buffers a CPU step runs on: its inputs and its output.
 pub(crate) struct Pointers {
@@ -150,9 +150,7 @@ impl crate::codegen::kernel::Kernel for Reference {
     /// Evaluates the primitive on its operands into the output.
     fn run(&self, step: &CpuStep, _: Option<&()>, p: &Pointers) -> Result<(), String> {
         let types: Vec<&TensorType> = step.inputs.iter().map(|(_, ty)| ty).collect();
-        unsafe {
-            eval_raw(&step.primitive, &p.inputs, &types, p.output, &step.output.1)
-        };
+        unsafe { eval_raw(&step.primitive, &p.inputs, &types, p.output, &step.output.1) };
         Ok(())
     }
 }

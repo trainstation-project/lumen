@@ -35,7 +35,13 @@ impl Runtime {
 }
 
 pub(super) fn runtime<'py>(dynamic: &Any<'py>) -> PyResult<Any<'py>> {
-    Ok(Bound::new(dynamic.py(), Runtime { dynamic: dynamic.clone().unbind() })?.into_any())
+    Ok(Bound::new(
+        dynamic.py(),
+        Runtime {
+            dynamic: dynamic.clone().unbind(),
+        },
+    )?
+    .into_any())
 }
 
 /// `(slot, value)` for each scalar of `args` (`nn.is_scalar`), its slot `(argument, path)`, in order.
@@ -50,7 +56,8 @@ pub(super) fn slots<'py>(args: &[Any<'py>]) -> PyResult<Vec<(Any<'py>, Any<'py>)
     for (i, a) in args.iter().enumerate() {
         for path in nn.call_method1("scalar_paths", (a,))?.try_iter()? {
             let path = path?;
-            let slot = PyTuple::new(py, [i.into_pyobject(py)?.into_any(), path.clone()])?.into_any();
+            let slot =
+                PyTuple::new(py, [i.into_pyobject(py)?.into_any(), path.clone()])?.into_any();
             out.push((slot, nn.call_method1("at", (a, path))?));
         }
     }
@@ -59,7 +66,10 @@ pub(super) fn slots<'py>(args: &[Any<'py>]) -> PyResult<Vec<(Any<'py>, Any<'py>)
 }
 
 /// `(slot, value)` for each runtime scalar of `args`, in order: the plan's scalar inputs.
-pub(super) fn runtime_slots<'py>(args: &[Any<'py>], runtime: &Any<'py>) -> PyResult<Vec<(Any<'py>, Any<'py>)>> {
+pub(super) fn runtime_slots<'py>(
+    args: &[Any<'py>],
+    runtime: &Any<'py>,
+) -> PyResult<Vec<(Any<'py>, Any<'py>)>> {
     let mut out = Vec::new();
 
     for (slot, v) in slots(args)? {

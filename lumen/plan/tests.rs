@@ -266,10 +266,7 @@ fn random_bits_are_a_counter_stream() {
         let seed = Tensor::from_slice(&[42u64 << 40 | 7], DType::U64).reshape(&[]);
         let start = Tensor::from_slice(&[1000u64], DType::U64).reshape(&[]);
 
-        g.run(&[seed, start])
-            .unwrap()
-            .remove(0)
-            .to_vec::<u32>()
+        g.run(&[seed, start]).unwrap().remove(0).to_vec::<u32>()
     };
 
     let (seed, start) = (42u64 << 40 | 7, 1005);
@@ -1545,13 +1542,13 @@ pub(crate) mod mps {
 
         let x = values(DType::F32, &[4, 6], 1).to(Device::Mps(0));
 
-        let want = g.run(&[
+        let want = g
+            .run(&[
                 x.clone(),
                 values(DType::F32, &[1, 6], 2),
                 index(DType::I32, 2),
-            ],
-        )
-        .unwrap();
+            ])
+            .unwrap();
 
         let got = plan
             .run(&[

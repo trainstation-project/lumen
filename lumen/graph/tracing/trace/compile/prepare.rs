@@ -22,7 +22,11 @@ pub(super) fn prepare<'py>(
         None => walk(py, args)?.into_any(),
     };
 
-    let (mut structure, mut slots, mut weights) = (walked.get_item(0)?, walked.get_item(1)?, walked.get_item(2)?);
+    let (mut structure, mut slots, mut weights) = (
+        walked.get_item(0)?,
+        walked.get_item(1)?,
+        walked.get_item(2)?,
+    );
     let (dynamic, pinned, proven) = (
         get(c, "_dynamic")?.cast_into::<PySet>()?,
         get(c, "_pinned")?.cast_into::<PySet>()?,
@@ -56,15 +60,32 @@ pub(super) fn prepare<'py>(
         let v = s?.get_item(1)?;
 
         scalars_key.push(match f {
-            true => PyTuple::new(py, ["scalar".into_pyobject(py)?.into_any(), type_of(&v).into_any()])?,
-            false => PyTuple::new(py, ["static".into_pyobject(py)?.into_any(), type_of(&v).into_any(), v])?,
+            true => PyTuple::new(
+                py,
+                [
+                    "scalar".into_pyobject(py)?.into_any(),
+                    type_of(&v).into_any(),
+                ],
+            )?,
+            false => PyTuple::new(
+                py,
+                [
+                    "static".into_pyobject(py)?.into_any(),
+                    type_of(&v).into_any(),
+                    v,
+                ],
+            )?,
         });
     }
 
     let mut key = PyTuple::new(
         py,
         [
-            PyTuple::new(py, [structure.clone(), PyTuple::new(py, scalars_key)?.into_any()])?.into_any(),
+            PyTuple::new(
+                py,
+                [structure.clone(), PyTuple::new(py, scalars_key)?.into_any()],
+            )?
+            .into_any(),
             target.clone(),
             compiler_flags(py)?,
         ],
@@ -74,7 +95,16 @@ pub(super) fn prepare<'py>(
     let plans = get(c, "_plans")?;
 
     if !plans.contains(&key)? {
-        let result = settled(&get(c, "_fn")?, args, &target, &dynamic, &pinned, &proven, false, true)?;
+        let result = settled(
+            &get(c, "_fn")?,
+            args,
+            &target,
+            &dynamic,
+            &pinned,
+            &proven,
+            false,
+            true,
+        )?;
         let again = walk(py, args)?;
         (structure, slots, weights) = (again.get_item(0)?, again.get_item(1)?, again.get_item(2)?);
         let rt = runtime(dynamic.as_any())?;
@@ -87,8 +117,15 @@ pub(super) fn prepare<'py>(
             })
             .collect::<PyResult<_>>()?;
 
-        key = PyTuple::new(py, [keyed(&structure, &slots, &rt)?.into_any(), target.clone(), compiler_flags(py)?])?
-            .into_any();
+        key = PyTuple::new(
+            py,
+            [
+                keyed(&structure, &slots, &rt)?.into_any(),
+                target.clone(),
+                compiler_flags(py)?,
+            ],
+        )?
+        .into_any();
 
         let mut entry: Vec<Any<'py>> = result.iter().collect();
         entry.push(PyList::empty(py).into_any());
@@ -106,7 +143,11 @@ pub(super) fn prepare<'py>(
     );
 
     let host_part = written_all.get_item(3)?;
-    let (host_graph, n_hoisted, host_slots) = (host_part.get_item(0)?, host_part.get_item(1)?, host_part.get_item(2)?);
+    let (host_graph, n_hoisted, host_slots) = (
+        host_part.get_item(0)?,
+        host_part.get_item(1)?,
+        host_part.get_item(2)?,
+    );
 
     let mut raw = Vec::new();
 
@@ -129,7 +170,14 @@ pub(super) fn prepare<'py>(
         let hosts = get(c, "_hosts")?;
 
         if !hosts.contains(&key)? {
-            hosts.set_item(&key, plan_of(&host_graph, &"cpu".into_pyobject(py)?.into_any(), &PyDict::new(py))?)?;
+            hosts.set_item(
+                &key,
+                plan_of(
+                    &host_graph,
+                    &"cpu".into_pyobject(py)?.into_any(),
+                    &PyDict::new(py),
+                )?,
+            )?;
         }
 
         let values = hosts.get_item(&key)?.call_method1("run", (&raw,))?;
@@ -160,20 +208,40 @@ pub(super) fn prepare<'py>(
 
     for entry in layout.try_iter()? {
         let entry = entry?;
-        logical.push(of.get_item(entry.get_item(0)?)?.expect("a kind").get_item(entry.get_item(1)?)?);
+        logical.push(
+            of.get_item(entry.get_item(0)?)?
+                .expect("a kind")
+                .get_item(entry.get_item(1)?)?,
+        );
     }
 
     let latest = get(c, "_latest")?.cast_into::<PyList>()?;
-    latest.call_method1("__setitem__", (pyo3::types::PySlice::full(py), PyList::new(py, [&key])?))?;
+    latest.call_method1(
+        "__setitem__",
+        (pyo3::types::PySlice::full(py), PyList::new(py, [&key])?),
+    )?;
 
     if device_type(&target)?.as_deref() == Some("meta") {
         if entries.is_empty() {
-            let plan = plan_of(&graph, &"meta".into_pyobject(py)?.into_any(), &PyDict::new(py))?;
+            let plan = plan_of(
+                &graph,
+                &"meta".into_pyobject(py)?.into_any(),
+                &PyDict::new(py),
+            )?;
             entries.append((plan, py.None()))?;
         }
 
         let plan = entries.get_item(0)?.get_item(0)?;
-        return PyTuple::new(py, [graph, plan, py.None().into_bound(py), out, PyList::new(py, logical)?.into_any()]);
+        return PyTuple::new(
+            py,
+            [
+                graph,
+                plan,
+                py.None().into_bound(py),
+                out,
+                PyList::new(py, logical)?.into_any(),
+            ],
+        );
     }
 
     let params = positions_of(&layout, &["weight"])?;
@@ -191,7 +259,10 @@ pub(super) fn prepare<'py>(
 
     let held = PyList::new(
         py,
-        weights.try_iter()?.map(|w| id(&w?)).collect::<PyResult<Vec<_>>>()?,
+        weights
+            .try_iter()?
+            .map(|w| id(&w?))
+            .collect::<PyResult<Vec<_>>>()?,
     )?;
 
     let resolved = get(c, "_resolved")?;
@@ -208,7 +279,10 @@ pub(super) fn prepare<'py>(
 
             for i in r.get_item(4)?.try_iter()? {
                 let i = i?;
-                inputs.set_item(i.extract::<usize>()?, logical.get_item(i.extract::<usize>()?)?)?;
+                inputs.set_item(
+                    i.extract::<usize>()?,
+                    logical.get_item(i.extract::<usize>()?)?,
+                )?;
             }
 
             return Ok(Some(inputs));
@@ -217,7 +291,11 @@ pub(super) fn prepare<'py>(
         let pack = module(py, "lumen.tensor._C")?.getattr("_pack")?;
         let mut blocks = Vec::new();
 
-        for (packed, regions) in plan.getattr("packed")?.try_iter()?.zip(plan.getattr("interleaved")?.try_iter()?) {
+        for (packed, regions) in plan
+            .getattr("packed")?
+            .try_iter()?
+            .zip(plan.getattr("interleaved")?.try_iter()?)
+        {
             let (packed, regions) = (packed?, regions?);
             let (positions, dimension) = (packed.get_item(0)?, packed.get_item(1)?);
 
@@ -257,7 +335,13 @@ pub(super) fn prepare<'py>(
         // The weights are kept too, so no other tensor can take their ids.
         resolved.set_item(
             id(plan)?,
-            (plan, &weights, &held, inputs.call_method0("copy")?, PyList::new(py, others)?),
+            (
+                plan,
+                &weights,
+                &held,
+                inputs.call_method0("copy")?,
+                PyList::new(py, others)?,
+            ),
         )?;
 
         Ok(Some(inputs))
@@ -279,7 +363,11 @@ pub(super) fn prepare<'py>(
 
     let written: Vec<usize> = written_all.get_item(0)?.extract()?;
     let returned_count = tree_leaves(&out)?.len();
-    let donate: Vec<(usize, usize)> = written.iter().enumerate().map(|(j, &w)| (params[w], returned_count + j)).collect();
+    let donate: Vec<(usize, usize)> = written
+        .iter()
+        .enumerate()
+        .map(|(j, &w)| (params[w], returned_count + j))
+        .collect();
 
     let kwargs = PyDict::new(py);
     kwargs.set_item("donate_into", &donate)?;

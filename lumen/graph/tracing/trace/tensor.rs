@@ -43,7 +43,9 @@ fn type_of(graph: &Any<'_>, var: Var) -> PyResult<(String, Vec<usize>)> {
             let g = g.borrow();
 
             if var >= g.inner.types.len() {
-                return Err(PyValueError::new_err(format!("%{var} is not a value of this graph")));
+                return Err(PyValueError::new_err(format!(
+                    "%{var} is not a value of this graph"
+                )));
             }
 
             let ty = g.inner.type_of(var);
@@ -55,7 +57,11 @@ fn type_of(graph: &Any<'_>, var: Var) -> PyResult<(String, Vec<usize>)> {
 
 impl TracedTensor {
     /// A traced value `var` of `graph` on `device` (default: the trace's).
-    pub(crate) fn create<'py>(graph: &Any<'py>, var: Var, device: Option<Any<'py>>) -> PyResult<T<'py>> {
+    pub(crate) fn create<'py>(
+        graph: &Any<'py>,
+        var: Var,
+        device: Option<Any<'py>>,
+    ) -> PyResult<T<'py>> {
         let py = graph.py();
         let (dtype, shape) = type_of(graph, var)?;
 
@@ -208,7 +214,11 @@ impl TracedTensor {
             false => format!(", placement={}", r.placement.bind(py).str()?),
         };
 
-        Ok(format!("TracedTensor(%{var}, dtype={}, shape={}{names}{placement})", r.dtype, r::listed(&r.shape)))
+        Ok(format!(
+            "TracedTensor(%{var}, dtype={}, shape={}{names}{placement})",
+            r.dtype,
+            r::listed(&r.shape)
+        ))
     }
 
     fn __bool__(&self) -> PyResult<bool> {
@@ -235,7 +245,10 @@ impl TracedTensor {
     }
 
     fn __len__(&self) -> PyResult<usize> {
-        self.shape.first().copied().ok_or_else(|| PyTypeError::new_err("len() of a 0-d tensor"))
+        self.shape
+            .first()
+            .copied()
+            .ok_or_else(|| PyTypeError::new_err("len() of a 0-d tensor"))
     }
 
     #[pyo3(signature = (dim = None))]
@@ -244,7 +257,9 @@ impl TracedTensor {
 
         match dim {
             None => Ok(PyTuple::new(py, own)?.into_any()),
-            Some(d) => Ok(own[r::dim(&d, own.len(), &names(slf))?].into_pyobject(py)?.into_any()),
+            Some(d) => Ok(own[r::dim(&d, own.len(), &names(slf))?]
+                .into_pyobject(py)?
+                .into_any()),
         }
     }
 
@@ -253,14 +268,22 @@ impl TracedTensor {
     }
 
     #[pyo3(signature = (*names, **mapping))]
-    fn rename<'py>(slf: &T<'py>, names: Bound<'py, PyTuple>, mapping: Option<Bound<'py, PyDict>>) -> PyResult<T<'py>> {
+    fn rename<'py>(
+        slf: &T<'py>,
+        names: Bound<'py, PyTuple>,
+        mapping: Option<Bound<'py, PyDict>>,
+    ) -> PyResult<T<'py>> {
         let mapping = mapping.unwrap_or_else(|| PyDict::new(slf.py()));
         r::renamed_by(slf, "renamed", (names.into_any(), mapping.into_any()))
     }
 
     #[pyo3(signature = (*names))]
     fn refine_names<'py>(slf: &T<'py>, names: Bound<'py, PyTuple>) -> PyResult<T<'py>> {
-        r::renamed_by(slf, "refined", (names.into_any(), slf.py().None().into_bound(slf.py())))
+        r::renamed_by(
+            slf,
+            "refined",
+            (names.into_any(), slf.py().None().into_bound(slf.py())),
+        )
     }
 
     #[pyo3(signature = (*order))]
@@ -314,10 +337,13 @@ impl TracedTensor {
             return Ok(slf.clone().into_any());
         }
 
-        let replicated = py.import("lumen.tensor.placements")?.call_method1("replicated", (p.getattr("mesh")?,))?;
+        let replicated = py
+            .import("lumen.tensor.placements")?
+            .call_method1("replicated", (p.getattr("mesh")?,))?;
         let kwargs = PyDict::new(py);
         kwargs.set_item("placements", replicated.getattr("placements")?)?;
-        slf.call_method("redistribute", (), Some(&kwargs))?.call_method0("to_local")
+        slf.call_method("redistribute", (), Some(&kwargs))?
+            .call_method0("to_local")
     }
 
     fn __add__<'py>(slf: &T<'py>, o: Any<'py>) -> PyResult<Any<'py>> {
@@ -400,7 +426,11 @@ impl TracedTensor {
         operator(slf, o, "_floor_div", true)
     }
 
-    fn __richcmp__<'py>(slf: &T<'py>, o: Any<'py>, op: pyo3::basic::CompareOp) -> PyResult<Any<'py>> {
+    fn __richcmp__<'py>(
+        slf: &T<'py>,
+        o: Any<'py>,
+        op: pyo3::basic::CompareOp,
+    ) -> PyResult<Any<'py>> {
         use pyo3::basic::CompareOp::*;
 
         let name = match op {
@@ -536,12 +566,20 @@ impl TracedTensor {
     }
 
     #[pyo3(signature = (from_ = None, to = None))]
-    fn uniform_<'py>(slf: &T<'py>, from_: Option<Any<'py>>, to: Option<Any<'py>>) -> PyResult<T<'py>> {
+    fn uniform_<'py>(
+        slf: &T<'py>,
+        from_: Option<Any<'py>>,
+        to: Option<Any<'py>>,
+    ) -> PyResult<T<'py>> {
         let py = slf.py();
-        let from_ = from_.map_or_else(|| Ok(0.0f64.into_pyobject(py)?.into_any()), Ok::<_, PyErr>)?;
+        let from_ =
+            from_.map_or_else(|| Ok(0.0f64.into_pyobject(py)?.into_any()), Ok::<_, PyErr>)?;
         let to = to.map_or_else(|| Ok(1.0f64.into_pyobject(py)?.into_any()), Ok::<_, PyErr>)?;
         let random = py.import("lumen.random")?;
-        let value = random.call_method1("_uniform", (PyTuple::new(py, shape(slf))?, dtype(slf), from_, to))?;
+        let value = random.call_method1(
+            "_uniform",
+            (PyTuple::new(py, shape(slf))?, dtype(slf), from_, to),
+        )?;
         r::assign(slf, value, "uniform_")
     }
 
@@ -591,7 +629,8 @@ impl TracedTensor {
     #[pyo3(signature = (gradient = None))]
     fn backward<'py>(slf: &T<'py>, gradient: Option<Any<'py>>) -> PyResult<()> {
         let py = slf.py();
-        let trace = current(py).ok_or_else(|| PyRuntimeError::new_err("backward runs while tracing"))?;
+        let trace =
+            current(py).ok_or_else(|| PyRuntimeError::new_err("backward runs while tracing"))?;
         let (tape, leaves) = {
             let t = trace.borrow();
             (t.tape.bind(py).clone(), t.leaves.bind(py).clone())
@@ -613,7 +652,10 @@ impl TracedTensor {
 
         let gradient = r::like(r::lift(gradient)?, slf, "backward")?;
         let transforms = py.import("lumen.autograd.transforms")?;
-        let grads = transforms.call_method1("backward", (slf, gradient, PyList::new(py, tape.iter())?, &leaves))?;
+        let grads = transforms.call_method1(
+            "backward",
+            (slf, gradient, PyList::new(py, tape.iter())?, &leaves),
+        )?;
 
         for (leaf, g) in leaves.iter().zip(grads.try_iter()?) {
             let mut g = g?;
@@ -708,7 +750,11 @@ impl TracedTensor {
     }
 
     #[pyo3(signature = (start_dim = None, end_dim = None))]
-    fn flatten<'py>(slf: &T<'py>, start_dim: Option<Any<'py>>, end_dim: Option<Any<'py>>) -> PyResult<T<'py>> {
+    fn flatten<'py>(
+        slf: &T<'py>,
+        start_dim: Option<Any<'py>>,
+        end_dim: Option<Any<'py>>,
+    ) -> PyResult<T<'py>> {
         let py = slf.py();
         r::flatten(slf, &or(start_dim, 0, py), &or(end_dim, -1, py))
     }
@@ -775,7 +821,12 @@ impl TracedTensor {
         r::slice(slf, starts, limits)
     }
 
-    fn narrow<'py>(slf: &T<'py>, dim: Any<'py>, start: Any<'py>, length: usize) -> PyResult<T<'py>> {
+    fn narrow<'py>(
+        slf: &T<'py>,
+        dim: Any<'py>,
+        start: Any<'py>,
+        length: usize,
+    ) -> PyResult<T<'py>> {
         let d = r::dim(&dim, shape(slf).len(), &names(slf))?;
         r::narrow(slf, d, start, length)
     }
@@ -791,7 +842,11 @@ impl TracedTensor {
     }
 
     #[pyo3(signature = (chunks, dim = None))]
-    fn chunk<'py>(slf: &T<'py>, chunks: i64, dim: Option<Any<'py>>) -> PyResult<Bound<'py, PyTuple>> {
+    fn chunk<'py>(
+        slf: &T<'py>,
+        chunks: i64,
+        dim: Option<Any<'py>>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
         let pieces = r::chunk(slf, chunks, &or(dim, 0, slf.py()))?;
         PyTuple::new(slf.py(), pieces)
     }

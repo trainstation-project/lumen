@@ -887,10 +887,7 @@ fn dots_of_weights_computed_elementwise_merge() {
     let expected = g.run(&inputs[..4]).unwrap();
     let f32s = |t: &Tensor| t.to_dtype(DType::F32).unwrap().to_vec::<f32>();
 
-    for (e, a) in expected
-        .iter()
-        .zip(merged.run(&inputs).unwrap())
-    {
+    for (e, a) in expected.iter().zip(merged.run(&inputs).unwrap()) {
         assert_eq!(f32s(e), f32s(&a));
     }
 
@@ -1104,10 +1101,7 @@ fn dots_sharing_an_operand_merge() {
     inputs.push(block(&[&inputs[1], &inputs[2], &inputs[3]], 0));
     let expected = g.run(&inputs[..4]).unwrap();
 
-    for (e, a) in expected
-        .iter()
-        .zip(merged.run(&inputs).unwrap())
-    {
+    for (e, a) in expected.iter().zip(merged.run(&inputs).unwrap()) {
         assert_eq!(
             (e.shape(), e.to_vec::<f32>()),
             (a.shape(), a.to_vec::<f32>())
@@ -2568,7 +2562,8 @@ fn every_tiled_gemm_stores_regions_halves_and_expansions_along_rows_and_columns(
             .map(|(seed, &v)| values(DType::F32, &g.type_of(v).shape, seed as u64 + 1))
             .collect();
 
-        let expected: Vec<Vec<f32>> = g.run(&inputs)
+        let expected: Vec<Vec<f32>> = g
+            .run(&inputs)
             .unwrap()
             .iter()
             .map(|t| t.to_vec::<f32>())
@@ -2762,7 +2757,8 @@ fn every_tuned_paired_and_wide_norm_gemm_matches_the_reference() {
                 })
                 .collect();
 
-            let expected: Vec<Vec<f32>> = g.run(&inputs)
+            let expected: Vec<Vec<f32>> = g
+                .run(&inputs)
                 .unwrap()
                 .iter()
                 .map(|t| t.to_dtype(DType::F32).unwrap().to_vec::<f32>())
@@ -3078,7 +3074,8 @@ fn every_tuned_gemm_kernel_stores_every_epilogue() {
                 .map(|(seed, &v)| values(DType::F32, &g.type_of(v).shape, seed as u64 + 1))
                 .collect();
 
-            let expected: Vec<Vec<f32>> = g.run(&inputs)
+            let expected: Vec<Vec<f32>> = g
+                .run(&inputs)
                 .unwrap()
                 .iter()
                 .map(|t| t.to_vec::<f32>())
@@ -3803,7 +3800,8 @@ fn every_gemv_candidate_stores_every_epilogue() {
             })
             .collect();
 
-        let expected: Vec<Vec<f32>> = g.run(&inputs)
+        let expected: Vec<Vec<f32>> = g
+            .run(&inputs)
             .unwrap()
             .iter()
             .map(|t| t.to_dtype(DType::F32).unwrap().to_vec::<f32>())

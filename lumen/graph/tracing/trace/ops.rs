@@ -28,7 +28,12 @@ fn dot<'py>(
         )));
     }
 
-    let out = prims::dot_general(lhs, rhs, dimension_numbers, accum.into_pyobject(py)?.into_any())?;
+    let out = prims::dot_general(
+        lhs,
+        rhs,
+        dimension_numbers,
+        accum.into_pyobject(py)?.into_any(),
+    )?;
 
     match output == accum {
         true => Ok(out),
@@ -119,7 +124,10 @@ fn _as_tensor<'py>(x: Any<'py>, dtype: &str, op: &str) -> PyResult<T<'py>> {
 
 #[pyfunction]
 #[pyo3(signature = (*shapes))]
-fn _broadcast_shapes<'py>(py: Python<'py>, shapes: Vec<Vec<usize>>) -> PyResult<Bound<'py, PyTuple>> {
+fn _broadcast_shapes<'py>(
+    py: Python<'py>,
+    shapes: Vec<Vec<usize>>,
+) -> PyResult<Bound<'py, PyTuple>> {
     PyTuple::new(py, rules::broadcast_shapes(&shapes)?)
 }
 
@@ -188,12 +196,20 @@ fn _true_div<'py>(x: Any<'py>, y: Any<'py>) -> PyResult<T<'py>> {
 #[pyo3(signature = (dim, ndim, names = None))]
 fn _dim(dim: Any<'_>, ndim: usize, names: Option<Any<'_>>) -> PyResult<usize> {
     let py = dim.py();
-    rules::dim(&dim, ndim, &names.unwrap_or_else(|| py.None().into_bound(py)))
+    rules::dim(
+        &dim,
+        ndim,
+        &names.unwrap_or_else(|| py.None().into_bound(py)),
+    )
 }
 
 #[pyfunction]
 #[pyo3(signature = (dim, ndim, names = None))]
-fn _dims<'py>(dim: Any<'py>, ndim: usize, names: Option<Any<'py>>) -> PyResult<Bound<'py, PyTuple>> {
+fn _dims<'py>(
+    dim: Any<'py>,
+    ndim: usize,
+    names: Option<Any<'py>>,
+) -> PyResult<Bound<'py, PyTuple>> {
     let py = dim.py();
     let names = names.unwrap_or_else(|| py.None().into_bound(py));
     PyTuple::new(py, rules::dims(&dim, ndim, &names)?)
@@ -221,7 +237,12 @@ fn _renamed<'py>(x: T<'py>, names: Any<'py>) -> PyResult<T<'py>> {
 }
 
 #[pyfunction]
-fn _view_as<'py>(x: T<'py>, names: Any<'py>, placement: Any<'py>, shape: Vec<usize>) -> PyResult<T<'py>> {
+fn _view_as<'py>(
+    x: T<'py>,
+    names: Any<'py>,
+    placement: Any<'py>,
+    shape: Vec<usize>,
+) -> PyResult<T<'py>> {
     rules::view_as(&x, names, placement, shape)
 }
 
@@ -261,7 +282,9 @@ fn _random_bits<'py>(py: Python<'py>, shape: Vec<usize>) -> PyResult<Any<'py>> {
         let mut state = Vec::new();
 
         for _ in 0..2 {
-            let var = graph.call_method1("input", ("uint64", PyList::empty(py)))?.extract()?;
+            let var = graph
+                .call_method1("input", ("uint64", PyList::empty(py)))?
+                .extract()?;
             state.push(TracedTensor::create(&graph, var, None)?);
         }
 

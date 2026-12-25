@@ -97,7 +97,11 @@ fn replay(host: &Bound<'_, Host>, x: &Bound<'_, PyAny>) -> PyResult<Var> {
     }
 
     let recipe = x.getattr("recipe")?;
-    let (name, params, operands) = (recipe.get_item(0)?, recipe.get_item(1)?, recipe.get_item(2)?);
+    let (name, params, operands) = (
+        recipe.get_item(0)?,
+        recipe.get_item(1)?,
+        recipe.get_item(2)?,
+    );
 
     let inputs = operands
         .try_iter()?
@@ -123,7 +127,10 @@ fn value_of(host: &Bound<'_, Host>, x: &Bound<'_, PyAny>) -> PyResult<Var> {
 #[pymethods]
 impl Host {
     #[new]
-    fn new<'py>(device_graph: Bound<'py, PyAny>, device: Bound<'py, PyAny>) -> PyResult<Bound<'py, Host>> {
+    fn new<'py>(
+        device_graph: Bound<'py, PyAny>,
+        device: Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, Host>> {
         Host::create(&device_graph, &device)
     }
 
@@ -215,8 +222,13 @@ impl Host {
             .map(|x| value_of(slf, x))
             .collect::<PyResult<Vec<Var>>>()?;
 
-        let var: Var = graph.call_method1("apply", (name, inputs, params))?.extract()?;
-        let shape: Vec<usize> = graph.call_method1("type_of", (var,))?.get_item(1)?.extract()?;
+        let var: Var = graph
+            .call_method1("apply", (name, inputs, params))?
+            .extract()?;
+        let shape: Vec<usize> = graph
+            .call_method1("type_of", (var,))?
+            .get_item(1)?
+            .extract()?;
 
         if !shape.is_empty() {
             return Ok(None);

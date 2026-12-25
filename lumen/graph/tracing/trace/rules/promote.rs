@@ -73,7 +73,12 @@ pub(crate) fn common_dtype(op: &str, operands: &[Any<'_>]) -> PyResult<String> {
         .collect();
 
     let dtypes: Vec<String> = match strong.is_empty() {
-        true => tensors.iter().map(tensor::dtype).collect::<BTreeSet<_>>().into_iter().collect(),
+        true => tensors
+            .iter()
+            .map(tensor::dtype)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
         false => strong.into_iter().collect(),
     };
 
@@ -276,7 +281,11 @@ pub(crate) fn union(op: &str, named: &[T<'_>]) -> PyResult<(Vec<String>, Vec<usi
 /// union's order and broadcast over the names it lacks; the unnamed ones positionally to it), else positionally.
 pub(crate) fn broadcast<'py>(op: &str, tensors: Vec<T<'py>>) -> PyResult<Vec<T<'py>>> {
     let py = tensors[0].py();
-    let named: Vec<T<'py>> = tensors.iter().filter(|t| !names(t).is_none()).cloned().collect();
+    let named: Vec<T<'py>> = tensors
+        .iter()
+        .filter(|t| !names(t).is_none())
+        .cloned()
+        .collect();
 
     if named.len() < 2 {
         let target = broadcast_shapes(&tensors.iter().map(shape).collect::<Vec<_>>())?;
@@ -284,13 +293,23 @@ pub(crate) fn broadcast<'py>(op: &str, tensors: Vec<T<'py>>) -> PyResult<Vec<T<'
     }
 
     let (all, target) = union(op, &named)?;
-    let unnamed: Vec<Vec<usize>> = tensors.iter().filter(|t| names(t).is_none()).map(shape).collect();
+    let unnamed: Vec<Vec<usize>> = tensors
+        .iter()
+        .filter(|t| names(t).is_none())
+        .map(shape)
+        .collect();
 
     let mut shapes = vec![target.clone()];
     shapes.extend(unnamed.iter().cloned());
 
     if !broadcast_shapes(&shapes).is_ok_and(|s| s == target) {
-        let unnamed = PyList::new(py, unnamed.iter().map(|s| PyTuple::new(py, s)).collect::<PyResult<Vec<_>>>()?)?;
+        let unnamed = PyList::new(
+            py,
+            unnamed
+                .iter()
+                .map(|s| PyTuple::new(py, s))
+                .collect::<PyResult<Vec<_>>>()?,
+        )?;
 
         return Err(PyValueError::new_err(format!(
             "{op}: unnamed operands of shapes {} do not broadcast to the axes {} {}",
@@ -346,7 +365,10 @@ pub(crate) fn operands<'py>(op: &str, operands: &[Any<'py>]) -> PyResult<Vec<T<'
 
 /// Whether there are tensors among `operands` and every one is weakly typed.
 pub(crate) fn all_weak(operands: &[Any<'_>]) -> bool {
-    let tensors: Vec<_> = operands.iter().filter_map(|x| x.cast::<TracedTensor>().ok()).collect();
+    let tensors: Vec<_> = operands
+        .iter()
+        .filter_map(|x| x.cast::<TracedTensor>().ok())
+        .collect();
     !tensors.is_empty() && tensors.iter().all(|t| t.borrow().weak)
 }
 

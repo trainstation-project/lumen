@@ -1,9 +1,9 @@
-use super::free_dims;
 use super::Primitive;
+use super::free_dims;
 use crate::graph::{Graph, TensorType};
+use crate::tensor::dtype::dispatch_dtype;
 use crate::tensor::dtype::{f8e4m3b11fnuz, f8e4m3fn, f8e5m2, to_bf16, to_f16};
 use crate::tensor::for_each_index;
-use crate::tensor::dtype::dispatch_dtype;
 use crate::{DType, Device, Element, Scalar, Tensor, TensorOptions};
 
 /// A tensor's elements flattened row-major: integers and bools widened to i128, floats to f64.
@@ -29,7 +29,6 @@ pub(crate) fn from_scalars(scalars: impl Iterator<Item = Scalar>, dtype: DType) 
         )
     }
 }
-
 
 /// Evaluates every node of `graph` in order and returns the values of its outputs.
 pub(crate) fn eval_graph(graph: &Graph, inputs: Vec<Values>) -> Vec<Values> {
@@ -80,35 +79,35 @@ impl Graph {
     pub fn run(&self, inputs: &[Tensor]) -> Result<Vec<Tensor>, String> {
         let graph = self;
 
-    if inputs.len() != graph.inputs().len() {
-        return Err(format!(
-            "the graph takes {} inputs, got {}",
-            graph.inputs().len(),
-            inputs.len()
-        ));
-    }
-
-    for (&var, t) in graph.inputs().iter().zip(inputs) {
-        let ty = graph.type_of(var);
-
-        if t.dtype() != ty.dtype || t.shape() != ty.shape {
+        if inputs.len() != graph.inputs().len() {
             return Err(format!(
-                "input %{var} must be {ty}, got {}",
-                TensorType::new(t.dtype(), t.shape())
+                "the graph takes {} inputs, got {}",
+                graph.inputs().len(),
+                inputs.len()
             ));
         }
+
+        for (&var, t) in graph.inputs().iter().zip(inputs) {
+            let ty = graph.type_of(var);
+
+            if t.dtype() != ty.dtype || t.shape() != ty.shape {
+                return Err(format!(
+                    "input %{var} must be {ty}, got {}",
+                    TensorType::new(t.dtype(), t.shape())
+                ));
+            }
+        }
+
+        let outputs = eval_graph(graph, inputs.iter().map(load).collect());
+        let device = inputs.first().map_or(Device::Cpu(0), Tensor::device);
+
+        Ok(graph
+            .outputs()
+            .iter()
+            .zip(&outputs)
+            .map(|(&v, values)| store(values, graph.type_of(v), device))
+            .collect())
     }
-
-    let outputs = eval_graph(graph, inputs.iter().map(load).collect());
-    let device = inputs.first().map_or(Device::Cpu(0), Tensor::device);
-
-    Ok(graph
-        .outputs()
-        .iter()
-        .zip(&outputs)
-        .map(|(&v, values)| store(values, graph.type_of(v), device))
-        .collect())
-}
 }
 
 /// Reads a tensor's elements into `Values`.

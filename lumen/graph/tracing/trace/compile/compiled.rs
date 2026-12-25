@@ -2,7 +2,10 @@ use super::*;
 
 #[pyfunction]
 #[pyo3(signature = (fn_, device = None))]
-pub(super) fn compile<'py>(fn_: Any<'py>, device: Option<Any<'py>>) -> PyResult<Bound<'py, Compiled>> {
+pub(super) fn compile<'py>(
+    fn_: Any<'py>,
+    device: Option<Any<'py>>,
+) -> PyResult<Bound<'py, Compiled>> {
     Compiled::new(fn_, device)
 }
 
@@ -29,7 +32,10 @@ impl Compiled {
         };
 
         c.setattr("_fn", &fn_)?;
-        c.setattr("_device", device.unwrap_or_else(|| py.None().into_bound(py)))?;
+        c.setattr(
+            "_device",
+            device.unwrap_or_else(|| py.None().into_bound(py)),
+        )?;
         c.setattr("_named", named)?;
         c.setattr("_plans", PyDict::new(py))?;
         c.setattr("_latest", PyList::empty(py))?;
@@ -152,7 +158,9 @@ impl Compiled {
             ));
         }
 
-        let graph = get(slf, "_plans")?.get_item(latest.get_item(0)?)?.get_item(0)?;
+        let graph = get(slf, "_plans")?
+            .get_item(latest.get_item(0)?)?
+            .get_item(0)?;
         Ok(module(py, "lumen.viz")?
             .call_method1("program_source", (graph,))?
             .str()?
@@ -163,12 +171,17 @@ impl Compiled {
         let py = slf.py();
         let latest = get(slf, "_latest")?;
 
-        if latest.len()? == 0 || device_type(&latest.get_item(0)?.get_item(1)?)?.as_deref() == Some("meta") {
+        if latest.len()? == 0
+            || device_type(&latest.get_item(0)?.get_item(1)?)?.as_deref() == Some("meta")
+        {
             return Ok(());
         }
 
         let key = latest.get_item(0)?;
-        let entries = get(slf, "_plans")?.get_item(&key)?.get_item(6)?.cast_into::<PyList>()?;
+        let entries = get(slf, "_plans")?
+            .get_item(&key)?
+            .get_item(6)?
+            .cast_into::<PyList>()?;
         let graphs = get(slf, "_graphs")?;
 
         for e in entries.iter() {
@@ -207,7 +220,10 @@ impl Compiled {
 
         let key = latest.get_item(0)?;
         let target = key.get_item(1)?;
-        let entries = get(slf, "_plans")?.get_item(&key)?.get_item(6)?.cast_into::<PyList>()?;
+        let entries = get(slf, "_plans")?
+            .get_item(&key)?
+            .get_item(6)?
+            .cast_into::<PyList>()?;
 
         let allocated: Vec<Any<'_>> = entries
             .iter()
@@ -261,29 +277,50 @@ pub(super) fn workspace_for<'py>(plan: &Any<'py>, target: &Any<'py>) -> PyResult
 
     tensor_class(py).call_method(
         "empty",
-        (PyList::new(py, [plan.getattr("workspace_bytes")?])?, "uint8", target),
+        (
+            PyList::new(py, [plan.getattr("workspace_bytes")?])?,
+            "uint8",
+            target,
+        ),
         Some(&kwargs),
     )
 }
 
 /// `plan.run_in(workspace, inputs)` as a callable taking nothing.
-pub(super) fn runner<'py>(plan: &Any<'py>, workspace: &Any<'py>, inputs: &Any<'py>) -> PyResult<Any<'py>> {
+pub(super) fn runner<'py>(
+    plan: &Any<'py>,
+    workspace: &Any<'py>,
+    inputs: &Any<'py>,
+) -> PyResult<Any<'py>> {
     let py = plan.py();
-    let (plan, workspace, inputs) = (plan.clone().unbind(), workspace.clone().unbind(), inputs.clone().unbind());
+    let (plan, workspace, inputs) = (
+        plan.clone().unbind(),
+        workspace.clone().unbind(),
+        inputs.clone().unbind(),
+    );
 
-    let run = pyo3::types::PyCFunction::new_closure(py, None, None, move |a, _| -> PyResult<Py<PyAny>> {
-        let py = a.py();
-        Ok(plan
-            .bind(py)
-            .call_method1("run_in", (workspace.bind(py), inputs.bind(py)))?
-            .unbind())
-    })?;
+    let run = pyo3::types::PyCFunction::new_closure(
+        py,
+        None,
+        None,
+        move |a, _| -> PyResult<Py<PyAny>> {
+            let py = a.py();
+            Ok(plan
+                .bind(py)
+                .call_method1("run_in", (workspace.bind(py), inputs.bind(py)))?
+                .unbind())
+        },
+    )?;
 
     Ok(run.into_any())
 }
 
 /// A `Plan` of `graph` for `target`.
-pub(super) fn plan_of<'py>(graph: &Any<'py>, target: &Any<'py>, kwargs: &Bound<'py, PyDict>) -> PyResult<Any<'py>> {
+pub(super) fn plan_of<'py>(
+    graph: &Any<'py>,
+    target: &Any<'py>,
+    kwargs: &Bound<'py, PyDict>,
+) -> PyResult<Any<'py>> {
     module(graph.py(), "lumen.graph_compiler._C")?
         .getattr("Plan")?
         .call((graph, target), Some(kwargs))
@@ -303,7 +340,12 @@ pub(super) fn returned<'py>(value: Any<'py>, t: &Any<'py>) -> PyResult<Any<'py>>
     match placement.is_none() {
         true => Ok(value),
         false => {
-            let shape = PyList::new(t.py(), t.getattr("shape")?.try_iter()?.collect::<PyResult<Vec<_>>>()?)?;
+            let shape = PyList::new(
+                t.py(),
+                t.getattr("shape")?
+                    .try_iter()?
+                    .collect::<PyResult<Vec<_>>>()?,
+            )?;
             value.call_method1("_with_placement", (placement, shape))
         }
     }

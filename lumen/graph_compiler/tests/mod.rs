@@ -98,10 +98,7 @@ fn repeated_computations_run_once() {
 
     let inputs = [data(&[4, 8], 1), data(&[8, 16], 2)];
 
-    let (e, a) = (
-        g.run(&inputs).unwrap(),
-        out.run(&inputs).unwrap(),
-    );
+    let (e, a) = (g.run(&inputs).unwrap(), out.run(&inputs).unwrap());
 
     assert_eq!(e[0].to_vec::<f32>(), a[0].to_vec::<f32>());
 }
@@ -590,10 +587,7 @@ fn pair_swaps_become_swap_pairs() {
     );
 
     let input = [data(&[2, 8], 1)];
-    let (want, got) = (
-        g.run(&input).unwrap(),
-        rewritten.run(&input).unwrap(),
-    );
+    let (want, got) = (g.run(&input).unwrap(), rewritten.run(&input).unwrap());
 
     for (w, r) in want.iter().zip(&got) {
         assert_eq!(w.to_vec::<f32>(), r.to_vec::<f32>());

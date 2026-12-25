@@ -2,8 +2,8 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyInt, PyList, PyTuple};
 
-use crate::graph::Var;
 use crate::graph::Primitive;
+use crate::graph::Var;
 use crate::graph::ir::convert::{params_of, primitive};
 use crate::graph::ir::python::PyGraph;
 use crate::graph::tracing::trace::ops::lift;
@@ -76,7 +76,11 @@ impl<'py> Op<'_, 'py> {
 }
 
 /// `out`, `op`'s result on `operands`, named by the primitive's rule (`Primitive::names`) when an operand has names.
-fn named<'py>(out: Bound<'py, PyAny>, op: &Op<'_, 'py>, operands: &[Bound<'py, PyAny>]) -> PyResult<Bound<'py, PyAny>> {
+fn named<'py>(
+    out: Bound<'py, PyAny>,
+    op: &Op<'_, 'py>,
+    operands: &[Bound<'py, PyAny>],
+) -> PyResult<Bound<'py, PyAny>> {
     let mut names = Vec::with_capacity(operands.len());
 
     for x in operands {
@@ -121,7 +125,11 @@ fn on_cpu(d: &Bound<'_, PyAny>) -> PyResult<bool> {
 
 /// `op` of `operands` recorded in the graph being traced (`bind`); its result named from the operands' names, placed
 /// on sharded operands, and run on the host graph when it is scalar work.
-pub(crate) fn bound<'py>(py: Python<'py>, op: Op<'_, 'py>, operands: Vec<Bound<'py, PyAny>>) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn bound<'py>(
+    py: Python<'py>,
+    op: Op<'_, 'py>,
+    operands: Vec<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
     let graph = current_graph(py)?;
     let name = op.name().to_string();
 
@@ -138,8 +146,10 @@ pub(crate) fn bound<'py>(py: Python<'py>, op: Op<'_, 'py>, operands: Vec<Bound<'
 
     if placed {
         let sharding = py.import("lumen.graph.propagation.sharding")?;
-        let out =
-            sharding.call_method1("propagate", (&name, PyList::new(py, &operands)?, op.params(py)?))?;
+        let out = sharding.call_method1(
+            "propagate",
+            (&name, PyList::new(py, &operands)?, op.params(py)?),
+        )?;
         return named(out, &op, &operands);
     }
 
@@ -147,7 +157,8 @@ pub(crate) fn bound<'py>(py: Python<'py>, op: Op<'_, 'py>, operands: Vec<Bound<'
     let host = current(py).and_then(|t| t.borrow().host(py));
 
     if let Some(host) = host {
-        let out = host.call_method1("bind", (&name, PyList::new(py, &operands)?, op.params(py)?))?;
+        let out =
+            host.call_method1("bind", (&name, PyList::new(py, &operands)?, op.params(py)?))?;
 
         if !out.is_none() {
             let same = operands.len() == 1
@@ -339,7 +350,10 @@ operands_only! {
 }
 
 #[pyfunction]
-pub(crate) fn cast<'py>(x: Bound<'py, PyAny>, new_dtype: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn cast<'py>(
+    x: Bound<'py, PyAny>,
+    new_dtype: Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
     call(x.py(), "cast", vec![x], &[("new_dtype", new_dtype)])
 }
 
@@ -359,7 +373,10 @@ pub(crate) fn reduce_sum<'py>(
 }
 
 #[pyfunction]
-pub(crate) fn reduce_max<'py>(x: Bound<'py, PyAny>, axes: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn reduce_max<'py>(
+    x: Bound<'py, PyAny>,
+    axes: Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
     let axes = tuple(&axes)?.into_any();
     call(x.py(), "reduce_max", vec![x], &[("axes", axes)])
 }
@@ -428,7 +445,10 @@ pub(crate) fn all_reduce<'py>(
 }
 
 #[pyfunction]
-pub(crate) fn all_gather<'py>(x: Bound<'py, PyAny>, ranks: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn all_gather<'py>(
+    x: Bound<'py, PyAny>,
+    ranks: Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
     let ranks = tuple(&ranks)?.into_any();
     call(x.py(), "all_gather", vec![x], &[("ranks", ranks)])
 }
@@ -449,7 +469,10 @@ pub(crate) fn reduce_scatter<'py>(
 }
 
 #[pyfunction]
-pub(crate) fn all_to_all<'py>(x: Bound<'py, PyAny>, ranks: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn all_to_all<'py>(
+    x: Bound<'py, PyAny>,
+    ranks: Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
     let ranks = tuple(&ranks)?.into_any();
     call(x.py(), "all_to_all", vec![x], &[("ranks", ranks)])
 }
@@ -554,7 +577,10 @@ pub(crate) fn recv<'py>(
 }
 
 #[pyfunction]
-pub(crate) fn reshape<'py>(x: Bound<'py, PyAny>, new_sizes: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn reshape<'py>(
+    x: Bound<'py, PyAny>,
+    new_sizes: Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
     let new_sizes = tuple(&new_sizes)?.into_any();
     call(x.py(), "reshape", vec![x], &[("new_sizes", new_sizes)])
 }

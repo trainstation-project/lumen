@@ -145,7 +145,9 @@ pub(super) fn trace<'py>(
             Some(h) => h.borrow().graph.bind(py).clone(),
         };
 
-        let var: Var = owner.call_method1("input", (&dtype, PyList::empty(py)))?.extract()?;
+        let var: Var = owner
+            .call_method1("input", (&dtype, PyList::empty(py)))?
+            .extract()?;
         let t = TracedTensor::create(&owner, var, Some(device.clone()))?;
         t.borrow_mut().weak = true;
         inputs.set_item(slot, &t)?;
@@ -171,17 +173,27 @@ pub(super) fn trace<'py>(
 
     // The graph input of weight `t`, named as `t` (a weight in two fields may be named otherwise in each).
     let by_id = weights_by_id.clone().unbind();
-    let weight = pyo3::types::PyCFunction::new_closure(py, None, None, move |a, _| -> PyResult<Py<PyAny>> {
-        let py = a.py();
-        let t = a.get_item(0)?;
-        let w = by_id.bind(py).get_item(t.getattr("storage_id")?)?.unwrap_or_else(|| t.clone());
+    let weight = pyo3::types::PyCFunction::new_closure(
+        py,
+        None,
+        None,
+        move |a, _| -> PyResult<Py<PyAny>> {
+            let py = a.py();
+            let t = a.get_item(0)?;
+            let w = by_id
+                .bind(py)
+                .get_item(t.getattr("storage_id")?)?
+                .unwrap_or_else(|| t.clone());
 
-        if w.is(&t) || w.getattr("names")?.eq(t.getattr("names")?)? {
-            return Ok(w.unbind());
-        }
+            if w.is(&t) || w.getattr("names")?.eq(t.getattr("names")?)? {
+                return Ok(w.unbind());
+            }
 
-        Ok(renamed(w.cast::<TracedTensor>()?, t.getattr("names")?)?.into_any().unbind())
-    })?;
+            Ok(renamed(w.cast::<TracedTensor>()?, t.getattr("names")?)?
+                .into_any()
+                .unbind())
+        },
+    )?;
 
     let mut mapped = Vec::with_capacity(traced.len());
 
@@ -193,13 +205,18 @@ pub(super) fn trace<'py>(
 
         // Argument `i`'s runtime scalars swapped for their graph inputs.
         let scalars = inputs.clone().unbind();
-        let scalar = pyo3::types::PyCFunction::new_closure(py, None, None, move |a, _| -> PyResult<Py<PyAny>> {
-            let py = a.py();
-            let (path, v) = (a.get_item(0)?, a.get_item(1)?);
-            let slot = PyTuple::new(py, [i.into_pyobject(py)?.into_any(), path])?;
+        let scalar = pyo3::types::PyCFunction::new_closure(
+            py,
+            None,
+            None,
+            move |a, _| -> PyResult<Py<PyAny>> {
+                let py = a.py();
+                let (path, v) = (a.get_item(0)?, a.get_item(1)?);
+                let slot = PyTuple::new(py, [i.into_pyobject(py)?.into_any(), path])?;
 
-            Ok(scalars.bind(py).get_item(slot)?.unwrap_or(v).unbind())
-        })?;
+                Ok(scalars.bind(py).get_item(slot)?.unwrap_or(v).unbind())
+            },
+        )?;
 
         mapped.push(nn.call_method1("map_tensors", (a, &weight, scalar))?);
     }
@@ -304,7 +321,9 @@ pub(super) fn trace<'py>(
                 None => out,
                 Some(h) => tree_map(&out, &mut |o| {
                     if h.call_method1("owns", (&o,))?.is_truthy()? {
-                        let imported = h.call_method1("imported", (&o,))?.cast_into::<TracedTensor>()?;
+                        let imported = h
+                            .call_method1("imported", (&o,))?
+                            .cast_into::<TracedTensor>()?;
                         return Ok(renamed(&imported, o.getattr("names")?)?.into_any());
                     }
 
@@ -375,7 +394,10 @@ pub(super) fn trace<'py>(
 
     for (k, (sid, _)) in weights_by_id.iter().enumerate() {
         let now = var_of(&weight_values[k])?;
-        let before: Var = assigned.get_item(sid)?.expect("an assigned weight").extract()?;
+        let before: Var = assigned
+            .get_item(sid)?
+            .expect("an assigned weight")
+            .extract()?;
 
         if now != before {
             written.push(k);
@@ -508,8 +530,10 @@ pub(super) fn trace<'py>(
     if !grads.is_empty() && pruned {
         warnings.call_method1(
             "warn",
-            ("backward() computed gradients the compiled function does not use: it is pruned. \
-              Return them (x.grad, [p.grad for p in model.parameters()]) or use them (opt.step())",),
+            (
+                "backward() computed gradients the compiled function does not use: it is pruned. \
+              Return them (x.grad, [p.grad for p in model.parameters()]) or use them (opt.step())",
+            ),
         )?;
     }
 
@@ -517,12 +541,19 @@ pub(super) fn trace<'py>(
 
     for w in graph.call_method0("precision_warnings")?.try_iter()? {
         let (var, cast, mut message): (Any<'py>, Any<'py>, String) = w?.extract()?;
-        let (at, cast_at) = (renumbered_sources.get_item(var)?, renumbered_sources.get_item(cast)?);
+        let (at, cast_at) = (
+            renumbered_sources.get_item(var)?,
+            renumbered_sources.get_item(cast)?,
+        );
 
         if let Some(c) = &cast_at
             && at.as_ref().is_none_or(|a| !a.eq(c).unwrap_or(false))
         {
-            message += &format!(" (cast at {}:{})", c.get_item(0)?.str()?, c.get_item(1)?.str()?);
+            message += &format!(
+                " (cast at {}:{})",
+                c.get_item(0)?.str()?,
+                c.get_item(1)?.str()?
+            );
         }
 
         match at {
@@ -639,7 +670,14 @@ pub(super) fn settled<'py>(
     let py = fn_.py();
 
     loop {
-        let result = match trace(fn_, args, device, &runtime(dynamic.as_any())?, portable, split) {
+        let result = match trace(
+            fn_,
+            args,
+            device,
+            &runtime(dynamic.as_any())?,
+            portable,
+            split,
+        ) {
             Ok(r) => r,
             Err(e) if e.is_instance_of::<PyException>(py) => {
                 let mut floats = Vec::new();
@@ -742,5 +780,7 @@ pub(super) fn settled_py<'py>(
     split: bool,
 ) -> PyResult<Bound<'py, PyTuple>> {
     let args: Vec<Any<'py>> = args.try_iter()?.collect::<PyResult<_>>()?;
-    settled(&fn_, &args, &device, &dynamic, &pinned, &proven, portable, split)
+    settled(
+        &fn_, &args, &device, &dynamic, &pinned, &proven, portable, split,
+    )
 }

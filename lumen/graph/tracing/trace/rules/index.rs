@@ -1,4 +1,6 @@
-use pyo3::exceptions::{PyIndexError, PyNotImplementedError, PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{
+    PyIndexError, PyNotImplementedError, PyRuntimeError, PyTypeError, PyValueError,
+};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyInt, PyList, PySlice, PyTuple};
 
@@ -41,11 +43,16 @@ pub(crate) fn index<'py>(x: &T<'py>, key: Any<'py>) -> PyResult<T<'py>> {
     let ellipses: Vec<usize> = (0..key.len()).filter(|&i| key[i].is(&ellipsis)).collect();
 
     if ellipses.len() > 1 {
-        return Err(PyIndexError::new_err("an index can only have a single ellipsis ('...')"));
+        return Err(PyIndexError::new_err(
+            "an index can only have a single ellipsis ('...')",
+        ));
     }
 
     if key.len() - ellipses.len() > own.len() {
-        return Err(PyIndexError::new_err(format!("too many indices for tensor of dimension {}", own.len())));
+        return Err(PyIndexError::new_err(format!(
+            "too many indices for tensor of dimension {}",
+            own.len()
+        )));
     }
 
     // Expand the one `...` into full slices so the key has one entry per dimension.
@@ -66,7 +73,9 @@ pub(crate) fn index<'py>(x: &T<'py>, key: Any<'py>) -> PyResult<T<'py>> {
             let i = s.indices(n as isize)?;
 
             if i.step != 1 {
-                return Err(PyNotImplementedError::new_err("slices with steps other than 1 are not supported"));
+                return Err(PyNotImplementedError::new_err(
+                    "slices with steps other than 1 are not supported",
+                ));
             }
 
             let (start, limit) = (i.start as usize, i.start.max(i.stop) as usize);
@@ -189,7 +198,12 @@ fn by_name<'py>(x: &T<'py>, selection: &Bound<'py, PyDict>) -> PyResult<T<'py>> 
 }
 
 /// The `length` elements of dimension `d` of `x` from `start`: an int, or a 0-d integer tensor read when it runs.
-pub(crate) fn narrow<'py>(x: &T<'py>, d: usize, start: Any<'py>, length: usize) -> PyResult<T<'py>> {
+pub(crate) fn narrow<'py>(
+    x: &T<'py>,
+    d: usize,
+    start: Any<'py>,
+    length: usize,
+) -> PyResult<T<'py>> {
     let py = x.py();
     let own = shape(x);
     let n = own[d];
@@ -236,7 +250,11 @@ pub(crate) fn narrow<'py>(x: &T<'py>, d: usize, start: Any<'py>, length: usize) 
 
 /// Pieces of `x` along `dim`: of `split_size_or_sections` elements each (the last may be smaller), or of the given
 /// sizes.
-pub(crate) fn split<'py>(x: &T<'py>, split_size_or_sections: &Any<'py>, dim: &Any<'py>) -> PyResult<Vec<T<'py>>> {
+pub(crate) fn split<'py>(
+    x: &T<'py>,
+    split_size_or_sections: &Any<'py>,
+    dim: &Any<'py>,
+) -> PyResult<Vec<T<'py>>> {
     let py = x.py();
     let own = shape(x);
     let d = self::dim(dim, own.len(), &names(x))?;
@@ -252,7 +270,10 @@ pub(crate) fn split<'py>(x: &T<'py>, split_size_or_sections: &Any<'py>, dim: &An
                 )));
             }
 
-            let sizes: Vec<i64> = (0..n).step_by(size as usize).map(|s| size.min(n - s)).collect();
+            let sizes: Vec<i64> = (0..n)
+                .step_by(size as usize)
+                .map(|s| size.min(n - s))
+                .collect();
 
             match sizes.is_empty() {
                 true => vec![0],
@@ -276,7 +297,12 @@ pub(crate) fn split<'py>(x: &T<'py>, split_size_or_sections: &Any<'py>, dim: &An
     let mut start = 0i64;
 
     for size in sizes {
-        pieces.push(narrow(x, d, start.into_pyobject(py)?.into_any(), size as usize)?);
+        pieces.push(narrow(
+            x,
+            d,
+            start.into_pyobject(py)?.into_any(),
+            size as usize,
+        )?);
         start += size;
     }
 

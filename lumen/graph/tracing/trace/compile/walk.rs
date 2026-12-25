@@ -86,7 +86,11 @@ pub(super) fn walk<'py>(py: Python<'py>, args: &[Any<'py>]) -> PyResult<Bound<'p
 
 /// What a plan for walked arguments depends on: their `structure` and each scalar's type when `runtime`, else its
 /// value.
-pub(super) fn keyed<'py>(structure: &Any<'py>, slots: &Any<'py>, runtime: &Any<'py>) -> PyResult<Bound<'py, PyTuple>> {
+pub(super) fn keyed<'py>(
+    structure: &Any<'py>,
+    slots: &Any<'py>,
+    runtime: &Any<'py>,
+) -> PyResult<Bound<'py, PyTuple>> {
     let py = structure.py();
     let mut scalars = Vec::new();
 
@@ -95,10 +99,26 @@ pub(super) fn keyed<'py>(structure: &Any<'py>, slots: &Any<'py>, runtime: &Any<'
         let (slot, v) = (s.get_item(0)?, s.get_item(1)?);
 
         scalars.push(match runtime.call1((&slot, &v))?.is_truthy()? {
-            true => PyTuple::new(py, ["scalar".into_pyobject(py)?.into_any(), type_of(&v).into_any()])?,
-            false => PyTuple::new(py, ["static".into_pyobject(py)?.into_any(), type_of(&v).into_any(), v])?,
+            true => PyTuple::new(
+                py,
+                [
+                    "scalar".into_pyobject(py)?.into_any(),
+                    type_of(&v).into_any(),
+                ],
+            )?,
+            false => PyTuple::new(
+                py,
+                [
+                    "static".into_pyobject(py)?.into_any(),
+                    type_of(&v).into_any(),
+                    v,
+                ],
+            )?,
         });
     }
 
-    PyTuple::new(py, [structure.clone(), PyTuple::new(py, scalars)?.into_any()])
+    PyTuple::new(
+        py,
+        [structure.clone(), PyTuple::new(py, scalars)?.into_any()],
+    )
 }
