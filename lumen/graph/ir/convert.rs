@@ -208,7 +208,7 @@ pub(crate) fn primitive(name: &str, params: &Bound<'_, PyDict>) -> PyResult<Prim
 }
 
 /// The primitive's parameters as a Python dict, the inverse of `primitive`; empty for parameterless ones.
-fn params_of<'py>(py: Python<'py>, p: &Primitive) -> PyResult<Bound<'py, PyDict>> {
+pub(crate) fn params_of<'py>(py: Python<'py>, p: &Primitive) -> PyResult<Bound<'py, PyDict>> {
     use Primitive::*;
     let d = PyDict::new(py);
     let dtype = |t: &crate::DType| dtype_name(*t);

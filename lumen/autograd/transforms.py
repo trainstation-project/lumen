@@ -1,17 +1,8 @@
 import functools
 
-# ``rules`` is imported for its side effect of registering every primitive's rules.
-from lumen.autograd import attention, cross_entropy, dots, rms_norm, rules
-from lumen.autograd.core import (
-    UndefinedPrimal,
-    _accumulate,
-    _full,
-    _is_float,
-    _value,
-    primitive_jvps,
-    primitive_transposes,
-)
-from lumen.autograd.function import _FUNCTION, _function_jvp, _function_transpose
+# The tape rewrites run before linearizing; ``_C`` holds every primitive's rules and the transforms' loops.
+from lumen.autograd import _C, attention, cross_entropy, dots, rms_norm
+from lumen.autograd.core import _full, _is_float, _value
 from lumen.graph.propagation import gradients
 from lumen.graph.tracing import prims, tracer
 from lumen.graph.tracing.tracer import TracedTensor
@@ -26,48 +17,6 @@ def _record(fn, *args):
         return fn(*args), tape
     finally:
         tracer._TAPES.pop()
-
-
-def _jvp_tape(tape, tangents, linearizing=False):
-    """Each node of ``tape``'s JVP rule, given ``tangents`` (var -> its
-    tangent's var), which it extends with theirs. ``linearizing``: a
-    :class:`Function`'s tangents are placeholders, outputs of one linear
-    node its ``backward`` transposes."""
-
-    graph = tracer.current_graph()
-    base = list(tracer._SCOPES[-1])
-
-    for name, inputs, params, out in tape:
-        # A Function node's tangents belong to the scope of its first output.
-        forward = out[0] if name == _FUNCTION else out
-        scope = tracer._backward_scope(forward, base) if linearizing else base
-        with tracer._scope(scope):
-            _jvp_node(graph, name, inputs, params, out, tangents, linearizing)
-
-
-def _jvp_node(graph, name, inputs, params, out, tangents, linearizing):
-    """One node of :func:`_jvp_tape`: its tangent, into ``tangents``."""
-    ts = [tangents.get(v) for v in inputs]
-
-    if name == _FUNCTION:
-        if any(t is not None for t in ts):
-            _function_jvp(params, ts, out, tangents, linearizing)
-        return
-
-    if all(t is None for t in ts) or not _is_float(graph.type_of(out)[0]):
-        return
-
-    primitive = getattr(prims, name, None)
-    if name == "custom_call":
-        raise NotImplementedError(f"custom op {params['op']} is not differentiable: its function is opaque")
-    if primitive not in primitive_jvps:
-        raise NotImplementedError(f"{name} has no JVP rule")
-
-    ts = [_value(t) if t is not None else None for t in ts]
-
-    t = primitive_jvps[primitive]([_value(v) for v in inputs], ts, _value(out), **params)
-    if t is not None:
-        tangents[out] = t.var
 
 
 def _check(fn_name, args):
@@ -107,7 +56,7 @@ def jvp(fn, primals, tangents):
         if _is_float(p.dtype):
             tangent[p.var] = gradients.tangent(t, p).var
 
-    _jvp_tape(tape, tangent)
+    tangent = _C.jvp(tracer.current_graph(), tape, tangent)
 
     def tangent_of(o):
         """Output ``o``'s tangent, zeros if it has none, named and placed as ``o``."""
@@ -140,16 +89,8 @@ def _linearize_tape(tape, leaves):
     tape = dots.substitute(cross_entropy.substitute(rms_norm.substitute(attention.substitute(tape))), leaves)
     # Each float leaf's seed is a zero placeholder whose var marks the start of the linear program.
     seeds = {p.var: _full(p, 0).var for p in leaves if _is_float(p.dtype)}
-    tangents = dict(seeds)
-    _, lin_tape = _record(_jvp_tape, tape, tangents, True)
-    linear_vars = set(seeds.values())
-    linear = []
-    # Keep only nodes reachable from the seeds: the rest are primal computation.
-    for node in lin_tape:
-        if any(v in linear_vars for v in node[1]):
-            linear_vars.update(node[3] if node[0] == _FUNCTION else [node[3]])
-            linear.append(node)
-    return seeds, linear, linear_vars, tangents
+    linear, tangents = _C.linearize(tracer.current_graph(), tape, seeds)
+    return seeds, linear, linear, tangents
 
 
 def backward(out, ct, tape, leaves):
@@ -168,38 +109,11 @@ def backward(out, ct, tape, leaves):
 
 
 def backward_pass(linear, linear_vars, cts):
-    """The cotangents of the linear program ``linear`` (nodes in order):
+    """The cotangents of the linear program ``linear`` (``linearize``'s):
     ``cts`` (var -> cotangent) of its outputs, extended to its inputs',
     each node's transpose rule applied in reverse order (JAX's
     ``ad.backward_pass``)."""
-    graph = tracer.current_graph()
-    base = list(tracer._SCOPES[-1])
-    with tracer._gradients():
-        for name, inputs, params, out in reversed(linear):
-            made = tracer._SCOPE_OF[-1].get(out[0] if name == _FUNCTION else out)
-            with tracer._scope(list(made) if made else base):
-                _transpose_node(graph, name, inputs, params, out, linear_vars, cts)
-    return cts
-
-
-def _transpose_node(graph, name, inputs, params, out, linear_vars, cts):
-    """One node of :func:`backward_pass`: its operands' cotangents, into
-    ``cts``."""
-    if name == _FUNCTION:
-        _function_transpose(params, out, cts)
-        return
-    ct = cts.pop(out, None)
-    if ct is None:
-        return
-    operands = [
-        UndefinedPrimal(graph.type_of(v)[1], graph.type_of(v)[0], v) if v in linear_vars else _value(v) for v in inputs
-    ]
-    primitive = getattr(prims, name, None)
-    if primitive not in primitive_transposes:
-        raise NotImplementedError(f"{name} has no transpose rule")
-    for v, c in zip(inputs, primitive_transposes[primitive](_value(ct), *operands, **params)):
-        if c is not None and v in linear_vars:
-            _accumulate(cts, v, c)
+    return _C.backward_pass(tracer.current_graph(), linear, cts)
 
 
 def vjp(fn, *primals):

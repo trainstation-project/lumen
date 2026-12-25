@@ -14,6 +14,7 @@ pub const LIBRARY_NAME: &str = library_name!();
 
 pub mod allocator;
 #[cfg_attr(not(lumen_mps_linked), allow(dead_code))]
+pub(crate) mod autograd;
 pub(crate) mod autotune;
 pub(crate) mod codegen;
 mod config;

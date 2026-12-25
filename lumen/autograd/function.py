@@ -97,33 +97,34 @@ def _replicated(cls, sharded, args, kwargs):
     return place(out) if isinstance(out, TracedTensor) else type(out)(map(place, out))
 
 
-def _function_jvp(params, ts, outs, tangents, linearizing):
-    """A Function's tangents (into ``tangents``): placeholders, outputs of
-    one linear node ``backward`` transposes, when ``linearizing``; else its
-    ``jvp``'s."""
-
+def _arg_tangents(params, ts):
+    """Each argument's tangent among ``ts`` (one per tensor argument, in order), None for one that isn't a tensor."""
     by_arg = iter(ts)
-    arg_tangents = [next(by_arg) if isinstance(v, TracedTensor) else None for _, v in params["entries"]]
+    return [next(by_arg) if isinstance(v, TracedTensor) else None for _, v in params["entries"]]
 
-    if linearizing:
-        placeholders = tuple(_full(_value(o), 0).var for o in outs)
-        node = dict(params, tangents=arg_tangents)
-        tracer._TAPES[-1].append((_FUNCTION, [t for t in arg_tangents if t is not None], node, placeholders))
-        tangents.update(zip(outs, placeholders))
-    else:
-        fn, n = params["function"], params["nargs"]
-        ts = [_value(t) if t is not None else None for t in arg_tangents]
-        names = [k for k, _ in params["entries"][n:]]
 
-        out = fn.jvp(params["ctx"], *ts[:n], **dict(zip(names, ts[n:])))
-        out = (out,) if isinstance(out, TracedTensor) else tuple(out)
+def _linear_params(params, ts):
+    """A Function's linear node, for linearizing: its params with each argument's tangent added (``tangents``,
+    for ``backward`` to transpose into), and its inputs, the tangents given."""
+    tangents = _arg_tangents(params, ts)
+    return dict(params, tangents=tangents), [t for t in tangents if t is not None]
 
-        if len(out) != len(outs):
-            raise ValueError(f"{fn.__name__}.jvp returned {len(out)} tangents for {len(outs)} outputs")
-        for o, t in zip(outs, out):
-            if t is not None:
-                _check_type(fn.__name__ + ".jvp", t, o)
-                tangents[o] = t.var
+
+def _function_jvp(params, ts, outs):
+    """A Function's ``jvp`` given its tensor arguments' tangents ``ts``: each output's tangent var (None for none)."""
+    fn, n = params["function"], params["nargs"]
+    ts = [_value(t) if t is not None else None for t in _arg_tangents(params, ts)]
+    names = [k for k, _ in params["entries"][n:]]
+
+    out = fn.jvp(params["ctx"], *ts[:n], **dict(zip(names, ts[n:])))
+    out = (out,) if isinstance(out, TracedTensor) else tuple(out)
+
+    if len(out) != len(outs):
+        raise ValueError(f"{fn.__name__}.jvp returned {len(out)} tangents for {len(outs)} outputs")
+    for o, t in zip(outs, out):
+        if t is not None:
+            _check_type(fn.__name__ + ".jvp", t, o)
+    return [None if t is None else t.var for t in out]
 
 
 def _function_transpose(params, outs, cts):
