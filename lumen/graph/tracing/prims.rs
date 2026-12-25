@@ -1,20 +1,13 @@
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyDict, PyInt, PyList, PyTuple};
 
 use crate::graph::Var;
 use crate::graph::ir::convert::primitive;
 use crate::graph::ir::python::PyGraph;
+use crate::graph::tracing::trace::ops::lift;
+use crate::graph::tracing::trace::tensor::TracedTensor;
 use crate::graph::tracing::trace::{current, current_graph, record};
-
-static TRACER: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
-
-fn tracer(py: Python<'_>) -> PyResult<&Bound<'_, PyModule>> {
-    TRACER
-        .get_or_try_init(py, || Ok(py.import("lumen.graph.tracing.tracer")?.unbind()))
-        .map(|m| m.bind(py))
-}
 
 /// Attribute `name` of `x`, None when `x` lacks it or it is None (Python's `getattr(x, name, None)`).
 fn attr<'py>(x: &Bound<'py, PyAny>, name: &str) -> PyResult<Option<Bound<'py, PyAny>>> {
@@ -95,13 +88,11 @@ fn bound<'py>(
     operands: Vec<Bound<'py, PyAny>>,
     params: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let tracer = tracer(py)?;
     let graph = current_graph(py)?;
-    let lift = tracer.getattr("_lift")?;
 
     let mut operands = operands
-        .iter()
-        .map(|x| lift.call1((x,)))
+        .into_iter()
+        .map(lift)
         .collect::<PyResult<Vec<_>>>()?;
 
     let mut placed = false;
@@ -139,10 +130,13 @@ fn bound<'py>(
         }
     }
 
-    let traced = tracer.getattr("TracedTensor")?;
-
     for x in &operands {
-        if !x.is_instance(&traced)? || !x.getattr("graph")?.is(&graph) {
+        let ours = match x.cast::<TracedTensor>() {
+            Ok(t) => t.borrow().graph.bind(py).is(&graph),
+            Err(_) => false,
+        };
+
+        if !ours {
             if let Some(reason) = x.getattr_opt("_not_an_operand")? {
                 return Err(PyTypeError::new_err(reason.call1((name,))?.unbind()));
             }
@@ -172,7 +166,7 @@ fn bound<'py>(
     };
 
     record(py, name, &inputs, params, var)?;
-    let out = traced.call1((&graph, var))?;
+    let out = TracedTensor::create(&graph, var, None)?.into_any();
 
     // A unary op keeps a weak (Python-scalar) operand weak only when its type is unchanged.
     let weak = operands.len() == 1
@@ -226,7 +220,7 @@ fn call<'py>(
 
 #[pyfunction]
 #[pyo3(signature = (name, *operands, **params))]
-fn bind<'py>(
+pub(crate) fn bind<'py>(
     py: Python<'py>,
     name: &str,
     operands: &Bound<'py, PyTuple>,
@@ -244,7 +238,7 @@ macro_rules! operands_only {
     ($($f:ident($($x:ident),+) => $name:literal;)*) => {
         $(
             #[pyfunction]
-            fn $f<'py>($($x: Bound<'py, PyAny>),+) -> PyResult<Bound<'py, PyAny>> {
+            pub(crate) fn $f<'py>($($x: Bound<'py, PyAny>),+) -> PyResult<Bound<'py, PyAny>> {
                 let operands = vec![$($x),+];
                 call(operands[0].py(), $name, operands, &[])
             }
@@ -318,12 +312,12 @@ operands_only! {
 }
 
 #[pyfunction]
-fn cast<'py>(x: Bound<'py, PyAny>, new_dtype: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn cast<'py>(x: Bound<'py, PyAny>, new_dtype: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     call(x.py(), "cast", vec![x], &[("new_dtype", new_dtype)])
 }
 
 #[pyfunction]
-fn reduce_sum<'py>(
+pub(crate) fn reduce_sum<'py>(
     x: Bound<'py, PyAny>,
     axes: Bound<'py, PyAny>,
     accum_dtype: Bound<'py, PyAny>,
@@ -338,13 +332,13 @@ fn reduce_sum<'py>(
 }
 
 #[pyfunction]
-fn reduce_max<'py>(x: Bound<'py, PyAny>, axes: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn reduce_max<'py>(x: Bound<'py, PyAny>, axes: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let axes = tuple(&axes)?.into_any();
     call(x.py(), "reduce_max", vec![x], &[("axes", axes)])
 }
 
 #[pyfunction]
-fn cumsum<'py>(
+pub(crate) fn cumsum<'py>(
     x: Bound<'py, PyAny>,
     axis: Bound<'py, PyAny>,
     reverse: Bound<'py, PyAny>,
@@ -367,7 +361,7 @@ fn cumsum<'py>(
 }
 
 #[pyfunction]
-fn dot_general<'py>(
+pub(crate) fn dot_general<'py>(
     lhs: Bound<'py, PyAny>,
     rhs: Bound<'py, PyAny>,
     dimension_numbers: Bound<'py, PyAny>,
@@ -392,7 +386,7 @@ fn dot_general<'py>(
 }
 
 #[pyfunction]
-fn all_reduce<'py>(
+pub(crate) fn all_reduce<'py>(
     x: Bound<'py, PyAny>,
     op: Bound<'py, PyAny>,
     ranks: Bound<'py, PyAny>,
@@ -407,13 +401,13 @@ fn all_reduce<'py>(
 }
 
 #[pyfunction]
-fn all_gather<'py>(x: Bound<'py, PyAny>, ranks: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn all_gather<'py>(x: Bound<'py, PyAny>, ranks: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let ranks = tuple(&ranks)?.into_any();
     call(x.py(), "all_gather", vec![x], &[("ranks", ranks)])
 }
 
 #[pyfunction]
-fn reduce_scatter<'py>(
+pub(crate) fn reduce_scatter<'py>(
     x: Bound<'py, PyAny>,
     op: Bound<'py, PyAny>,
     ranks: Bound<'py, PyAny>,
@@ -428,13 +422,13 @@ fn reduce_scatter<'py>(
 }
 
 #[pyfunction]
-fn all_to_all<'py>(x: Bound<'py, PyAny>, ranks: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn all_to_all<'py>(x: Bound<'py, PyAny>, ranks: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let ranks = tuple(&ranks)?.into_any();
     call(x.py(), "all_to_all", vec![x], &[("ranks", ranks)])
 }
 
 #[pyfunction]
-fn broadcast<'py>(
+pub(crate) fn broadcast<'py>(
     x: Bound<'py, PyAny>,
     root: Bound<'py, PyAny>,
     ranks: Bound<'py, PyAny>,
@@ -449,7 +443,7 @@ fn broadcast<'py>(
 }
 
 #[pyfunction]
-fn reduce<'py>(
+pub(crate) fn reduce<'py>(
     x: Bound<'py, PyAny>,
     op: Bound<'py, PyAny>,
     root: Bound<'py, PyAny>,
@@ -465,7 +459,7 @@ fn reduce<'py>(
 }
 
 #[pyfunction]
-fn gather_to<'py>(
+pub(crate) fn gather_to<'py>(
     x: Bound<'py, PyAny>,
     root: Bound<'py, PyAny>,
     ranks: Bound<'py, PyAny>,
@@ -480,7 +474,7 @@ fn gather_to<'py>(
 }
 
 #[pyfunction]
-fn scatter_from<'py>(
+pub(crate) fn scatter_from<'py>(
     x: Bound<'py, PyAny>,
     root: Bound<'py, PyAny>,
     ranks: Bound<'py, PyAny>,
@@ -495,7 +489,7 @@ fn scatter_from<'py>(
 }
 
 #[pyfunction]
-fn send<'py>(
+pub(crate) fn send<'py>(
     x: Bound<'py, PyAny>,
     peer: Bound<'py, PyAny>,
     ranks: Bound<'py, PyAny>,
@@ -505,7 +499,7 @@ fn send<'py>(
 }
 
 #[pyfunction]
-fn recv<'py>(
+pub(crate) fn recv<'py>(
     shape: Bound<'py, PyAny>,
     dtype: Bound<'py, PyAny>,
     peer: Bound<'py, PyAny>,
@@ -533,13 +527,13 @@ fn recv<'py>(
 }
 
 #[pyfunction]
-fn reshape<'py>(x: Bound<'py, PyAny>, new_sizes: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn reshape<'py>(x: Bound<'py, PyAny>, new_sizes: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let new_sizes = tuple(&new_sizes)?.into_any();
     call(x.py(), "reshape", vec![x], &[("new_sizes", new_sizes)])
 }
 
 #[pyfunction]
-fn broadcast_in_dim<'py>(
+pub(crate) fn broadcast_in_dim<'py>(
     x: Bound<'py, PyAny>,
     shape: Bound<'py, PyAny>,
     broadcast_dimensions: Bound<'py, PyAny>,
@@ -559,7 +553,7 @@ fn broadcast_in_dim<'py>(
 }
 
 #[pyfunction]
-fn transpose<'py>(
+pub(crate) fn transpose<'py>(
     x: Bound<'py, PyAny>,
     permutation: Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
@@ -574,7 +568,7 @@ fn transpose<'py>(
 
 #[pyfunction]
 #[pyo3(signature = (x, distance = None))]
-fn swap_pairs<'py>(
+pub(crate) fn swap_pairs<'py>(
     x: Bound<'py, PyAny>,
     distance: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
@@ -588,7 +582,7 @@ fn swap_pairs<'py>(
 }
 
 #[pyfunction]
-fn slice<'py>(
+pub(crate) fn slice<'py>(
     x: Bound<'py, PyAny>,
     start_indices: Bound<'py, PyAny>,
     limit_indices: Bound<'py, PyAny>,
@@ -615,10 +609,7 @@ fn start_indices<'py>(start_indices: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'
     let indices = start_indices.try_iter()?.collect::<PyResult<Vec<_>>>()?;
 
     let dtype = match indices.iter().find(|i| !i.is_instance_of::<PyInt>()) {
-        Some(i) => tracer(py)?
-            .getattr("_lift")?
-            .call1((i,))?
-            .getattr("dtype")?,
+        Some(i) => lift(i.clone())?.getattr("dtype")?,
         None => "int32".into_pyobject(py)?.into_any(),
     };
 
@@ -632,7 +623,7 @@ fn start_indices<'py>(start_indices: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'
 }
 
 #[pyfunction]
-fn dynamic_slice<'py>(
+pub(crate) fn dynamic_slice<'py>(
     x: Bound<'py, PyAny>,
     start_indices: Bound<'py, PyAny>,
     slice_sizes: Bound<'py, PyAny>,
@@ -650,7 +641,7 @@ fn dynamic_slice<'py>(
 }
 
 #[pyfunction]
-fn dynamic_update_slice<'py>(
+pub(crate) fn dynamic_update_slice<'py>(
     x: Bound<'py, PyAny>,
     update: Bound<'py, PyAny>,
     start_indices: Bound<'py, PyAny>,
@@ -661,7 +652,7 @@ fn dynamic_update_slice<'py>(
 }
 
 #[pyfunction]
-fn gather<'py>(
+pub(crate) fn gather<'py>(
     x: Bound<'py, PyAny>,
     indices: Bound<'py, PyAny>,
     axis: Bound<'py, PyAny>,
@@ -670,7 +661,7 @@ fn gather<'py>(
 }
 
 #[pyfunction]
-fn take_along_axis<'py>(
+pub(crate) fn take_along_axis<'py>(
     x: Bound<'py, PyAny>,
     indices: Bound<'py, PyAny>,
     axis: Bound<'py, PyAny>,
@@ -684,7 +675,7 @@ fn take_along_axis<'py>(
 }
 
 #[pyfunction]
-fn scatter_add<'py>(
+pub(crate) fn scatter_add<'py>(
     x: Bound<'py, PyAny>,
     indices: Bound<'py, PyAny>,
     updates: Bound<'py, PyAny>,
@@ -700,7 +691,7 @@ fn scatter_add<'py>(
 
 #[pyfunction]
 #[pyo3(signature = (operands, name, kernel, mutated, overlappable = None))]
-fn _custom_call<'py>(
+pub(crate) fn _custom_call<'py>(
     operands: Bound<'py, PyAny>,
     name: Bound<'py, PyAny>,
     kernel: Bound<'py, PyAny>,
@@ -753,7 +744,7 @@ fn _custom_call<'py>(
 }
 
 #[pyfunction]
-fn concatenate<'py>(
+pub(crate) fn concatenate<'py>(
     operands: Bound<'py, PyAny>,
     dimension: Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
@@ -784,7 +775,7 @@ fn full_of<'py>(
 }
 
 #[pyfunction]
-fn full<'py>(
+pub(crate) fn full<'py>(
     shape: Bound<'py, PyAny>,
     fill_value: Bound<'py, PyAny>,
     dtype: Bound<'py, PyAny>,
@@ -793,7 +784,7 @@ fn full<'py>(
 }
 
 #[pyfunction]
-fn random_bits<'py>(
+pub(crate) fn random_bits<'py>(
     seed: Bound<'py, PyAny>,
     start: Bound<'py, PyAny>,
     shape: Bound<'py, PyAny>,
@@ -810,7 +801,7 @@ fn random_bits<'py>(
 }
 
 #[pyfunction]
-fn iota<'py>(
+pub(crate) fn iota<'py>(
     dtype: Bound<'py, PyAny>,
     shape: Bound<'py, PyAny>,
     dimension: Bound<'py, PyAny>,
@@ -827,7 +818,7 @@ fn iota<'py>(
 }
 
 #[pyfunction]
-fn reduce_precision<'py>(
+pub(crate) fn reduce_precision<'py>(
     x: Bound<'py, PyAny>,
     exponent_bits: Bound<'py, PyAny>,
     mantissa_bits: Bound<'py, PyAny>,

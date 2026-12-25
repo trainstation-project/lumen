@@ -1,3 +1,6 @@
+pub(crate) mod ops;
+pub(crate) mod tensor;
+
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -7,6 +10,7 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
 use crate::graph::ir::python::PyGraph;
+use super::prims;
 use crate::graph::{Range, Var, intern, intern_scope};
 
 #[pyclass(module = "lumen.graph.tracing._C", unsendable, get_all)]
@@ -218,6 +222,8 @@ fn swap_tapes<'py>(py: Python<'py>, tapes: Vec<Py<PyList>>) -> PyResult<Bound<'p
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Trace>()?;
+    m.add_class::<tensor::TracedTensor>()?;
+    ops::register(m)?;
     m.add_function(wrap_pyfunction!(enter, m)?)?;
     m.add_function(wrap_pyfunction!(exit, m)?)?;
     m.add_function(wrap_pyfunction!(current_trace, m)?)?;
