@@ -109,7 +109,7 @@ impl CpuPlan {
         }
 
         let callers = |r: Var| graph.inputs().contains(&r);
-        let placements = graph.placements();
+        let placements = graph.views_into_other_buffers();
 
         let in_place = |node: &Node| {
             matches!(

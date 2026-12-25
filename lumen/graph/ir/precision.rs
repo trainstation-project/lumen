@@ -1,5 +1,3 @@
-//! Precision warnings: accumulations rounded to a narrow dtype and later cast back up.
-
 use super::{FUSION_SEPARATOR, Graph, Node, Primitive, Var};
 
 impl Graph {

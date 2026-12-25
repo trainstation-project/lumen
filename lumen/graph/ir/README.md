@@ -9,7 +9,7 @@ The Rust graph the tracer builds and every pass rewrites: values, nodes and the 
 - `node.rs` holds `Node` (one primitive applied to input vars, producing one output, with its scope, source lines, label and a `backward` flag), `Scope`, `Range` and `Lines`, and their interning as `'static` slices (`intern`, `intern_lines`, `intern_scope`).
 - `graph.rs` holds `Var` (a value: an index into a graph's type table) and `Graph` (types, inputs, nodes in topological order, outputs): building it (`input`, `apply`, `set_outputs`, the scope, origin and label setters), reading it back (`type_of`, `inputs`, `nodes`, `outputs`, `label`) and its display.
 - `prune.rs`: `prune` drops nodes no output needs, keeping all inputs.
-- `placements.rs`: `View`, `slot` and `placements`, the values stored inside another value's buffer (view slices and operands of in-place concatenates).
+- `placements.rs`: `View`, `concat_operand_view` and `views_into_other_buffers`, the values stored inside another value's buffer (view slices and operands of in-place concatenates).
 - `precision.rs`: `precision_warnings`, accumulations rounded to a narrow dtype and later cast back up.
 - `primitive/` holds the ops a node applies:
   - `mod.rs`: the `Primitive` enum and its names, plus the label markers `FUSION_SEPARATOR`, `NEURAL_ENGINE` and `UPDATES` used in fused node names.

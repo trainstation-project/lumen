@@ -709,7 +709,7 @@ fn in_place_concatenates_are_written_by_their_operands_steps() {
 
     assert_eq!(exp.output.0, neg.output.0, "{plan}");
     assert_eq!(mul.inputs[0].0, exp.output.0, "{plan}");
-    let placements = g.placements();
+    let placements = g.views_into_other_buffers();
 
     let at = |v: usize| {
         placements[v]

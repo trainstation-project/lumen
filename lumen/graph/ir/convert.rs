@@ -1,5 +1,3 @@
-//! Converting between a primitive's Python form (its name and a params dict) and `Primitive`.
-
 use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
