@@ -11,9 +11,7 @@ static TRACER: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
 
 fn tracer(py: Python<'_>) -> PyResult<&Bound<'_, PyModule>> {
     TRACER
-        .get_or_try_init(py, || {
-            Ok(py.import("lumen.graph.tracing.tracer")?.unbind())
-        })
+        .get_or_try_init(py, || Ok(py.import("lumen.graph.tracing.tracer")?.unbind()))
         .map(|m| m.bind(py))
 }
 
@@ -66,10 +64,8 @@ fn named<'py>(
         shapes.push((shape, names));
     }
 
-    let operands: Vec<crate::graph::propagation::Named> = shapes
-        .iter()
-        .map(|(s, n)| (&s[..], n.as_deref()))
-        .collect();
+    let operands: Vec<crate::graph::propagation::Named> =
+        shapes.iter().map(|(s, n)| (&s[..], n.as_deref())).collect();
 
     let shape: Vec<usize> = out.getattr("shape")?.extract()?;
 
@@ -115,7 +111,8 @@ fn bound<'py>(
 
     if placed {
         let sharding = py.import("lumen.graph.propagation.sharding")?;
-        let out = sharding.call_method1("propagate", (name, PyList::new(py, &operands)?, params))?;
+        let out =
+            sharding.call_method1("propagate", (name, PyList::new(py, &operands)?, params))?;
         return named(out, name, &operands, params);
     }
 
@@ -402,7 +399,12 @@ fn all_reduce<'py>(
     ranks: Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let ranks = tuple(&ranks)?.into_any();
-    call(x.py(), "all_reduce", vec![x], &[("op", op), ("ranks", ranks)])
+    call(
+        x.py(),
+        "all_reduce",
+        vec![x],
+        &[("op", op), ("ranks", ranks)],
+    )
 }
 
 #[pyfunction]
@@ -563,7 +565,12 @@ fn transpose<'py>(
     permutation: Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let permutation = tuple(&permutation)?.into_any();
-    call(x.py(), "transpose", vec![x], &[("permutation", permutation)])
+    call(
+        x.py(),
+        "transpose",
+        vec![x],
+        &[("permutation", permutation)],
+    )
 }
 
 #[pyfunction]
@@ -606,9 +613,7 @@ fn slice<'py>(
 fn start_indices<'py>(start_indices: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyAny>>> {
     let py = start_indices.py();
 
-    let indices = start_indices
-        .try_iter()?
-        .collect::<PyResult<Vec<_>>>()?;
+    let indices = start_indices.try_iter()?.collect::<PyResult<Vec<_>>>()?;
 
     let dtype = match indices.iter().find(|i| !i.is_instance_of::<PyInt>()) {
         Some(i) => tracer(py)?
@@ -771,7 +776,11 @@ fn full_of<'py>(
         py,
         "full",
         vec![],
-        &[("shape", shape), ("fill_value", fill_value), ("dtype", dtype)],
+        &[
+            ("shape", shape),
+            ("fill_value", fill_value),
+            ("dtype", dtype),
+        ],
     )
 }
 
