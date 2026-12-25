@@ -1,5 +1,5 @@
 mod compile;
-mod rules;
+pub(crate) mod rules;
 mod host;
 pub(crate) mod ops;
 pub(crate) mod tensor;

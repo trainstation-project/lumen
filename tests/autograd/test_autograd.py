@@ -427,7 +427,7 @@ def _written_attention(q, k, v):
 def test_attention_gradient_is_flash_attentions(attention, shapes):
     """Before autodiff, an attention written as primitives (out by hand,
     F.naive_attention) becomes one node whose
-    backward is FlashAttention-2's (lumen/autograd/attention.py): its
+    backward is FlashAttention-2's (lumen/autograd/fused/attention.rs): its
     log-sum-exp in the graph; the gradient agrees with autodiff of the
     primitives as traced (``flash_attention`` off)."""
     xs = [a.astype(np.float32) for a in arrays(*shapes)]
@@ -494,7 +494,7 @@ def _qkv_step(m, x):
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA, TPU], indirect=True)
 def test_dots_sharing_an_operand_are_differentiated_as_one(device):
     """x @ wq, x @ wk, x @ wv run as one dot (merge_dots); before autodiff
-    they become one node (lumen/autograd/dots.py), differentiated as that
+    they become one node (lumen/autograd/fused/dots.rs), differentiated as that
     dot: x's gradient one dot of the cotangents side by side and the
     weights' block, the weights' one dot. The weights' gradients and the
     loss are exactly the unmerged ones; x's, one rounding instead of

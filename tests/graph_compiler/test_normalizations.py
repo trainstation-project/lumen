@@ -416,7 +416,7 @@ def test_written_out_rms_norm_is_differentiated_as_rms_norm(device, spelling):
     """An RMS norm written out as math (``h / sqrt(mean(h * h) + eps)``,
     ``h * rsqrt(mean(h ** 2) + eps)`` or ``sum / n``), of a bfloat16 input
     widened and rounded back, times a weight, is differentiated as
-    ``F.rms_norm`` (``lumen/autograd/rms_norm.py``): its forward keeps each
+    ``F.rms_norm`` (``lumen/autograd/fused/rms_norm.rs``): its forward keeps each
     row's ``rms`` and no value of the rows' shape for the backward (its
     weight's gradient's partial sums aside, ``[64, n]``), and its gradients
     are the float64 ones to bfloat16's precision. A norm whose ``rms`` is

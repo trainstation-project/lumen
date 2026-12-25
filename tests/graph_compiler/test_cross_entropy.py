@@ -208,7 +208,7 @@ def test_cross_entropy_of_a_matmul_is_linear_cross_entropy(device, n, d, vocab):
 def test_chunked_linear_cross_entropy(device, n, d, vocab, chunk, reduce, head):
     """A cross entropy of a matmul's logits trained with
     ``fused_linear_cross_entropy_chunk_size`` (MPS's or CUDA's)
-    (``lumen/autograd/cross_entropy.py``): its backward a chunk of rows at
+    (``lumen/autograd/fused/cross_entropy.rs``): its backward a chunk of rows at
     a time (4 of 16 rows of 64; 8 of 128 rows of 1000, the last one
     short; 32 of 32 rows of 1024, more than a kernel binds, its losses
     joined a few chunks' at a time; or one chunk, all 64 rows: its logits

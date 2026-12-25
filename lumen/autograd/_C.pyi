@@ -38,3 +38,14 @@ def dot_general_transpose(graph: Graph, ct: int, x: int, y: int, lhs: bool, para
 
 def narrowed(graph: Graph, ct: int, dtype: str) -> int:
     """``ct`` in ``dtype``: the value a widening cast made it from, else ``ct`` cast to it."""
+
+
+class Fused:
+    """A fused node of a tape (``substitute``): a pattern of the forward differentiated as a whole, its backward in
+    Rust."""
+
+
+def substitute(tape: list, leaves: list) -> list:
+    """``tape`` with each pattern the compiler fuses replaced by one node: an attention (a flash-attention backward), an
+    RMS norm written out (``F.rms_norm``'s node), a cross entropy of a dot's logits (a chunked backward), and dots
+    sharing an operand among ``leaves``' weights (differentiated as the one dot they run as)."""

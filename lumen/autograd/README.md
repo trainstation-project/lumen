@@ -10,19 +10,19 @@ Automatic differentiation, run during tracing: the rules and the transforms' loo
 - `rules.rs` holds the JVP and transpose rule of every differentiable primitive (elementwise, casts, layout, slicing, gather and scatter, scans, reductions, `dot_general` and the collectives), as JAX defines them; `Operand` is a linear operand (JAX's `UndefinedPrimal`) or a known value.
 - `build.rs` holds `Builder`, which appends the derivative's nodes to the graph, and `Producers`, the node producing each value.
 - `transforms.rs` holds the loops: `jvp_tape` (forward mode, or the linear program's nodes when linearizing), `linearize` and `backward_pass`. It records the nodes it makes in the trace (`trace::record`) before any Python runs, so tapes and source lines stay in order, and calls a `Function`'s Python side (`_linear_params`, `_function_jvp`, `_function_transpose`).
-- `python.rs` binds them as `lumen.autograd._C` (`jvp`, `linearize`, `backward_pass`, `Linear`, and `dot_general_transpose` and `narrowed` for `dots.py`); `_C.pyi` types it.
+- `fused/` holds the patterns differentiated as a whole, which `substitute` puts on the recorded tape before linearizing, in this order:
+  - `attention.rs` replaces a written-out attention with one node whose backward is flash attention's (gated by `config.compiler.flash_attention`).
+  - `rms_norm.rs` replaces a written-out RMS norm with one `F.rms_norm` node (`_RMSNorm`), differentiated from each row's `1 / rms`.
+  - `cross_entropy.rs` replaces a cross entropy over a dot's logits with a linear cross entropy whose backward works a chunk of rows at a time (`config.compiler.fused_linear_cross_entropy_chunk_size`).
+  - `dots.rs` merges dots that share their lhs into one node differentiated as one dot (gated by `config.compiler.merge_dots`).
+  - `mod.rs` holds `Fused`, a fused node's tape entry (`autograd.Fused`), whose backward runs in Rust on traced tensors (`lumen.graph.tracing`'s rules), so its nodes are recorded as any traced op's.
+- `python.rs` binds them as `lumen.autograd._C` (`jvp`, `linearize`, `backward_pass`, `substitute`, `Linear`, `Fused`); `_C.pyi` types it.
 - `function.py` holds `Function` and `FunctionCtx`, for ops with a hand-written `forward`, `backward` and `jvp`. A `Function` call enters the tape as one node named `autograd.Function`.
-- `attention.py`, `rms_norm.py`, `cross_entropy.py` and `dots.py` each hold a `substitute(tape)` pass that pattern-matches the recorded tape before linearizing:
-  - `attention.py` replaces a written-out attention with one node whose backward is flash attention's (gated by `config.compiler.flash_attention`).
-  - `rms_norm.py` replaces a written-out RMS norm with one node differentiated from each row's `1 / rms`.
-  - `cross_entropy.py` replaces a cross entropy over a dot's logits with a linear cross entropy whose backward works a chunk of rows at a time (`config.compiler.fused_linear_cross_entropy_chunk_size`).
-  - `dots.py` merges dots that share their lhs into one node differentiated as one dot (gated by `config.compiler.merge_dots`).
 
 ## How it connects
 
 - Primitives come from `lumen.graph.tracing.prims`; the trace state (tapes) from `lumen.graph.tracing._C`; tree helpers from `lumen.graph.tracing.tracer`.
-- The substitutes build their replacement nodes from `lumen.functional` (`_RMSNorm`, `_CrossEntropy`, the flash attention functions).
-- The order of substitution is fixed in `_linearize_tape`: attention, then RMS norm, then cross entropy, then dots.
+- The fused patterns are the compiler's matches (`graph_compiler::passes::attention::traced`, `rms_norm::rms_norms`); the RMS norm node is `lumen.functional`'s `_RMSNorm`, and a cross entropy is found as `_CrossEntropy`'s node.
 
 ## Conventions
 

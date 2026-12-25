@@ -69,7 +69,7 @@ fn backward_pass(
 }
 
 #[pyfunction]
-fn dot_general_transpose(
+pub(crate) fn dot_general_transpose(
     py: Python<'_>,
     graph: Py<PyGraph>,
     ct: Var,
@@ -102,7 +102,7 @@ fn dot_general_transpose(
 }
 
 #[pyfunction]
-fn narrowed(py: Python<'_>, graph: Py<PyGraph>, ct: Var, dtype: &str) -> PyResult<Var> {
+pub(crate) fn narrowed(py: Python<'_>, graph: Py<PyGraph>, ct: Var, dtype: &str) -> PyResult<Var> {
     let dtype = parse_dtype(dtype)?;
     let mut t = Tracer::new(py, graph);
     let v = t.build(|b| rules::narrowed(b, ct, dtype))?;
@@ -110,7 +110,17 @@ fn narrowed(py: Python<'_>, graph: Py<PyGraph>, ct: Var, dtype: &str) -> PyResul
     Ok(v)
 }
 
+#[pyfunction]
+fn substitute<'py>(
+    tape: Vec<Bound<'py, PyAny>>,
+    leaves: Vec<Bound<'py, PyAny>>,
+) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    super::fused::substitute(tape, &leaves)
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<super::fused::Fused>()?;
+    m.add_function(wrap_pyfunction!(substitute, m)?)?;
     m.add_class::<PyLinear>()?;
     m.add_function(wrap_pyfunction!(jvp, m)?)?;
     m.add_function(wrap_pyfunction!(linearize, m)?)?;

@@ -1,5 +1,5 @@
 //! Detection of RMS norms written out as primitives, `h / sqrt(mean(h * h) + eps)` or `h * rsqrt(..)`, so
-//! autograd differentiates each from its rows' saved `1 / rms` (`lumen/autograd/rms_norm.py`), as it
+//! autograd differentiates each from its rows' saved `1 / rms` (`lumen/autograd/fused/rms_norm.rs`), as it
 //! does `F.rms_norm`.
 
 use crate::Scalar;

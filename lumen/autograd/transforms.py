@@ -1,7 +1,7 @@
 import functools
 
-# The tape rewrites run before linearizing; ``_C`` holds every primitive's rules and the transforms' loops.
-from lumen.autograd import _C, attention, cross_entropy, dots, rms_norm
+# ``_C`` holds every primitive's rules, the fused patterns' tape rewrites and the transforms' loops.
+from lumen.autograd import _C
 from lumen.autograd.core import _full, _is_float, _value
 from lumen.graph.propagation import gradients
 from lumen.graph.tracing import prims, tracer
@@ -80,13 +80,12 @@ def _linearize_tape(tape, leaves):
     """The linear program of the nodes ``tape`` recorded, at ``leaves``:
     ``(seeds, linear, linear_vars, tangents)``, as :func:`linearize`. Each
     attention among them first becomes one node, whose backward is flash
-    attention's (``attention.substitute``); each RMS norm written out,
-    one node differentiated from its rows' ``1 / rms``
-    (``rms_norm.substitute``); a cross entropy of a dot's
-    logits, one node whose backward takes a chunk of rows at a time
-    (``cross_entropy.substitute``); dots sharing an operand, one
-    node differentiated as the one dot they run as (``dots.substitute``)."""
-    tape = dots.substitute(cross_entropy.substitute(rms_norm.substitute(attention.substitute(tape))), leaves)
+    attention's; each RMS norm written out, one node differentiated from its
+    rows' ``1 / rms``; a cross entropy of a dot's logits, one node whose
+    backward takes a chunk of rows at a time; dots sharing an operand, one
+    node differentiated as the one dot they run as (``_C.substitute``,
+    ``lumen/autograd/fused/``)."""
+    tape = _C.substitute(tape, leaves)
     # Each float leaf's seed is a zero placeholder whose var marks the start of the linear program.
     seeds = {p.var: _full(p, 0).var for p in leaves if _is_float(p.dtype)}
     linear, tangents = _C.linearize(tracer.current_graph(), tape, seeds)

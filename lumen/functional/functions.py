@@ -356,7 +356,7 @@ class _RMSNorm(Function):
         x, weight, inv = ctx.saved_tensors
         acc = _accum_dtype(x.dtype)
 
-        # Times ``1 / rms``: a written-out norm's substitute (``lumen/autograd/rms_norm.py``) may save each
+        # Times ``1 / rms``: a written-out norm's substitute (``lumen/autograd/fused/rms_norm.rs``) may save each
         # row's rms instead, divided by (no separate kernel inverting it).
         def scaled(t):
             """``t * i``."""
