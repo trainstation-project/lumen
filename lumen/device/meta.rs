@@ -1,6 +1,6 @@
 use std::sync::{Arc, OnceLock};
 
-use super::DeviceBackend;
+use super::{DeviceBackend, DeviceTransfer};
 use crate::allocator::Allocator;
 use crate::allocator::meta::MetaAllocator;
 
@@ -19,5 +19,9 @@ impl DeviceBackend for Meta {
     fn allocator(&self, _index: usize) -> Arc<dyn Allocator> {
         static ALLOCATOR: OnceLock<Arc<dyn Allocator>> = OnceLock::new();
         Arc::clone(ALLOCATOR.get_or_init(|| Arc::new(MetaAllocator)))
+    }
+
+    fn transfer(&self) -> &dyn DeviceTransfer {
+        self
     }
 }

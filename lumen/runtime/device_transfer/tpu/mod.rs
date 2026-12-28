@@ -13,8 +13,6 @@ use crate::runtime::kernel::Launch as _;
 use crate::runtime::kernel::tpu::{TpuLaunch, operand};
 use crate::runtime::stream::tpu::flush;
 
-pub(super) static TRANSFER: crate::device::tpu::Tpu = crate::device::tpu::Tpu;
-
 impl super::DeviceTransfer for crate::device::tpu::Tpu {
     fn copy_d2d(&self, dst: &Tensor, src: &Tensor) {
         if dst.numel() > 0 {

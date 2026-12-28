@@ -2,7 +2,7 @@ use std::sync::Arc;
 #[cfg(lumen_mps_linked)]
 use std::sync::OnceLock;
 
-use super::DeviceBackend;
+use super::{DeviceBackend, DeviceTransfer};
 use crate::allocator::Allocator;
 
 #[cfg(lumen_mps_linked)]
@@ -57,6 +57,16 @@ impl DeviceBackend for Mps {
 
     #[cfg(not(lumen_mps_linked))]
     fn allocator(&self, _index: usize) -> Arc<dyn Allocator> {
+        unreachable!("MPS is never available without Metal")
+    }
+
+    #[cfg(lumen_mps_linked)]
+    fn transfer(&self) -> &dyn DeviceTransfer {
+        self
+    }
+
+    #[cfg(not(lumen_mps_linked))]
+    fn transfer(&self) -> &dyn DeviceTransfer {
         unreachable!("MPS is never available without Metal")
     }
 }

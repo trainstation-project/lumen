@@ -216,10 +216,7 @@ impl Staging {
 
         #[cfg(lumen_mps_linked)]
         if matches!(device, Device::Mps(_)) && t.device() == Device::Cpu(0) {
-            let mut op = crate::profiler::record_op(
-                "copy_h2d",
-                || vec![t.ty()],
-            );
+            let mut op = crate::profiler::record_op("copy_h2d", || vec![t.ty()]);
             op.outputs(|| vec![t.ty()]);
 
             let mut kept = self.lock();

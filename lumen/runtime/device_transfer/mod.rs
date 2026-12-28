@@ -3,6 +3,7 @@ mod cpu;
 mod cuda;
 #[cfg(lumen_mps_linked)]
 mod mps;
+mod meta;
 pub(crate) mod pending;
 #[cfg(lumen_tpu_linked)]
 pub(crate) mod tpu;
@@ -10,7 +11,7 @@ pub(crate) mod tpu;
 use crate::Tensor;
 use crate::device::Device;
 
-pub(crate) trait DeviceTransfer: Send + Sync {
+pub trait DeviceTransfer: Sync {
     fn copy_d2d(&self, dst: &Tensor, src: &Tensor);
     fn copy_d2h(&self, dst: &Tensor, src: &Tensor);
     fn copy_h2d(&self, dst: &Tensor, src: &Tensor);

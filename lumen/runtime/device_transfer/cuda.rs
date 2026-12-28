@@ -5,8 +5,6 @@ const HOST_TO_DEVICE: i32 = 1;
 const DEVICE_TO_HOST: i32 = 2;
 const DEVICE_TO_DEVICE: i32 = 3;
 
-pub(super) static TRANSFER: crate::device::cuda::Cuda = crate::device::cuda::Cuda;
-
 impl super::DeviceTransfer for crate::device::cuda::Cuda {
     fn copy_d2d(&self, dst: &Tensor, src: &Tensor) {
         copy(dst.device(), dst, src, DEVICE_TO_DEVICE, false);
