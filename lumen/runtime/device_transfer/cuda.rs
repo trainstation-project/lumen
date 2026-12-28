@@ -1,28 +1,17 @@
-//! CUDA host-to-device and device-to-host copies via `cudaMemcpyAsync` on the default stream: ordered after the
-//! device work queued before them, without the host waiting for that work unless it reads the result.
-
 use crate::Tensor;
 use crate::device::Device;
 
-/// `cudaMemcpyHostToDevice`.
 const HOST_TO_DEVICE: i32 = 1;
-/// `cudaMemcpyDeviceToHost`.
 const DEVICE_TO_HOST: i32 = 2;
 
-/// Copies host tensor `src` into CUDA tensor `dst` without waiting for the device: the copy runs after the work
-/// queued before it, and the driver has staged `src` by the time this returns, so `src` may be freed.
 pub(super) fn copy_h2d(dst: &Tensor, src: &Tensor) {
     copy(dst.device(), dst, src, HOST_TO_DEVICE, false);
 }
 
-/// Copies CUDA tensor `src` into host tensor `dst`, waiting for it (and the work queued before it) to finish so
-/// the host can read `dst`.
 pub(super) fn copy_d2h(dst: &Tensor, src: &Tensor) {
     copy(src.device(), dst, src, DEVICE_TO_HOST, true);
 }
 
-/// Queues `cudaMemcpyAsync` on `device`'s default stream under the profiler's CUPTI correlation, then waits for
-/// the stream when `wait`; panics on failure.
 fn copy(device: Device, dst: &Tensor, src: &Tensor, kind: i32, wait: bool) {
     let Device::Cuda(index) = device else {
         unreachable!("the CUDA copy kernel runs on CUDA tensors")
@@ -53,9 +42,6 @@ fn copy(device: Device, dst: &Tensor, src: &Tensor, kind: i32, wait: bool) {
     }
 }
 
-/// Starts copying CUDA tensor `src` into host tensor `dst` and returns the event recorded after the copy on the
-/// default stream, to wait on before reading `dst`; when `dst` is not pinned (a copy into it would block anyway),
-/// copies synchronously and returns `None`.
 pub(super) fn copy_d2h_async(dst: &Tensor, src: &Tensor) -> Option<usize> {
     use crate::runtime::stream::cuda::{EVENT_DISABLE_TIMING, ffi};
 
@@ -89,7 +75,6 @@ pub(super) fn copy_d2h_async(dst: &Tensor, src: &Tensor) -> Option<usize> {
     Some(event as usize)
 }
 
-/// Blocks until `event` (from `copy_d2h_async` on device `index`) has completed, then destroys it.
 pub(super) fn wait_event(index: usize, event: usize) {
     use crate::runtime::stream::cuda::ffi;
     crate::device::cuda::CUDA.set_device(index);

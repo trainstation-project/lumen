@@ -758,7 +758,11 @@ impl StagedPlan {
             .collect::<Result<_, _>>()?;
 
         self.staging.finish(device)?;
-        crate::runtime::device_transfer::pending::wait_all(started.borrow().iter());
+
+        for t in started.borrow().iter() {
+            crate::runtime::device_transfer::pending::wait(t.data_ptr().addr());
+        }
+
         Ok(outputs)
     }
 }
