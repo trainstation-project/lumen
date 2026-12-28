@@ -43,7 +43,7 @@ impl super::DeviceTransfer for crate::device::tpu::Tpu {
         }
     }
 
-    fn copy_d2h(&self, dst: &Tensor, src: &Tensor) {
+    fn d2h(&self, dst: &Tensor, src: &Tensor) {
         let Device::Tpu(index) = src.device() else {
             unreachable!("the TPU copy kernel runs on TPU tensors")
         };
@@ -68,7 +68,7 @@ impl super::DeviceTransfer for crate::device::tpu::Tpu {
         layout.untile(&memory, dst);
     }
 
-    fn copy_h2d(&self, dst: &Tensor, src: &Tensor) {
+    fn h2d(&self, dst: &Tensor, src: &Tensor) {
         let nbytes = dst.nbytes();
         let bytes = unsafe { std::slice::from_raw_parts(src.data_ptr(), nbytes) };
         copy_tiled(dst, &layout(dst).tile(bytes));

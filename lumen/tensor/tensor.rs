@@ -6,7 +6,6 @@ use super::tensor_options::{DEFAULT_DTYPE, TensorOptions};
 use crate::device::Device;
 use crate::graph::TensorType;
 use crate::profiler::RecordGuard;
-use crate::runtime::device_transfer::{copy_d2h, copy_h2d};
 use std::sync::Arc;
 
 /// The device in `options`, defaulting to the CPU.
@@ -258,7 +257,11 @@ impl Tensor {
         }
 
         if self.device() != Device::Cpu(0) {
-            return copy_h2d(self, &Self::host(data));
+            return self
+                .device()
+                .backend()
+                .transfer()
+                .copy_h2d(self, &Self::host(data));
         }
 
         assert!(self.is_contiguous() && self.numel() == data.len());
@@ -666,8 +669,8 @@ impl Tensor {
             let out = unsafe { Self::empty(&self.shape, options) };
 
             match device {
-                Device::Cpu(_) => copy_d2h(&out, &src),
-                _ => copy_h2d(&out, &src),
+                Device::Cpu(_) => src.device().backend().transfer().copy_d2h(&out, &src),
+                _ => device.backend().transfer().copy_h2d(&out, &src),
             }
 
             return out;
@@ -679,8 +682,8 @@ impl Tensor {
 
         match device {
             Device::Meta(_) => {}
-            Device::Cpu(_) => copy_d2h(&out, &span),
-            _ => copy_h2d(&out, &span),
+            Device::Cpu(_) => span.device().backend().transfer().copy_d2h(&out, &span),
+            _ => device.backend().transfer().copy_h2d(&out, &span),
         }
 
         Tensor {
@@ -880,7 +883,7 @@ impl Tensor {
         let host = dispatch_dtype!(src.dtype, T => src.copy_to(Device::Cpu(0)).contiguous::<T>());
 
         if self.is_contiguous() {
-            copy_h2d(self, &host);
+            self.device().backend().transfer().copy_h2d(self, &host);
             return Ok(self);
         }
 

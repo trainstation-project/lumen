@@ -13,31 +13,35 @@ use crate::device::Device;
 
 pub trait DeviceTransfer: Sync {
     fn copy_d2d(&self, dst: &Tensor, src: &Tensor);
-    fn copy_d2h(&self, dst: &Tensor, src: &Tensor);
-    fn copy_h2d(&self, dst: &Tensor, src: &Tensor);
-}
-
-pub fn copy_h2d(dst: &Tensor, src: &Tensor) {
-    check(dst, src, src);
-
-    if dst.numel() == 0 {
-        return;
+    fn d2h(&self, dst: &Tensor, src: &Tensor) {
+        self.copy_d2d(dst, src);
+    }
+    fn h2d(&self, dst: &Tensor, src: &Tensor) {
+        self.copy_d2d(dst, src);
     }
 
-    let _op = transfer("copy_h2d", dst, src, dst.device());
-    dst.device().backend().transfer().copy_h2d(dst, src);
-}
+    fn copy_h2d(&self, dst: &Tensor, src: &Tensor) {
+        check(dst, src, src);
 
-pub fn copy_d2h(dst: &Tensor, src: &Tensor) {
-    check(dst, src, dst);
+        if dst.numel() == 0 {
+            return;
+        }
 
-    if src.numel() == 0 {
-        return;
+        let _op = transfer("copy_h2d", dst, src, dst.device());
+        self.h2d(dst, src);
     }
 
-    let _op = transfer("copy_d2h", dst, src, src.device());
-    src.wait_();
-    src.device().backend().transfer().copy_d2h(dst, src);
+    fn copy_d2h(&self, dst: &Tensor, src: &Tensor) {
+        check(dst, src, dst);
+
+        if src.numel() == 0 {
+            return;
+        }
+
+        let _op = transfer("copy_d2h", dst, src, src.device());
+        src.wait_();
+        self.d2h(dst, src);
+    }
 }
 
 fn transfer(

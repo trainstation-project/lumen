@@ -1,5 +1,6 @@
 use crate::Tensor;
 use crate::device::Device;
+use super::DeviceTransfer as _;
 
 const HOST_TO_DEVICE: i32 = 1;
 const DEVICE_TO_HOST: i32 = 2;
@@ -10,11 +11,11 @@ impl super::DeviceTransfer for crate::device::cuda::Cuda {
         copy(dst.device(), dst, src, DEVICE_TO_DEVICE, false);
     }
 
-    fn copy_d2h(&self, dst: &Tensor, src: &Tensor) {
+    fn d2h(&self, dst: &Tensor, src: &Tensor) {
         copy(src.device(), dst, src, DEVICE_TO_HOST, true);
     }
 
-    fn copy_h2d(&self, dst: &Tensor, src: &Tensor) {
+    fn h2d(&self, dst: &Tensor, src: &Tensor) {
         copy(dst.device(), dst, src, HOST_TO_DEVICE, false);
     }
 }
@@ -57,7 +58,7 @@ pub(super) fn copy_d2h_async(dst: &Tensor, src: &Tensor) -> Option<usize> {
     };
 
     if !crate::allocator::cuda::pinned::is_pinned(dst.data_ptr()) {
-        super::copy_d2h(dst, src);
+        src.device().backend().transfer().copy_d2h(dst, src);
         return None;
     }
 

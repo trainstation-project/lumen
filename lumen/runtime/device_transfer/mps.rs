@@ -6,11 +6,11 @@ impl super::DeviceTransfer for crate::device::mps::Mps {
         crate::runtime::kernel::mps::copy(dst, src).unwrap_or_else(|e| panic!("copy_d2d: {e}"));
     }
 
-    fn copy_d2h(&self, dst: &Tensor, src: &Tensor) {
+    fn d2h(&self, dst: &Tensor, src: &Tensor) {
         unsafe { std::ptr::copy_nonoverlapping(src.data_ptr(), dst.data_ptr(), dst.nbytes()) }
     }
 
-    fn copy_h2d(&self, dst: &Tensor, src: &Tensor) {
+    fn h2d(&self, dst: &Tensor, src: &Tensor) {
         let options = TensorOptions::new()
             .dtype(src.dtype())
             .device(Device::Mps(0));
