@@ -5,7 +5,7 @@ mod cuda;
 mod mps;
 pub(crate) mod pending;
 #[cfg(lumen_tpu_linked)]
-mod tpu;
+pub(crate) mod tpu;
 
 use crate::Tensor;
 use crate::device::Device;
@@ -52,23 +52,6 @@ fn d2h_kernels(key: DispatchKey) -> Option<CopyKernel> {
         DispatchKey::Tpu => None,
         DispatchKey::Meta => None,
     }
-}
-
-#[cfg(lumen_tpu_linked)]
-pub fn copy_tpu(dst: &Tensor, src: &Tensor) {
-    if dst.numel() > 0 {
-        tpu::copy_d2d(dst, src);
-    }
-}
-
-#[cfg(lumen_tpu_linked)]
-pub fn copy_h2d_tpu(
-    index: usize,
-    srcs: &[&Tensor],
-    types: &[&crate::graph::TensorType],
-    buffer: impl FnOnce(usize, usize) -> Tensor,
-) -> Vec<Tensor> {
-    tpu::copy_h2d_all(index, srcs, types, buffer)
 }
 
 pub fn copy_h2d(dst: &Tensor, src: &Tensor) {

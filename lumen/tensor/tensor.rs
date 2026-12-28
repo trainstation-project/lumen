@@ -872,7 +872,7 @@ impl Tensor {
             && self.is_contiguous()
             && src.is_contiguous()
         {
-            crate::runtime::device_transfer::copy_tpu(self, src);
+            crate::runtime::device_transfer::tpu::copy_tpu(self, src);
             return Ok(self);
         }
 

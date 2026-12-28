@@ -322,7 +322,7 @@ impl<S: Step + Clone> Plan for DevicePlan<S> {
 
                 up.iter()
                     .copied()
-                    .zip(crate::runtime::device_transfer::copy_h2d_tpu(
+                    .zip(crate::runtime::device_transfer::tpu::copy_h2d_all(
                         index,
                         &srcs,
                         &types,

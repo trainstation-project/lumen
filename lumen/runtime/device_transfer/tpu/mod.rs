@@ -1,5 +1,3 @@
-//! TPU host/device copies; device memory holds tensors in the TPU tiled layout.
-
 #[cfg(test)]
 mod tests;
 
@@ -25,21 +23,17 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-/// The TPU tiled layout of `t`'s dtype and shape.
 fn layout(t: &Tensor) -> Layout {
     Layout::new(t.dtype(), t.shape()).unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// Tiles host tensor `src` and launches a DMA kernel writing it into TPU tensor `dst`.
 pub(super) fn copy_h2d(dst: &Tensor, src: &Tensor) {
     let nbytes = dst.nbytes();
     let bytes = unsafe { std::slice::from_raw_parts(src.data_ptr(), nbytes) };
     copy_tiled(dst, &layout(dst).tile(bytes));
 }
 
-/// Host tensors `srcs` (contiguous) sent to TPU `index` in one DMA: each tiled at its own type `types[k]`, back to
-/// back at its alignment in the uint8 buffer `buffer(bytes, alignment)` gives, returned as views of it.
-pub(super) fn copy_h2d_all(
+pub(crate) fn copy_h2d_all(
     index: usize,
     srcs: &[&Tensor],
     types: &[&TensorType],
@@ -83,7 +77,12 @@ pub(super) fn copy_h2d_all(
         .collect()
 }
 
-/// Launches a DMA kernel writing host rows `host` (already in `dst`'s tiled layout) into TPU tensor `dst`.
+pub(crate) fn copy_tpu(dst: &Tensor, src: &Tensor) {
+    if dst.numel() > 0 {
+        copy_d2d(dst, src);
+    }
+}
+
 fn copy_tiled(dst: &Tensor, host: &[u8]) {
     let Device::Tpu(index) = dst.device() else {
         unreachable!("the TPU copy kernel runs on TPU tensors")
@@ -112,8 +111,6 @@ fn copy_tiled(dst: &Tensor, host: &[u8]) {
         .unwrap_or_else(|e| panic!("copying {nbytes} bytes to tpu:{index} failed: {e}"));
 }
 
-/// Launches a DMA kernel copying TPU tensor `src`'s tiles into TPU tensor `dst` on the same device: batched with the
-/// device's other launches, so nothing waits for it.
 pub(super) fn copy_d2d(dst: &Tensor, src: &Tensor) {
     let Device::Tpu(index) = dst.device() else {
         unreachable!("the TPU copy kernel runs on TPU tensors")
@@ -141,7 +138,6 @@ pub(super) fn copy_d2d(dst: &Tensor, src: &Tensor) {
         .unwrap_or_else(|e| panic!("copying {rows} rows on tpu:{index} failed: {e}"));
 }
 
-/// Runs `src`'s device's pending launches, reads its tiles back and untiles them into host tensor `dst`.
 pub(super) fn copy_d2h(dst: &Tensor, src: &Tensor) {
     let Device::Tpu(index) = src.device() else {
         unreachable!("the TPU copy kernel runs on TPU tensors")
@@ -167,7 +163,6 @@ pub(super) fn copy_d2h(dst: &Tensor, src: &Tensor) {
     layout.untile(&memory, dst);
 }
 
-/// Copies `dst.len()` bytes at byte `offset` of `buffer` into `dst`.
 fn copy_to_host(buffer: &Buffer, offset: usize, dst: &mut [u8]) -> Result<(), String> {
     let size = buffer.rows() * row();
 
@@ -178,7 +173,6 @@ fn copy_to_host(buffer: &Buffer, offset: usize, dst: &mut [u8]) -> Result<(), St
         ));
     }
 
-    // Held across the read: a run swaps the buffer's handle.
     let handle = buffer.lock();
 
     let failed = unsafe {
