@@ -3,13 +3,22 @@ use crate::device::Device;
 
 const HOST_TO_DEVICE: i32 = 1;
 const DEVICE_TO_HOST: i32 = 2;
+const DEVICE_TO_DEVICE: i32 = 3;
 
-pub(super) fn copy_h2d(dst: &Tensor, src: &Tensor) {
-    copy(dst.device(), dst, src, HOST_TO_DEVICE, false);
-}
+pub(super) static TRANSFER: crate::device::cuda::Cuda = crate::device::cuda::Cuda;
 
-pub(super) fn copy_d2h(dst: &Tensor, src: &Tensor) {
-    copy(src.device(), dst, src, DEVICE_TO_HOST, true);
+impl super::DeviceTransfer for crate::device::cuda::Cuda {
+    fn copy_d2d(&self, dst: &Tensor, src: &Tensor) {
+        copy(dst.device(), dst, src, DEVICE_TO_DEVICE, false);
+    }
+
+    fn copy_d2h(&self, dst: &Tensor, src: &Tensor) {
+        copy(src.device(), dst, src, DEVICE_TO_HOST, true);
+    }
+
+    fn copy_h2d(&self, dst: &Tensor, src: &Tensor) {
+        copy(dst.device(), dst, src, HOST_TO_DEVICE, false);
+    }
 }
 
 fn copy(device: Device, dst: &Tensor, src: &Tensor, kind: i32, wait: bool) {
@@ -55,7 +64,7 @@ pub(super) fn copy_d2h_async(dst: &Tensor, src: &Tensor) -> Option<usize> {
     }
 
     crate::device::cuda::CUDA.set_device(index);
-    let _op = super::transfer(&super::COPY_D2H, dst, src, src.device());
+    let _op = super::transfer("copy_d2h", dst, src, src.device());
     copy(src.device(), dst, src, DEVICE_TO_HOST, false);
 
     let mut event = std::ptr::null_mut();

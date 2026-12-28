@@ -217,7 +217,7 @@ impl Staging {
         #[cfg(lumen_mps_linked)]
         if matches!(device, Device::Mps(_)) && t.device() == Device::Cpu(0) {
             let mut op = crate::profiler::record_op(
-                crate::runtime::device_transfer::COPY_H2D.name(),
+                "copy_h2d",
                 || vec![t.ty()],
             );
             op.outputs(|| vec![t.ty()]);

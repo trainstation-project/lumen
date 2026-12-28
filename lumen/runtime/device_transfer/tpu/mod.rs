@@ -13,6 +13,70 @@ use crate::runtime::kernel::Launch as _;
 use crate::runtime::kernel::tpu::{TpuLaunch, operand};
 use crate::runtime::stream::tpu::flush;
 
+pub(super) static TRANSFER: crate::device::tpu::Tpu = crate::device::tpu::Tpu;
+
+impl super::DeviceTransfer for crate::device::tpu::Tpu {
+    fn copy_d2d(&self, dst: &Tensor, src: &Tensor) {
+        if dst.numel() > 0 {
+            let Device::Tpu(index) = dst.device() else {
+                unreachable!("the TPU copy kernel runs on TPU tensors")
+            };
+
+            let rows = layout(dst).bytes().div_ceil(row());
+
+            let launched = TpuLaunch {
+                device: index,
+                module: "lumen.runtime.device_transfer.tpu",
+                kernel: "copy_d2d",
+                spec: format!("\"device_rows\": {rows}"),
+                operands: &[operand(src, 0), operand(dst, 0)],
+                written: &[1],
+                scalars: &[],
+                prefetch: None,
+                host: &[],
+                sparse: None,
+                lowered: None,
+                carry_in: None,
+                carry_out: None,
+            };
+
+            Tpu::launch(launched)
+                .unwrap_or_else(|e| panic!("copying {rows} rows on tpu:{index} failed: {e}"));
+        }
+    }
+
+    fn copy_d2h(&self, dst: &Tensor, src: &Tensor) {
+        let Device::Tpu(index) = src.device() else {
+            unreachable!("the TPU copy kernel runs on TPU tensors")
+        };
+
+        let nbytes = dst.nbytes();
+
+        // An empty tensor has nothing to copy.
+        let Some((buffer, offset)) = operand(src, 0) else {
+            return;
+        };
+
+        flush(index)
+            .unwrap_or_else(|e| panic!("running tpu:{index}'s launches before a copy failed: {e}"));
+
+        let layout = layout(src);
+        let mut memory = vec![0u8; layout.bytes()];
+
+        copy_to_host(&buffer, offset, &mut memory)
+            .unwrap_or_else(|e| panic!("copying {nbytes} bytes from tpu:{index} failed: {e}"));
+
+        let dst = unsafe { std::slice::from_raw_parts_mut(dst.data_ptr(), nbytes) };
+        layout.untile(&memory, dst);
+    }
+
+    fn copy_h2d(&self, dst: &Tensor, src: &Tensor) {
+        let nbytes = dst.nbytes();
+        let bytes = unsafe { std::slice::from_raw_parts(src.data_ptr(), nbytes) };
+        copy_tiled(dst, &layout(dst).tile(bytes));
+    }
+}
+
 unsafe extern "C" {
     fn lumen_tpu_read(
         buffer: *mut std::ffi::c_void,
@@ -25,12 +89,6 @@ unsafe extern "C" {
 
 fn layout(t: &Tensor) -> Layout {
     Layout::new(t.dtype(), t.shape()).unwrap_or_else(|e| panic!("{e}"))
-}
-
-pub(super) fn copy_h2d(dst: &Tensor, src: &Tensor) {
-    let nbytes = dst.nbytes();
-    let bytes = unsafe { std::slice::from_raw_parts(src.data_ptr(), nbytes) };
-    copy_tiled(dst, &layout(dst).tile(bytes));
 }
 
 pub(crate) fn copy_h2d_all(
@@ -77,12 +135,6 @@ pub(crate) fn copy_h2d_all(
         .collect()
 }
 
-pub(crate) fn copy_tpu(dst: &Tensor, src: &Tensor) {
-    if dst.numel() > 0 {
-        copy_d2d(dst, src);
-    }
-}
-
 fn copy_tiled(dst: &Tensor, host: &[u8]) {
     let Device::Tpu(index) = dst.device() else {
         unreachable!("the TPU copy kernel runs on TPU tensors")
@@ -109,58 +161,6 @@ fn copy_tiled(dst: &Tensor, host: &[u8]) {
 
     Tpu::launch(launched)
         .unwrap_or_else(|e| panic!("copying {nbytes} bytes to tpu:{index} failed: {e}"));
-}
-
-pub(super) fn copy_d2d(dst: &Tensor, src: &Tensor) {
-    let Device::Tpu(index) = dst.device() else {
-        unreachable!("the TPU copy kernel runs on TPU tensors")
-    };
-
-    let rows = layout(dst).bytes().div_ceil(row());
-
-    let launched = TpuLaunch {
-        device: index,
-        module: "lumen.runtime.device_transfer.tpu",
-        kernel: "copy_d2d",
-        spec: format!("\"device_rows\": {rows}"),
-        operands: &[operand(src, 0), operand(dst, 0)],
-        written: &[1],
-        scalars: &[],
-        prefetch: None,
-        host: &[],
-        sparse: None,
-        lowered: None,
-        carry_in: None,
-        carry_out: None,
-    };
-
-    Tpu::launch(launched)
-        .unwrap_or_else(|e| panic!("copying {rows} rows on tpu:{index} failed: {e}"));
-}
-
-pub(super) fn copy_d2h(dst: &Tensor, src: &Tensor) {
-    let Device::Tpu(index) = src.device() else {
-        unreachable!("the TPU copy kernel runs on TPU tensors")
-    };
-
-    let nbytes = dst.nbytes();
-
-    // An empty tensor has nothing to copy.
-    let Some((buffer, offset)) = operand(src, 0) else {
-        return;
-    };
-
-    flush(index)
-        .unwrap_or_else(|e| panic!("running tpu:{index}'s launches before a copy failed: {e}"));
-
-    let layout = layout(src);
-    let mut memory = vec![0u8; layout.bytes()];
-
-    copy_to_host(&buffer, offset, &mut memory)
-        .unwrap_or_else(|e| panic!("copying {nbytes} bytes from tpu:{index} failed: {e}"));
-
-    let dst = unsafe { std::slice::from_raw_parts_mut(dst.data_ptr(), nbytes) };
-    layout.untile(&memory, dst);
 }
 
 fn copy_to_host(buffer: &Buffer, offset: usize, dst: &mut [u8]) -> Result<(), String> {

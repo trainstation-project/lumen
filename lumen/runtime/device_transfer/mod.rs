@@ -9,49 +9,11 @@ pub(crate) mod tpu;
 
 use crate::Tensor;
 use crate::device::Device;
-use crate::runtime::dispatch::{DispatchKey, Op};
 
-pub type CopyKernel = fn(dst: &Tensor, src: &Tensor);
-pub static COPY_H2D: Op<CopyKernel> = Op::new(op_name!("copy_h2d"), h2d_kernels);
-pub static COPY_D2H: Op<CopyKernel> = Op::new(op_name!("copy_d2h"), d2h_kernels);
-
-fn h2d_kernels(key: DispatchKey) -> Option<CopyKernel> {
-    match key {
-        DispatchKey::Cpu => Some(cpu::memcpy),
-        #[cfg(lumen_mps_linked)]
-        DispatchKey::Mps => Some(mps::copy_h2d),
-        #[cfg(not(lumen_mps_linked))]
-        DispatchKey::Mps => None,
-        #[cfg(lumen_cuda_linked)]
-        DispatchKey::Cuda => Some(cuda::copy_h2d),
-        #[cfg(not(lumen_cuda_linked))]
-        DispatchKey::Cuda => None,
-        #[cfg(lumen_tpu_linked)]
-        DispatchKey::Tpu => Some(tpu::copy_h2d),
-        #[cfg(not(lumen_tpu_linked))]
-        DispatchKey::Tpu => None,
-        DispatchKey::Meta => None,
-    }
-}
-
-fn d2h_kernels(key: DispatchKey) -> Option<CopyKernel> {
-    match key {
-        DispatchKey::Cpu => Some(cpu::memcpy),
-        // MPS memory is host-visible, so reading it back is a plain memcpy.
-        #[cfg(lumen_mps_linked)]
-        DispatchKey::Mps => Some(cpu::memcpy),
-        #[cfg(not(lumen_mps_linked))]
-        DispatchKey::Mps => None,
-        #[cfg(lumen_cuda_linked)]
-        DispatchKey::Cuda => Some(cuda::copy_d2h),
-        #[cfg(not(lumen_cuda_linked))]
-        DispatchKey::Cuda => None,
-        #[cfg(lumen_tpu_linked)]
-        DispatchKey::Tpu => Some(tpu::copy_d2h),
-        #[cfg(not(lumen_tpu_linked))]
-        DispatchKey::Tpu => None,
-        DispatchKey::Meta => None,
-    }
+pub(crate) trait DeviceTransfer: Send + Sync {
+    fn copy_d2d(&self, dst: &Tensor, src: &Tensor);
+    fn copy_d2h(&self, dst: &Tensor, src: &Tensor);
+    fn copy_h2d(&self, dst: &Tensor, src: &Tensor);
 }
 
 pub fn copy_h2d(dst: &Tensor, src: &Tensor) {
@@ -61,8 +23,8 @@ pub fn copy_h2d(dst: &Tensor, src: &Tensor) {
         return;
     }
 
-    let _op = transfer(&COPY_H2D, dst, src, dst.device());
-    COPY_H2D.dispatch(dst.device())(dst, src);
+    let _op = transfer("copy_h2d", dst, src, dst.device());
+    dst.device().backend().transfer().copy_h2d(dst, src);
 }
 
 pub fn copy_d2h(dst: &Tensor, src: &Tensor) {
@@ -72,13 +34,13 @@ pub fn copy_d2h(dst: &Tensor, src: &Tensor) {
         return;
     }
 
-    let _op = transfer(&COPY_D2H, dst, src, src.device());
+    let _op = transfer("copy_d2h", dst, src, src.device());
     src.wait_();
-    COPY_D2H.dispatch(src.device())(dst, src);
+    src.device().backend().transfer().copy_d2h(dst, src);
 }
 
 fn transfer(
-    op: &Op<CopyKernel>,
+    name: &'static str,
     dst: &Tensor,
     src: &Tensor,
     device: Device,
@@ -87,7 +49,7 @@ fn transfer(
         return None;
     }
 
-    let mut guard = crate::profiler::record_op(op.name(), || vec![src.ty()]);
+    let mut guard = crate::profiler::record_op(name, || vec![src.ty()]);
     guard.outputs(|| vec![dst.ty()]);
     Some(guard)
 }

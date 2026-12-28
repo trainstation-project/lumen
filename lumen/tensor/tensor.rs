@@ -6,7 +6,7 @@ use super::tensor_options::{DEFAULT_DTYPE, TensorOptions};
 use crate::device::Device;
 use crate::graph::TensorType;
 use crate::profiler::RecordGuard;
-use crate::runtime::device_transfer::{copy_d2h, copy_h2d};
+use crate::runtime::device_transfer::{DeviceTransfer as _, copy_d2h, copy_h2d, for_device};
 use std::sync::Arc;
 
 /// The device in `options`, defaulting to the CPU.
@@ -872,7 +872,7 @@ impl Tensor {
             && self.is_contiguous()
             && src.is_contiguous()
         {
-            crate::runtime::device_transfer::tpu::copy_tpu(self, src);
+            for_device(self.device()).copy_d2d(self, src);
             return Ok(self);
         }
 
