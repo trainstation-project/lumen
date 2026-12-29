@@ -353,8 +353,14 @@ pub(crate) fn transpose(
             vec![Some(b.reshape(ct, &shape)?)]
         }
         HostWait | DeviceWait => vec![Some(ct)],
-        ToHost => vec![Some(b.apply(ToDevice, &[ct])?)],
-        ToDevice => vec![Some(b.apply(ToHost, &[ct])?)],
+        ToHost => {
+            let copy = b.apply(ToDevice, &[ct])?;
+            vec![Some(b.device_wait(copy)?)]
+        }
+        ToDevice => {
+            let copy = b.apply(ToHost, &[ct])?;
+            vec![Some(b.device_wait(copy)?)]
+        }
         Transpose { permutation } => {
             let mut inverse: Vec<usize> = (0..permutation.len()).collect();
             inverse.sort_by_key(|&i| permutation[i]);

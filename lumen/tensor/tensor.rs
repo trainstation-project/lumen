@@ -6,7 +6,6 @@ use super::tensor_options::{DEFAULT_DTYPE, TensorOptions};
 use crate::device::Device;
 use crate::graph::TensorType;
 use crate::profiler::RecordGuard;
-use crate::runtime::device_transfer::{copy_d2h, copy_h2d};
 use std::sync::Arc;
 
 /// The device in `options`, defaulting to the CPU.
@@ -258,11 +257,16 @@ impl Tensor {
         }
 
         if self.device() != Device::Cpu(0) {
-            return copy_h2d(self, &Self::host(data));
+            return self
+                .device()
+                .backend()
+                .transfer()
+                .copy_h2d(self, &Self::host(data));
         }
 
         assert!(self.is_contiguous() && self.numel() == data.len());
 
+        self.wait_();
         unsafe {
             std::ptr::copy_nonoverlapping(data.as_ptr().cast(), self.data_ptr(), size_of_val(data))
         }
@@ -616,7 +620,8 @@ impl Tensor {
         recorded(op, t)
     }
 
-    /// A copy on `device`, or this tensor if already there.
+    /// A copy on `device`, or this tensor if already there. Copies to the host may stay pending until read or
+    /// waited.
     pub fn to(&self, device: Device) -> Self {
         let op = crate::profiler::record_op(op_name!("to"), || vec![self.ty()]);
         recorded(op, self.copy_to(device))
@@ -638,11 +643,26 @@ impl Tensor {
         Ok(plan.run_on(std::slice::from_ref(self), device)?.remove(0))
     }
 
+    /// This tensor on the host for reading now: its copy, or it, waited for.
+    pub(crate) fn on_host(&self) -> Self {
+        let host = self.copy_to(Device::Cpu(0));
+        host.wait_();
+        host
+    }
+
     /// Copies to `device`, keeping the strides by copying the storage span the view covers.
+    /// A copy to the host is only started (`wait_`).
     pub(crate) fn copy_to(&self, device: Device) -> Self {
         if device == self.device() {
             return self.clone();
         }
+
+        let to_host = |src: &Self| {
+            let backend = src.device().backend();
+            let out = backend.transfer().host_for(src);
+            backend.transfer().copy_d2h(&out, src);
+            out
+        };
 
         assert!(
             self.device() != Device::Meta(0),
@@ -651,7 +671,7 @@ impl Tensor {
 
         // Device-to-device copies go through the host.
         if device != Device::Cpu(0) && self.device() != Device::Cpu(0) {
-            return self.copy_to(Device::Cpu(0)).copy_to(device);
+            return self.on_host().copy_to(device);
         }
 
         // TPU tensors are tiled, so they are copied whole and contiguous.
@@ -662,26 +682,31 @@ impl Tensor {
             );
 
             let src = dispatch_dtype!(self.dtype, T => self.contiguous::<T>());
-            let options = TensorOptions::new().dtype(self.dtype).device(device);
-            let out = unsafe { Self::empty(&self.shape, options) };
-
-            match device {
-                Device::Cpu(_) => copy_d2h(&out, &src),
-                _ => copy_h2d(&out, &src),
+            if let Device::Cpu(_) = device {
+                return to_host(&src);
             }
 
+            let options = TensorOptions::new().dtype(self.dtype).device(device);
+            let out = unsafe { Self::empty(&self.shape, options) };
+            device.backend().transfer().copy_h2d(&out, &src);
             return out;
         }
 
         let span = self.span();
-        let options = TensorOptions::new().dtype(self.dtype).device(device);
-        let out = unsafe { Self::empty(&span.shape, options) };
 
-        match device {
-            Device::Meta(_) => {}
-            Device::Cpu(_) => copy_d2h(&out, &span),
-            _ => copy_h2d(&out, &span),
-        }
+        let out = match device {
+            Device::Cpu(_) => to_host(&span),
+            _ => {
+                let options = TensorOptions::new().dtype(self.dtype).device(device);
+                let out = unsafe { Self::empty(&span.shape, options) };
+
+                if !matches!(device, Device::Meta(_)) {
+                    device.backend().transfer().copy_h2d(&out, &span);
+                }
+
+                out
+            }
+        };
 
         Tensor {
             storage: out.storage,
@@ -712,7 +737,7 @@ impl Tensor {
             return out;
         }
 
-        let host = self.copy_to(Device::Cpu(0));
+        let host = self.on_host();
         let base = host.storage.data_ptr().cast_const().cast::<T>();
 
         for_each_index(&self.shape, |idx| {
@@ -747,8 +772,12 @@ impl Tensor {
         }
     }
 
-    /// Waits for pending device work on this tensor.
+    /// Waits for pending device work or a transfer into this tensor to finish.
     pub fn wait_(&self) -> &Self {
+        if matches!(self.device(), Device::Cpu(_)) {
+            crate::runtime::device_transfer::pending::wait_for(self);
+        }
+
         crate::runtime::wait::wait(self);
         self
     }
@@ -872,15 +901,15 @@ impl Tensor {
             && self.is_contiguous()
             && src.is_contiguous()
         {
-            crate::runtime::device_transfer::copy_tpu(self, src);
+            self.device().backend().transfer().copy_d2d(self, src);
             return Ok(self);
         }
 
         // Remaining cases stage `src` as a contiguous host tensor.
-        let host = dispatch_dtype!(src.dtype, T => src.copy_to(Device::Cpu(0)).contiguous::<T>());
+        let host = dispatch_dtype!(src.dtype, T => src.on_host().contiguous::<T>());
 
         if self.is_contiguous() {
-            copy_h2d(self, &host);
+            self.device().backend().transfer().copy_h2d(self, &host);
             return Ok(self);
         }
 

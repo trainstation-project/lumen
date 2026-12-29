@@ -334,8 +334,8 @@ def test_launches_are_named_after_what_they_compute():
 def test_host_waits_are_profiled():
     """The host's waits are CPU ranges (the GPU does nothing for them):
     ``lumen.mps.synchronize()`` as ``lumen::synchronize``, and a read of a
-    result (``item``) as ``lumen::wait`` in its transfer to the host
-    (``lumen::copy_d2h``), spanning the run's kernels."""
+    result (``item``) as ``lumen::wait`` in the read, after the copy to the
+    host it queued (``copy_d2h``), spanning the run's kernels."""
     import numpy as np
 
     f = lumen.compile(lambda x: F.sum(F.exp(F.matmul(x, x, "float32", "float32"))), device="mps")
@@ -354,8 +354,8 @@ def test_host_waits_are_profiled():
     (sync,) = [e for e in events if e["name"] == "lumen::synchronize"]
     (wait,) = [e for e in events if e["name"] == "lumen::wait"]
     assert sync["kind"] == wait["kind"] == "op" and sync["device"] == wait["device"] == "cpu:0"
-    copy = by_id[wait["parent"]]
-    assert copy["name"] == "lumen::copy_d2h" and by_id[copy["parent"]]["name"] == "lumen::get"
+    (copy,) = [e for e in events if e["name"] == "copy_d2h" and e["kind"] == "op"]
+    assert wait["parent"] == copy["parent"] and by_id[wait["parent"]]["name"] == "lumen::get"
 
 
 @pytest.mark.mps
@@ -372,18 +372,17 @@ def test_device_transfers_are_profiled():
     with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.MPS], record_shapes=True) as prof:
         f(x).tolist()
     events = prof.events()
-    by_id = {e["id"]: e for e in events}
 
     def one(name, kind):
         """Returns the single event named ``name`` of ``kind``."""
         (event,) = [e for e in events if e["name"] == name and e["kind"] == kind]
         return event
 
-    h2d, d2h, wait = one("lumen::copy_h2d", "op"), one("lumen::copy_d2h", "op"), one("lumen::wait", "op")
+    h2d, d2h, wait = one("copy_h2d", "op"), one("copy_d2h", "op"), one("lumen::wait", "op")
     assert h2d["inputs"] == h2d["outputs"] == [("float32", [64, 64])]
     assert d2h["inputs"] == d2h["outputs"]
-    assert by_id[wait["parent"]] is d2h
-    assert not [e for e in events if e["kind"] == "gpu" and "copy" in e["name"]]
+    assert wait.get("parent") == d2h.get("parent")
+    assert [e["name"] for e in events if e["kind"] == "gpu" and "copy" in e["name"]] == ["copy_d2h"]
 
 
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA, TPU], indirect=True)

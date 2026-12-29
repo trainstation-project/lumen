@@ -1,8 +1,7 @@
-//! Host copy kernel for device transfers.
-
 use crate::Tensor;
 
-/// Copies `dst.nbytes()` bytes from `src` to `dst` with a plain memcpy.
-pub(super) fn memcpy(dst: &Tensor, src: &Tensor) {
-    unsafe { std::ptr::copy_nonoverlapping(src.data_ptr(), dst.data_ptr(), dst.nbytes()) }
+impl super::DeviceTransfer for crate::device::cpu::Cpu {
+    fn copy_d2d(&self, dst: &Tensor, src: &Tensor) {
+        unsafe { std::ptr::copy_nonoverlapping(src.data_ptr(), dst.data_ptr(), dst.nbytes()) }
+    }
 }

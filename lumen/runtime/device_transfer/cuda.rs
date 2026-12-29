@@ -1,33 +1,67 @@
-//! CUDA host-to-device and device-to-host copies via `cudaMemcpyAsync` on the default stream: ordered after the
-//! device work queued before them, without the host waiting for that work unless it reads the result.
-
+use super::pending::{self, Pending};
 use crate::Tensor;
+use crate::allocator::cuda::pinned::{is_pinned, pinned};
 use crate::device::Device;
+use crate::runtime::event::{Event, event_for};
 
-/// `cudaMemcpyHostToDevice`.
 const HOST_TO_DEVICE: i32 = 1;
-/// `cudaMemcpyDeviceToHost`.
 const DEVICE_TO_HOST: i32 = 2;
+const DEVICE_TO_DEVICE: i32 = 3;
 
-/// Copies host tensor `src` into CUDA tensor `dst` without waiting for the device: the copy runs after the work
-/// queued before it, and the driver has staged `src` by the time this returns, so `src` may be freed.
-pub(super) fn copy_h2d(dst: &Tensor, src: &Tensor) {
-    copy(dst.device(), dst, src, HOST_TO_DEVICE, false);
+impl super::DeviceTransfer for crate::device::cuda::Cuda {
+    fn copy_d2d(&self, dst: &Tensor, src: &Tensor) {
+        copy(dst.device(), dst, src, DEVICE_TO_DEVICE);
+    }
+
+    fn h2d(&self, dst: &Tensor, src: &Tensor) {
+        copy(dst.device(), dst, src, HOST_TO_DEVICE);
+
+        if is_pinned(src.data_ptr()) {
+            let keep = vec![src.clone(), dst.clone()];
+            pending::add(Pending::new(src, recorded(dst.device()), keep));
+        }
+    }
+
+    fn host_for(&self, src: &Tensor) -> Tensor {
+        unsafe { Tensor::empty_with(src.shape(), src.dtype(), Device::Cpu(0), pinned()) }
+    }
+
+    fn d2h(&self, dst: &Tensor, src: &Tensor) -> Option<Pending> {
+        let direct = is_pinned(dst.data_ptr());
+        let to = if direct {
+            dst.clone()
+        } else {
+            self.host_for(src)
+        };
+
+        copy(src.device(), &to, src, DEVICE_TO_HOST);
+        let keep = vec![src.clone(), to.clone()];
+        let copy = Pending::new(dst, recorded(src.device()), keep);
+
+        Some(match direct {
+            true => copy,
+            false => {
+                let dst = dst.clone();
+                copy.then(move || unsafe {
+                    std::ptr::copy_nonoverlapping(to.data_ptr(), dst.data_ptr(), dst.nbytes())
+                })
+            }
+        })
+    }
 }
 
-/// Copies CUDA tensor `src` into host tensor `dst`, waiting for it (and the work queued before it) to finish so
-/// the host can read `dst`.
-pub(super) fn copy_d2h(dst: &Tensor, src: &Tensor) {
-    copy(src.device(), dst, src, DEVICE_TO_HOST, true);
+fn recorded(device: Device) -> Box<dyn Event> {
+    let mut event = event_for(device, false).unwrap_or_else(|e| panic!("{e}"));
+    event.record().unwrap_or_else(|e| panic!("{e}"));
+    event
 }
 
-/// Queues `cudaMemcpyAsync` on `device`'s default stream under the profiler's CUPTI correlation, then waits for
-/// the stream when `wait`; panics on failure.
-fn copy(device: Device, dst: &Tensor, src: &Tensor, kind: i32, wait: bool) {
+fn copy(device: Device, dst: &Tensor, src: &Tensor, kind: i32) {
     let Device::Cuda(index) = device else {
         unreachable!("the CUDA copy kernel runs on CUDA tensors")
     };
 
+    crate::device::cuda::CUDA.set_device(index);
     let nbytes = dst.nbytes();
     let mut err = 0;
 
@@ -46,59 +80,5 @@ fn copy(device: Device, dst: &Tensor, src: &Tensor, kind: i32, wait: bool) {
     assert_eq!(
         err, 0,
         "cudaMemcpyAsync of {nbytes} bytes (kind {kind}) on cuda:{index} failed (error {err})"
-    );
-
-    if wait {
-        crate::runtime::stream::cuda::synchronize_external(index, 0);
-    }
-}
-
-/// Starts copying CUDA tensor `src` into host tensor `dst` and returns the event recorded after the copy on the
-/// default stream, to wait on before reading `dst`; when `dst` is not pinned (a copy into it would block anyway),
-/// copies synchronously and returns `None`.
-pub(super) fn copy_d2h_async(dst: &Tensor, src: &Tensor) -> Option<usize> {
-    use crate::runtime::stream::cuda::{EVENT_DISABLE_TIMING, ffi};
-
-    let Device::Cuda(index) = src.device() else {
-        unreachable!("the CUDA copy kernel runs on CUDA tensors")
-    };
-
-    if !crate::allocator::cuda::pinned::is_pinned(dst.data_ptr()) {
-        super::copy_d2h(dst, src);
-        return None;
-    }
-
-    crate::device::cuda::CUDA.set_device(index);
-    let _op = super::transfer(&super::COPY_D2H, dst, src, src.device());
-    copy(src.device(), dst, src, DEVICE_TO_HOST, false);
-
-    let mut event = std::ptr::null_mut();
-
-    let made = unsafe { ffi::cudaEventCreateWithFlags(&mut event, EVENT_DISABLE_TIMING) };
-    assert_eq!(
-        made, 0,
-        "cudaEventCreateWithFlags on cuda:{index} failed (error {made})"
-    );
-
-    let recorded = unsafe { ffi::cudaEventRecord(event, std::ptr::null_mut()) };
-    assert_eq!(
-        recorded, 0,
-        "cudaEventRecord on cuda:{index} failed (error {recorded})"
-    );
-
-    Some(event as usize)
-}
-
-/// Blocks until `event` (from `copy_d2h_async` on device `index`) has completed, then destroys it.
-pub(super) fn wait_event(index: usize, event: usize) {
-    use crate::runtime::stream::cuda::ffi;
-    crate::device::cuda::CUDA.set_device(index);
-
-    let waited = unsafe { ffi::cudaEventSynchronize(event as *mut std::ffi::c_void) };
-    unsafe { ffi::cudaEventDestroy(event as *mut std::ffi::c_void) };
-
-    assert_eq!(
-        waited, 0,
-        "waiting for a copy to the host on cuda:{index} failed (error {waited})"
     );
 }

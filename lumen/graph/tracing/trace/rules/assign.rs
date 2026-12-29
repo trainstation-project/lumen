@@ -284,7 +284,8 @@ pub(crate) fn to<'py>(
         Some("cpu") => out = cpu(&out)?,
         Some("meta") | None => {}
         Some(_) if here.as_deref() == Some("cpu") => {
-            out = emit(x.py(), Primitive::ToDevice, &[&out])?
+            let copy = emit(x.py(), Primitive::ToDevice, &[&out])?;
+            out = emit(x.py(), Primitive::DeviceWait, &[&copy])?
         }
         Some(_) => {}
     }
@@ -292,13 +293,15 @@ pub(crate) fn to<'py>(
     Ok(out)
 }
 
-/// `x` on the host (`Tensor.cpu`): itself if it is there, else copied there (`prims.to_host`).
+/// `x` on the host (`Tensor.cpu`): itself if it is there, else copied there (`prims.to_host`) and waited for,
+/// which the scheduler does as late as it can.
 pub(crate) fn cpu<'py>(x: &T<'py>) -> PyResult<T<'py>> {
     if device_type(x.borrow().device.bind(x.py()))?.as_deref() == Some("cpu") {
         return Ok(x.clone());
     }
 
-    let out = emit(x.py(), Primitive::ToHost, &[x])?;
+    let copy = emit(x.py(), Primitive::ToHost, &[x])?;
+    let out = emit(x.py(), Primitive::DeviceWait, &[&copy])?;
     out.borrow_mut().weak = x.borrow().weak;
     Ok(out)
 }

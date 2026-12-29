@@ -367,5 +367,5 @@ def test_random_state_is_passed_by_value():
     with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.MPS], record_shapes=True) as prof:
         f(x)
         lumen.mps.synchronize()
-    copies = [e["inputs"] for e in prof.events() if e["name"] == "lumen::copy_h2d"]
+    copies = [e["inputs"] for e in prof.events() if e["name"] == "copy_h2d" and e["kind"] == "op"]
     assert copies == [[("float32", [1024])]]

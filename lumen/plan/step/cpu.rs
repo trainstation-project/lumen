@@ -128,10 +128,10 @@ impl crate::codegen::kernel::Kernel for Wait {
 
     /// Waits for the operand's pending copy, then writes it to the output unless it is already there.
     fn run(&self, step: &CpuStep, _: Option<&()>, p: &Pointers) -> Result<(), String> {
-        crate::runtime::device_transfer::pending::wait(p.inputs[0].addr());
+        let nbytes = step.output.1.numel() * step.output.1.dtype.size_of();
+        crate::runtime::device_transfer::pending::wait(p.inputs[0].addr(), nbytes);
 
         if p.output.cast_const() != p.inputs[0] {
-            let nbytes = step.output.1.numel() * step.output.1.dtype.size_of();
             unsafe { std::ptr::copy_nonoverlapping(p.inputs[0], p.output, nbytes) };
         }
 

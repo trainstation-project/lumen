@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from helpers import CPU, CUDA, MPS, TPU
+from helpers import CPU, CUDA, MPS, TPU, TRITON_CUDA
 
 import lumen
 
@@ -178,3 +178,30 @@ def test_copies_round_trip_without_touching_their_neighbours(device, shape):
     bf16 = lumen.from_numpy(hosts[0]).to(dtype="bfloat16")
     on_host = lambda t: lumen.to_numpy(t.to("cpu").to(dtype="float32"))  # noqa: E731
     np.testing.assert_array_equal(on_host(bf16.to(device)), on_host(bf16))
+
+
+@pytest.mark.parametrize("device", [MPS, TRITON_CUDA, TPU], indirect=True)
+def test_a_copy_to_the_host_holds_the_values_at_the_call(device):
+    """``.to("cpu")`` returns before its data is there, and a write to the
+    device tensor after it does not change what arrives, with or without a
+    ``wait_``; reading the device tensor itself (``tolist``) is finished."""
+    want = np.arange(4096, dtype=np.float32)
+    t = lumen.from_numpy(want).to(device)
+    assert t.tolist() == want.tolist()
+    waited, read = t.to("cpu"), t.to("cpu")
+    t.fill_(-1.0)
+    assert waited.wait_() is waited
+    np.testing.assert_array_equal(lumen.to_numpy(waited), want)
+    assert read.tolist() == want.tolist()
+    assert t.tolist() == [-1.0] * 4096
+
+
+@pytest.mark.parametrize("device", [MPS, TRITON_CUDA, TPU], indirect=True)
+def test_a_host_write_waits_for_a_copy_reading_it(device):
+    """A host tensor copied to a device and then written: the device tensor
+    has the values from before the write."""
+    want = np.arange(4096, dtype=np.float32)
+    host = lumen.from_numpy(want).to(device).to("cpu")
+    moved = host.to(device)
+    host.fill_(-1.0)
+    assert moved.tolist() == want.tolist()

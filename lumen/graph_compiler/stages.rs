@@ -3,7 +3,7 @@
 
 use super::Options;
 use crate::Device;
-use crate::graph::{Graph, Primitive, Var};
+use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::{Source, Stage, Staged};
 use crate::plan::{ALIGNMENT, Plan, StagedPlan, lcm};
 
@@ -16,16 +16,16 @@ enum Place {
     Device,
 }
 
-/// `graph` with every `ToHost`/`ToDevice` node removed and its readers wired to the moved value.
+/// `graph` with every `ToHost`/`ToDevice` node and the `DeviceWait` on it removed, their readers wired to the moved
+/// value.
 pub(crate) fn without_transfers(graph: &Graph) -> Graph {
-    let transfer = |p: &Primitive| matches!(p, Primitive::ToHost | Primitive::ToDevice);
-
     if !graph.nodes().iter().any(|n| transfer(&n.primitive)) {
         return graph.clone();
     }
 
     let mut out = Graph::new();
     let mut map: Vec<Var> = vec![0; graph.types.len()];
+    let mut moved = vec![false; graph.types.len()];
 
     for &v in graph.inputs() {
         map[v] = out.input(graph.type_of(v).clone());
@@ -34,7 +34,10 @@ pub(crate) fn without_transfers(graph: &Graph) -> Graph {
     for node in graph.nodes() {
         out.set_origin(node);
 
-        map[node.output] = if transfer(&node.primitive) {
+        let waits = matches!(node.primitive, Primitive::DeviceWait) && moved[node.inputs[0]];
+        moved[node.output] = transfer(&node.primitive);
+
+        map[node.output] = if moved[node.output] || waits {
             map[node.inputs[0]]
         } else {
             let inputs: Vec<Var> = node.inputs.iter().map(|&v| map[v]).collect();
@@ -49,6 +52,11 @@ pub(crate) fn without_transfers(graph: &Graph) -> Graph {
     out
 }
 
+/// Whether `p` copies its operand between the host and the device.
+fn transfer(p: &Primitive) -> bool {
+    matches!(p, Primitive::ToHost | Primitive::ToDevice)
+}
+
 /// Per-value placement of a graph into stages.
 struct Placement<'a> {
     graph: &'a Graph,
@@ -60,6 +68,21 @@ struct Placement<'a> {
     /// For a transfer that crosses sides, the value it moves.
     crossing: Vec<Option<Var>>,
     producer: Vec<Option<usize>>,
+}
+
+impl Placement<'_> {
+    /// Whether `v` is a copy to the host, which only a `DeviceWait` may read there.
+    fn copied(&self, v: Var) -> bool {
+        let v = self.alias[v];
+        self.crossing[v].is_some() && self.place[v] == Place::Host
+    }
+
+    /// The copy to the host that `v` is the `DeviceWait` of.
+    fn waited(&self, v: Var) -> Option<Var> {
+        let node = &self.graph.nodes()[self.producer[v]?];
+        let waits = matches!(node.primitive, Primitive::DeviceWait) && self.copied(node.inputs[0]);
+        waits.then(|| self.alias[node.inputs[0]])
+    }
 }
 
 /// A stage's graph under construction.
@@ -97,11 +120,14 @@ pub(crate) fn compile(
         })
         .collect();
 
-    // Build each non-aliased, non-transfer value in its stage; free values are pulled in on demand.
+    // Build each non-aliased, non-transfer value in its stage; free values, and waits for copies to the host (one no
+    // op reads would block for nothing), are pulled in on demand.
     for node in graph.nodes() {
         let v = node.output;
 
-        if let (Some(s), None, true) = (p.stage[v], p.crossing[v], p.alias[v] == v) {
+        if let (Some(s), None, true) = (p.stage[v], p.crossing[v], p.alias[v] == v)
+            && p.waited(v).is_none()
+        {
             value(&p, &mut builders, s, v);
         }
     }
@@ -111,6 +137,8 @@ pub(crate) fn compile(
         .iter()
         .map(|&o| {
             let o = p.alias[o];
+            // A returned copy to the host may still be in flight: whoever reads the tensor waits for it.
+            let o = p.waited(o).unwrap_or(o);
 
             match (p.place[o], p.producer[o]) {
                 (Place::Free, Some(_)) => {
@@ -311,6 +339,10 @@ fn place<'a>(
             Primitive::ToHost | Primitive::ToDevice => {
                 let u = p.alias[node.inputs[0]];
 
+                if let Primitive::ToDevice = node.primitive {
+                    read(&p, node)?;
+                }
+
                 let to = match node.primitive {
                     Primitive::ToHost => Place::Host,
                     _ => Place::Device,
@@ -325,6 +357,16 @@ fn place<'a>(
                     p.stage[v] = Some(p.stage[u].expect("a placed value") + 1);
                     p.crossing[v] = Some(u);
                 }
+            }
+            // A wait for a copy that moves nothing, or for one to the device, which the device's queue already orders
+            // before its readers.
+            Primitive::DeviceWait
+                if !p.copied(node.inputs[0])
+                    && p.producer[node.inputs[0]]
+                        .is_some_and(|i| transfer(&graph.nodes()[i].primitive)) =>
+            {
+                let u = p.alias[node.inputs[0]];
+                (p.place[v], p.alias[v], p.stage[v]) = (p.place[u], u, p.stage[u]);
             }
             _ => {
                 let on = |side: Place| node.inputs.iter().any(|&u| p.place[u] == side);
@@ -341,12 +383,27 @@ fn place<'a>(
                     (false, false) => Place::Free,
                 };
 
+                if !matches!(node.primitive, Primitive::DeviceWait) {
+                    read(&p, node)?;
+                }
+
                 p.stage[v] = node.inputs.iter().filter_map(|&u| p.stage[u]).max();
             }
         }
     }
 
     Ok(p.place.contains(&Place::Host).then_some(p))
+}
+
+/// Errors when `node` reads a copy to the host that no `DeviceWait` has waited for.
+fn read(p: &Placement, node: &Node) -> Result<(), String> {
+    match node.inputs.iter().any(|&v| p.copied(v)) {
+        true => Err(format!(
+            "{}: reads a copy to the host that may not have arrived: read its device_wait (x.cpu() has one)",
+            p.graph.label(node)
+        )),
+        false => Ok(()),
+    }
 }
 
 /// `v`'s value in stage `s`'s graph, computing it there (with its operands) when it belongs to
@@ -358,11 +415,15 @@ fn value(p: &Placement, builders: &mut [Builder], s: usize, v: Var) -> Var {
         return b;
     }
 
-    let computed = match (p.place[v], p.stage[v], p.crossing[v]) {
-        (Place::Free, ..) => p.producer[v].is_some(),
-        (_, Some(t), None) => t == s && p.producer[v].is_some(),
-        _ => false,
-    };
+    // Each host stage waits for the copies it reads itself.
+    let waits = builders[s].host && p.waited(v).is_some();
+
+    let computed = waits
+        || match (p.place[v], p.stage[v], p.crossing[v]) {
+            (Place::Free, ..) => p.producer[v].is_some(),
+            (_, Some(t), None) => t == s && p.producer[v].is_some(),
+            _ => false,
+        };
 
     let b = if computed {
         let node = &p.graph.nodes()[p.producer[v].expect("a computed value")];
@@ -382,17 +443,7 @@ fn value(p: &Placement, builders: &mut [Builder], s: usize, v: Var) -> Var {
     } else {
         let source = source(p, builders, v);
         builders[s].inputs.push(source);
-        let input = builders[s].graph.input(p.graph.type_of(v).clone());
-
-        // A copy from the device arrives asynchronously: its readers read it after a `device_wait`, which the
-        // scheduler places just before the first of them.
-        match source {
-            Source::ToHost(..) => builders[s]
-                .graph
-                .apply(Primitive::DeviceWait, &[input])
-                .expect("a wait passes its operand's type through"),
-            _ => input,
-        }
+        builders[s].graph.input(p.graph.type_of(v).clone())
     };
 
     builders[s].map[v] = Some(b);

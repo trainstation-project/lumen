@@ -5,7 +5,7 @@ mod cuda;
 #[cfg(lumen_mps_linked)]
 mod mps;
 #[cfg(lumen_tpu_linked)]
-mod tpu;
+pub(crate) mod tpu;
 
 use std::any::Any;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};

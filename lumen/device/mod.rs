@@ -6,6 +6,7 @@ pub(crate) mod python;
 pub mod tpu;
 
 use crate::allocator::Allocator;
+use crate::runtime::device_transfer::DeviceTransfer;
 use std::fmt;
 use std::sync::Arc;
 
@@ -30,6 +31,7 @@ pub trait DeviceBackend: Sync {
 
     fn set_device(&self, _index: usize) {}
     fn allocator(&self, index: usize) -> Arc<dyn Allocator>;
+    fn transfer(&self) -> &dyn DeviceTransfer;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

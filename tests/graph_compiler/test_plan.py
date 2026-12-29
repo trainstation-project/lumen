@@ -80,7 +80,7 @@ def test_reads_strided_inputs_in_place(device):
         t = x.transpose(0, 1).contiguous()
         y.transpose(0, 1).copy_(x)
         y.transpose(0, 1)[3].fill_(-2.0)
-    host = {"lumen::to_vec", "lumen::copy_h2d", "lumen::copy_d2h"}
+    host = {"lumen::to_vec", "copy_h2d", "copy_d2h"}
     assert not [e for e in prof.events() if e["name"] in host]
     assert t.is_contiguous() and lumen.to_numpy(t).tolist() == a.T.tolist()
     expected = a.T.copy()
@@ -379,8 +379,8 @@ def test_cpu_inside_a_compiled_function_transfers(device):
     started without waiting), then the ops reading it on the host, compiled
     for the CPU, as PyTorch runs ops on CPU tensors (no kernels), the
     result a CPU tensor. The host stage waits for the copy at its
-    ``device_wait``, before the first op reading it: on MPS the copy
-    (``lumen::copy_d2h``) runs there. An op reading host and device values
+    ``device_wait``, before the first op reading it, while the GPU runs the
+    copy, queued at ``to_host``. An op reading host and device values
     raises PyTorch's error. The gradient comes back to the device
     (``to_device``)."""
 
@@ -399,14 +399,14 @@ def test_cpu_inside_a_compiled_function_transfers(device):
             y = f(x)
         events = prof.events()
         by_id = {e["id"]: e for e in events}
-        assert [e["name"] for e in events if e["kind"] == "gpu"] == ["mul"]
-        (copy,) = [e for e in events if e["name"] == "lumen::copy_d2h"]
+        assert [e["name"] for e in events if e["kind"] == "gpu"] == ["mul", "copy_d2h"]
+        (copy,) = [e for e in events if e["name"] == "copy_d2h" and e["kind"] == "op"]
         names = []
         while copy.get("parent") in by_id:
             copy = by_id[copy["parent"]]
             names.append(copy["name"])
-        assert "device_wait" in names
-        assert any(e["name"] == "to_host" for e in events)
+        assert "to_host" in names
+        assert any(e["name"] == "device_wait" for e in events)
     else:
         y = f(x)
     assert y.device == "cpu:0" and y.tolist() == [7.0, 13.0]

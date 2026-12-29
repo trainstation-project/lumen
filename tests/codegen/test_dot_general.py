@@ -118,7 +118,7 @@ def test_matmul_tiles_fit_its_rows(m, tiles):
             for f, want in ((plain, product), (fused, np.maximum(product, 0))):
                 with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.MPS]) as prof:
                     got = lumen.to_numpy(lumen.compile(f)(a, b))
-                (kernel,) = {e["kernel"] for e in prof.events() if e["kind"] == "gpu"}
+                (kernel,) = {e["kernel"] for e in prof.events() if e["kind"] == "gpu" and e["name"] != "copy_d2h"}
                 ran = "small" if "small" in kernel else "mid" if "mid" in kernel else "large"
                 assert tuned or ran == tiles, kernel
                 np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-3)

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::DeviceBackend;
+use super::{DeviceBackend, DeviceTransfer};
 use crate::allocator::Allocator;
 
 pub mod chip;
@@ -119,6 +119,16 @@ impl DeviceBackend for Tpu {
 
     #[cfg(not(lumen_tpu_linked))]
     fn allocator(&self, _index: usize) -> Arc<dyn Allocator> {
+        unreachable!("TPU is never available without its runtime")
+    }
+
+    #[cfg(lumen_tpu_linked)]
+    fn transfer(&self) -> &dyn DeviceTransfer {
+        self
+    }
+
+    #[cfg(not(lumen_tpu_linked))]
+    fn transfer(&self) -> &dyn DeviceTransfer {
         unreachable!("TPU is never available without its runtime")
     }
 }

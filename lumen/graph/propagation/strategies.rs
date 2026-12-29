@@ -31,7 +31,7 @@ impl Primitive {
             Div => elementwise(placements, Linear::Numerator),
             Max => elementwise(placements, Linear::Same(Op::Max)),
             Binary(BinaryOp::Min) => elementwise(placements, Linear::Same(Op::Min)),
-            ToHost | ToDevice | HostWait => elementwise(placements, Linear::Any),
+            ToHost | ToDevice | HostWait | DeviceWait => elementwise(placements, Linear::Any),
             Eq
             | Lt
             | Exp
@@ -43,7 +43,6 @@ impl Primitive {
             | Unary(_)
             | Binary(_)
             | Select
-            | DeviceWait
             | AllReduce { .. }
             | Broadcast { .. }
             | Reduce { .. } => elementwise(placements, Linear::No),

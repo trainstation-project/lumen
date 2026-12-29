@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use super::copy_to_host;
+use crate::allocator::tpu::buffer::Buffer;
 use crate::allocator::{ALIGNMENT, DataPtr};
 use crate::device::tpu::ONE_AT_A_TIME;
+use crate::runtime::event::Event as _;
 use crate::{DType, Device, Tensor, TensorOptions};
 
 /// Holds the TPU for one test at a time.
@@ -12,11 +13,16 @@ fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// `nbytes` at byte `offset` of `buffer`, waited for.
+fn read_now(buffer: &Buffer, offset: usize, nbytes: usize) -> Result<Vec<u8>, String> {
+    let (event, tiles) = super::read(0, buffer, offset, nbytes)?;
+    event.synchronize()?;
+    Ok(tiles.bytes().to_vec())
+}
+
 /// `nbytes` at byte `offset` of `data`'s buffer.
 fn read(data: &DataPtr, offset: usize, nbytes: usize) -> Vec<u8> {
-    let mut bytes = vec![0; nbytes];
-    copy_to_host(data.buffer().unwrap(), offset, &mut bytes).unwrap();
-    bytes
+    read_now(data.buffer().unwrap(), offset, nbytes).unwrap()
 }
 
 #[test]
@@ -35,7 +41,7 @@ fn allocations_read_back_at_their_offsets() {
 fn reads_past_the_buffer_fail() {
     let _one = one_at_a_time();
     let a = Device::Tpu(0).allocator().unwrap().allocate(256, ALIGNMENT);
-    assert!(copy_to_host(a.buffer().unwrap(), 4 << 30, &mut [0; 16]).is_err());
+    assert!(read_now(a.buffer().unwrap(), 4 << 30, 16).is_err());
 }
 
 #[test]
@@ -53,11 +59,7 @@ fn a_tpu_tensor_copies_to_the_host() {
     // The copy is its raw device bytes untiled.
     let layout = crate::device::tpu::layout::Layout::new(DType::F32, &[64, 3]).unwrap();
     let data = t.storage();
-    let raw = {
-        let mut raw = vec![0u8; layout.bytes()];
-        copy_to_host(data.buffer().unwrap(), 0, &mut raw).unwrap();
-        raw
-    };
+    let raw = read_now(data.buffer().unwrap(), 0, layout.bytes()).unwrap();
     let mut untiled = vec![0u8; 64 * 3 * 4];
     layout.untile(&raw, &mut untiled);
 

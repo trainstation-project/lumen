@@ -463,6 +463,7 @@ fn to_host_graph() -> Graph {
     let three = apply(&mut g, full(&[2], 3.0), &[]);
     let y = apply(&mut g, Mul, &[x, three]);
     let h = apply(&mut g, ToHost, &[y]);
+    let h = apply(&mut g, DeviceWait, &[h]);
     let two = apply(&mut g, full(&[2], 2.0), &[]);
     let z = apply(&mut g, Mul, &[h, two]);
     g.set_outputs(&[z]).unwrap();
@@ -509,6 +510,7 @@ fn host_stages_wait_for_copies_at_their_first_reader() {
     let three = apply(&mut g, full(&[2], 3.0), &[]);
     let y = apply(&mut g, Mul, &[x, three]);
     let h = apply(&mut g, ToHost, &[y]);
+    let h = apply(&mut g, DeviceWait, &[h]);
 
     let iota = Iota {
         dtype: DType::F32,
@@ -673,7 +675,9 @@ fn values_copied_back_at_once_pass_through_a_host_stage() {
     let three = apply(&mut g, full(&[2], 3.0), &[]);
     let y = apply(&mut g, Mul, &[x, three]);
     let h = apply(&mut g, ToHost, &[y]);
+    let h = apply(&mut g, DeviceWait, &[h]);
     let d = apply(&mut g, ToDevice, &[h]);
+    let d = apply(&mut g, DeviceWait, &[d]);
     let two = apply(&mut g, full(&[2], 2.0), &[]);
     let z = apply(&mut g, Mul, &[d, two]);
     g.set_outputs(&[z]).unwrap();
@@ -701,12 +705,99 @@ fn programs_without_host_values_are_one_plan() {
     let mut g = Graph::new();
     let x = g.input(ty(&[2]));
     let d = apply(&mut g, ToDevice, &[x]);
+    let d = apply(&mut g, DeviceWait, &[d]);
     let y = apply(&mut g, Mul, &[d, x]);
     g.set_outputs(&[y]).unwrap();
     let plan = super::compile(&g, crate::Device::Meta(0)).unwrap();
     assert!(plan.staged().is_none());
     let steps: Vec<_> = plan.steps().iter().map(|s| s.primitive.name()).collect();
     assert_eq!(steps, ["mul"]);
+}
+
+/// A staged program with copies both ways, of a program input and of computed values, computes what the graph does; the
+/// CPU stands in for the device.
+#[test]
+fn staged_programs_compute_the_graphs_values() {
+    let mut g = Graph::new();
+    let x = g.input(ty(&[2]));
+    let y = apply(&mut g, Add, &[x, x]);
+    let [hx, hy] = [x, y].map(|v| {
+        let copy = apply(&mut g, ToHost, &[v]);
+        apply(&mut g, DeviceWait, &[copy])
+    });
+    let sum = apply(&mut g, Mul, &[hx, hy]);
+    let back = apply(&mut g, ToDevice, &[sum]);
+    let back = apply(&mut g, DeviceWait, &[back]);
+    let z = apply(&mut g, Add, &[back, x]);
+    g.set_outputs(&[z, hy, sum]).unwrap();
+
+    let device = crate::Device::Cpu(0);
+    let options = super::Options::default();
+    let plan: Box<dyn crate::plan::Plan> = Box::new(
+        super::stages::compile(&g, device, &options)
+            .unwrap()
+            .unwrap(),
+    );
+    let inputs = [data(&[2], 1)];
+    let (want, got) = (g.run(&inputs).unwrap(), plan.run(&inputs).unwrap());
+
+    for (w, r) in want.iter().zip(&got) {
+        assert_eq!(w.to_vec::<f32>(), r.to_vec::<f32>());
+    }
+}
+
+/// A returned copy to the host is not waited for, even beside host work reading another copy.
+#[test]
+fn returned_copies_are_not_waited_for() {
+    let mut g = Graph::new();
+    let x = g.input(ty(&[2]));
+    let three = apply(&mut g, full(&[2], 3.0), &[]);
+    let (y, z) = (
+        apply(&mut g, Mul, &[x, three]),
+        apply(&mut g, Add, &[x, three]),
+    );
+    let [y, z] = [y, z].map(|v| {
+        let copy = apply(&mut g, ToHost, &[v]);
+        apply(&mut g, DeviceWait, &[copy])
+    });
+    let doubled = apply(&mut g, Add, &[z, z]);
+    g.set_outputs(&[y, doubled]).unwrap();
+
+    let plan = super::compile(&g, crate::Device::Meta(0)).unwrap();
+    let staged = plan.staged().expect("a staged plan");
+    assert!(matches!(
+        staged.outputs[0],
+        crate::graph_compiler::Source::ToHost(0, _)
+    ));
+    let steps = staged.stages[1].plan.steps();
+    let names: Vec<&str> = steps.iter().map(|s| s.primitive.name()).collect();
+    assert_eq!(names, ["device_wait", "add"]);
+
+    // With nothing on the host reading a copy there is no host stage at all.
+    g.set_outputs(&[y]).unwrap();
+    let plan = super::compile(&g, crate::Device::Meta(0)).unwrap();
+    let hosts: Vec<bool> = plan
+        .staged()
+        .unwrap()
+        .stages
+        .iter()
+        .map(|s| s.host)
+        .collect();
+    assert_eq!(hosts, [false]);
+}
+
+/// An op reading a copy to the host without its `device_wait` is a compile error, not a read of unwritten memory.
+#[test]
+fn copies_read_without_a_wait_raise() {
+    for back in [false, true] {
+        let mut g = Graph::new();
+        let x = g.input(ty(&[2]));
+        let h = apply(&mut g, ToHost, &[x]);
+        let y = apply(&mut g, if back { ToDevice } else { Exp }, &[h]);
+        g.set_outputs(&[y]).unwrap();
+        let error = super::compile(&g, crate::Device::Meta(0)).unwrap_err();
+        assert!(error.contains("device_wait"), "{error}");
+    }
 }
 
 /// Mixing a host value and a device value in one op is a compile error.

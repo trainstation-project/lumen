@@ -1,8 +1,10 @@
-//! TPU host/device copies; device memory holds tensors in the TPU tiled layout.
-
 #[cfg(test)]
 mod tests;
 
+use std::ffi::c_void;
+use std::ptr::NonNull;
+
+use super::pending::Pending;
 use crate::Tensor;
 use crate::allocator::tpu::buffer::Buffer;
 use crate::codegen::devices::tpu::Tpu;
@@ -11,35 +13,141 @@ use crate::device::tpu::error;
 use crate::device::tpu::layout::row;
 use crate::device::tpu::layout::{Layout, alignment};
 use crate::graph::TensorType;
+use crate::runtime::event::tpu::TpuEvent;
 use crate::runtime::kernel::Launch as _;
 use crate::runtime::kernel::tpu::{TpuLaunch, operand};
 use crate::runtime::stream::tpu::flush;
 
-unsafe extern "C" {
-    fn lumen_tpu_read(
-        buffer: *mut std::ffi::c_void,
-        size: usize,
-        offset: usize,
-        dst: *mut std::ffi::c_void,
-        nbytes: usize,
-    ) -> i32;
+impl super::DeviceTransfer for crate::device::tpu::Tpu {
+    fn copy_d2d(&self, dst: &Tensor, src: &Tensor) {
+        if dst.numel() > 0 {
+            let Device::Tpu(index) = dst.device() else {
+                unreachable!("the TPU copy kernel runs on TPU tensors")
+            };
+
+            let rows = layout(dst).bytes().div_ceil(row());
+
+            let launched = TpuLaunch {
+                device: index,
+                module: "lumen.runtime.device_transfer.tpu",
+                kernel: "copy_d2d",
+                spec: format!("\"device_rows\": {rows}"),
+                operands: &[operand(src, 0), operand(dst, 0)],
+                written: &[1],
+                scalars: &[],
+                prefetch: None,
+                host: &[],
+                sparse: None,
+                lowered: None,
+                carry_in: None,
+                carry_out: None,
+            };
+
+            Tpu::launch(launched)
+                .unwrap_or_else(|e| panic!("copying {rows} rows on tpu:{index} failed: {e}"));
+        }
+    }
+
+    fn d2h(&self, dst: &Tensor, src: &Tensor) -> Option<Pending> {
+        let Device::Tpu(index) = src.device() else {
+            unreachable!("the TPU copy kernel runs on TPU tensors")
+        };
+
+        let (buffer, offset) = operand(src, 0)?;
+
+        flush(index)
+            .unwrap_or_else(|e| panic!("running tpu:{index}'s launches before a copy failed: {e}"));
+
+        let layout = layout(src);
+
+        let (event, tiles) = read(index, &buffer, offset, layout.bytes())
+            .unwrap_or_else(|e| panic!("copying from tpu:{index} failed: {e}"));
+
+        let to = dst.clone();
+        let copy = Pending::new(dst, Box::new(event), vec![src.clone(), dst.clone()]);
+
+        Some(copy.then(move || {
+            let to = unsafe { std::slice::from_raw_parts_mut(to.data_ptr(), to.nbytes()) };
+            layout.untile(tiles.bytes(), to);
+        }))
+    }
+
+    fn h2d(&self, dst: &Tensor, src: &Tensor) {
+        let nbytes = dst.nbytes();
+        let bytes = unsafe { std::slice::from_raw_parts(src.data_ptr(), nbytes) };
+        copy_tiled(dst, &layout(dst).tile(bytes));
+    }
 }
 
-/// The TPU tiled layout of `t`'s dtype and shape.
+unsafe extern "C" {
+    fn lumen_tpu_read(
+        buffer: *mut c_void,
+        size: usize,
+        offset: usize,
+        nbytes: usize,
+        staging: *mut *mut c_void,
+        at: *mut usize,
+    ) -> *mut c_void;
+    fn lumen_tpu_read_free(staging: *mut c_void);
+}
+
+struct Tiles {
+    staging: *mut c_void,
+    at: usize,
+    nbytes: usize,
+}
+
+unsafe impl Send for Tiles {}
+
+impl Tiles {
+    /// The bytes read, once the read is done.
+    fn bytes(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.staging.cast::<u8>().add(self.at), self.nbytes) }
+    }
+}
+
+impl Drop for Tiles {
+    fn drop(&mut self) {
+        unsafe { lumen_tpu_read_free(self.staging) };
+    }
+}
+
+fn read(
+    index: usize,
+    buffer: &Buffer,
+    offset: usize,
+    nbytes: usize,
+) -> Result<(TpuEvent, Tiles), String> {
+    let size = buffer.rows() * row();
+
+    if offset.checked_add(nbytes).is_none_or(|end| end > size) {
+        return Err(format!(
+            "{nbytes} bytes at offset {offset} are outside their buffer's {size}"
+        ));
+    }
+
+    let (mut staging, mut at) = (std::ptr::null_mut(), 0);
+    let handle = buffer.lock();
+
+    let ready =
+        unsafe { lumen_tpu_read(handle.as_ptr(), size, offset, nbytes, &mut staging, &mut at) };
+
+    let ready = NonNull::new(ready).ok_or_else(error)?;
+
+    let tiles = Tiles {
+        staging,
+        at,
+        nbytes,
+    };
+
+    Ok((TpuEvent::of(index, ready)?, tiles))
+}
+
 fn layout(t: &Tensor) -> Layout {
     Layout::new(t.dtype(), t.shape()).unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// Tiles host tensor `src` and launches a DMA kernel writing it into TPU tensor `dst`.
-pub(super) fn copy_h2d(dst: &Tensor, src: &Tensor) {
-    let nbytes = dst.nbytes();
-    let bytes = unsafe { std::slice::from_raw_parts(src.data_ptr(), nbytes) };
-    copy_tiled(dst, &layout(dst).tile(bytes));
-}
-
-/// Host tensors `srcs` (contiguous) sent to TPU `index` in one DMA: each tiled at its own type `types[k]`, back to
-/// back at its alignment in the uint8 buffer `buffer(bytes, alignment)` gives, returned as views of it.
-pub(super) fn copy_h2d_all(
+pub(crate) fn copy_h2d_all(
     index: usize,
     srcs: &[&Tensor],
     types: &[&TensorType],
@@ -83,7 +191,6 @@ pub(super) fn copy_h2d_all(
         .collect()
 }
 
-/// Launches a DMA kernel writing host rows `host` (already in `dst`'s tiled layout) into TPU tensor `dst`.
 fn copy_tiled(dst: &Tensor, host: &[u8]) {
     let Device::Tpu(index) = dst.device() else {
         unreachable!("the TPU copy kernel runs on TPU tensors")
@@ -110,89 +217,4 @@ fn copy_tiled(dst: &Tensor, host: &[u8]) {
 
     Tpu::launch(launched)
         .unwrap_or_else(|e| panic!("copying {nbytes} bytes to tpu:{index} failed: {e}"));
-}
-
-/// Launches a DMA kernel copying TPU tensor `src`'s tiles into TPU tensor `dst` on the same device: batched with the
-/// device's other launches, so nothing waits for it.
-pub(super) fn copy_d2d(dst: &Tensor, src: &Tensor) {
-    let Device::Tpu(index) = dst.device() else {
-        unreachable!("the TPU copy kernel runs on TPU tensors")
-    };
-
-    let rows = layout(dst).bytes().div_ceil(row());
-
-    let launched = TpuLaunch {
-        device: index,
-        module: "lumen.runtime.device_transfer.tpu",
-        kernel: "copy_d2d",
-        spec: format!("\"device_rows\": {rows}"),
-        operands: &[operand(src, 0), operand(dst, 0)],
-        written: &[1],
-        scalars: &[],
-        prefetch: None,
-        host: &[],
-        sparse: None,
-        lowered: None,
-        carry_in: None,
-        carry_out: None,
-    };
-
-    Tpu::launch(launched)
-        .unwrap_or_else(|e| panic!("copying {rows} rows on tpu:{index} failed: {e}"));
-}
-
-/// Runs `src`'s device's pending launches, reads its tiles back and untiles them into host tensor `dst`.
-pub(super) fn copy_d2h(dst: &Tensor, src: &Tensor) {
-    let Device::Tpu(index) = src.device() else {
-        unreachable!("the TPU copy kernel runs on TPU tensors")
-    };
-
-    let nbytes = dst.nbytes();
-
-    // An empty tensor has nothing to copy.
-    let Some((buffer, offset)) = operand(src, 0) else {
-        return;
-    };
-
-    flush(index)
-        .unwrap_or_else(|e| panic!("running tpu:{index}'s launches before a copy failed: {e}"));
-
-    let layout = layout(src);
-    let mut memory = vec![0u8; layout.bytes()];
-
-    copy_to_host(&buffer, offset, &mut memory)
-        .unwrap_or_else(|e| panic!("copying {nbytes} bytes from tpu:{index} failed: {e}"));
-
-    let dst = unsafe { std::slice::from_raw_parts_mut(dst.data_ptr(), nbytes) };
-    layout.untile(&memory, dst);
-}
-
-/// Copies `dst.len()` bytes at byte `offset` of `buffer` into `dst`.
-fn copy_to_host(buffer: &Buffer, offset: usize, dst: &mut [u8]) -> Result<(), String> {
-    let size = buffer.rows() * row();
-
-    if offset.checked_add(dst.len()).is_none_or(|end| end > size) {
-        return Err(format!(
-            "{} bytes at offset {offset} are outside their buffer's {size}",
-            dst.len()
-        ));
-    }
-
-    // Held across the read: a run swaps the buffer's handle.
-    let handle = buffer.lock();
-
-    let failed = unsafe {
-        lumen_tpu_read(
-            handle.as_ptr(),
-            size,
-            offset,
-            dst.as_mut_ptr().cast(),
-            dst.len(),
-        )
-    };
-
-    match failed {
-        0 => Ok(()),
-        _ => Err(error()),
-    }
 }

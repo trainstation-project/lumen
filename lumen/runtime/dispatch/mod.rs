@@ -1,5 +1,3 @@
-//! Op dispatch: each op's built-in kernel per device, and kernels registered for it at runtime.
-
 #[cfg(test)]
 mod tests;
 
@@ -9,7 +7,6 @@ use std::sync::RwLock;
 
 use crate::device::Device;
 
-/// Device kind used to look up kernels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DispatchKey {
     Cpu,
@@ -20,7 +17,6 @@ pub enum DispatchKey {
 }
 
 impl DispatchKey {
-    /// Returns the dispatch key for `device`, ignoring its index.
     pub fn of(device: Device) -> Self {
         match device {
             Device::Cpu(_) => DispatchKey::Cpu,
@@ -34,7 +30,6 @@ impl DispatchKey {
 
 /// Kernels registered at runtime, type-erased, keyed by op name and dispatch key.
 type Dynamic = HashMap<(&'static str, DispatchKey), Box<dyn Any + Send + Sync>>;
-
 /// Global registry of runtime-registered kernels for every op.
 static DYNAMIC: RwLock<Option<Dynamic>> = RwLock::new(None);
 

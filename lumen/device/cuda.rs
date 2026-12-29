@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::DeviceBackend;
+use super::{DeviceBackend, DeviceTransfer};
 use crate::allocator::Allocator;
 
 #[cfg(lumen_cuda_linked)]
@@ -99,6 +99,16 @@ impl DeviceBackend for Cuda {
 
     #[cfg(not(lumen_cuda_linked))]
     fn allocator(&self, _index: usize) -> Arc<dyn Allocator> {
+        unreachable!("CUDA is never available without its runtime")
+    }
+
+    #[cfg(lumen_cuda_linked)]
+    fn transfer(&self) -> &dyn DeviceTransfer {
+        self
+    }
+
+    #[cfg(not(lumen_cuda_linked))]
+    fn transfer(&self) -> &dyn DeviceTransfer {
         unreachable!("CUDA is never available without its runtime")
     }
 }
