@@ -42,7 +42,7 @@ fn build_tpu_shim() {
         "lumen/runtime/device_transfer/tpu/tpu.c",
         "lumen/runtime/kernel/tpu.c",
         "lumen/runtime/stream/tpu.c",
-        "lumen/runtime/event/tpu.c",
+        "lumen/runtime/event/tpu/tpu.c",
         "lumen/profiler/tpu.c",
     ];
 
