@@ -373,3 +373,17 @@ def test_python_values_inside_a_compiled_function_raise():
     for body in (lambda x: x.item(), lambda x: x.tolist(), lambda x: float(F.sum(x))):
         with pytest.raises((AttributeError, TypeError)):
             lumen.compile(body)(lumen.tensor([1.0]))
+
+
+def test_copies_are_traced_with_their_wait():
+    """``.cpu()`` and ``.to(device)`` trace a copy and the ``device_wait`` every reader reads, and so do their gradients."""
+    x = lumen.empty([2], device="meta")
+    there = lumen.make_graph(lambda x: (x * 3.0).cpu() * 2.0)(x)
+    back = lumen.make_graph(lumen.grad(lambda x: F.sum(((x * 3.0).cpu() * 5.0).to("mps"))))(x)
+    for graph, copies in ((there, ["to_host"]), (back, ["to_host", "to_device"])):
+        lines = [line.split() for line in str(graph).splitlines()]
+        ops = [(line[0].split(":")[0], line[2].split("[")[0], line[3:]) for line in lines if "=" in line[1:2]]
+        assert [name for _, name, _ in ops if name.startswith("to_")] == copies
+        for out, name, _ in ops:
+            if name in copies:
+                assert [reader for _, reader, operands in ops if out in operands] == ["device_wait"]

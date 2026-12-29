@@ -1121,9 +1121,12 @@ mod tests {
             buffer: *mut c_void,
             size: usize,
             offset: usize,
-            dst: *mut c_void,
             nbytes: usize,
-        ) -> i32;
+            staging: *mut *mut c_void,
+            at: *mut usize,
+        ) -> *mut c_void;
+        fn lumen_tpu_read_free(staging: *mut c_void);
+        fn lumen_tpu_event_free(event: *mut c_void);
     }
 
     /// A program over two donated buffers writes one and passes the other through.
@@ -1167,10 +1170,18 @@ mod tests {
 
         assert_eq!(failed, 0, "{}", error());
 
-        let mut written = vec![0u8; 8 * 512];
+        let (mut staging, mut at) = (std::ptr::null_mut(), 0);
         let read =
-            unsafe { lumen_tpu_read(buffers[0], 8 * 512, 0, written.as_mut_ptr().cast(), 8 * 512) };
-        assert_eq!(read, 0, "{}", error());
+            unsafe { lumen_tpu_read(buffers[0], 8 * 512, 0, 8 * 512, &mut staging, &mut at) };
+        assert!(!read.is_null(), "{}", error());
+
+        let written = unsafe {
+            lumen_tpu_event_free(read);
+            let bytes = std::slice::from_raw_parts(staging.cast::<u8>().add(at), 8 * 512).to_vec();
+            lumen_tpu_read_free(staging);
+            bytes
+        };
+
         assert!(
             written
                 .chunks(4)

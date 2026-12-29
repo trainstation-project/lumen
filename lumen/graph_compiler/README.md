@@ -24,8 +24,9 @@ and execution: graph -> the device's pass list -> codegen (`Device::lower`) -> p
 - `device.rs` - the `Device` trait (`NAME`, `lower`), `DeviceModule<D>` (the graph plus state passes hand
   to later passes), the `compile!` macro and the CPU device.
 - `pass_container/` - each device's pass list (`Passes`), which also runs it in order (`Passes::run`).
-- `stages.rs` - splitting host/device programs into stages; a host stage reads each value copied from the device
-  through a `device_wait`, since the copy is started without waiting (`runtime/device_transfer/pending.rs`).
+- `stages.rs` - splitting host/device programs into stages; a copy to the host is traced
+  with a `device_wait` its readers read, moved late by `overlap`. A wait is dropped for a copy the program returns
+  (its reader waits, `runtime/device_transfer/pending.rs`) and for one to the device (its queue orders it).
 - `schedule.rs` - node schedulers used by `plan/compile.rs`: `list` and `dfs` (keep less memory live) and
   `overlap` (run collectives early and `device_wait`s, of collectives or of copies from the device, late).
 - `remat.rs` - `rematerialize`: recomputes large values before later readers until the plan's workspace

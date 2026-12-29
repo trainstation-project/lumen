@@ -112,7 +112,18 @@ pub trait Plan:
 
     /// Runs on `device`, allocating the workspace and outputs; all inputs must already be there.
     /// On the meta device it only returns empty outputs.
-    fn run_on(&self, inputs: &[Tensor], device: Device) -> Result<Vec<Tensor>, String>;
+    fn run_on(&self, inputs: &[Tensor], device: Device) -> Result<Vec<Tensor>, String> {
+        if device == Device::Cpu(0) {
+            for t in inputs.iter().filter(|t| t.device() == device) {
+                t.wait_();
+            }
+        }
+
+        self.run_pending(inputs, device)
+    }
+
+    /// `run_on` with inputs that copies may still be writing, which the program waits for itself (`device_wait`).
+    fn run_pending(&self, inputs: &[Tensor], device: Device) -> Result<Vec<Tensor>, String>;
 
     /// Runs an owned plan in a caller-provided workspace; outputs placed in the workspace are
     /// returned as views of it, so the next run overwrites them.
@@ -206,6 +217,10 @@ impl Staging {
     /// run's result passed back). A host tensor bound for MPS is written by the CPU into a buffer of the slot no
     /// unfinished run reads, a new one when every one is read: the host never waits.
     pub(crate) fn copied(&self, slot: usize, t: &Tensor, device: Device) -> Result<Tensor, String> {
+        if matches!(t.device(), Device::Cpu(_)) {
+            t.wait_();
+        }
+
         let like =
             |k: &Tensor| k.dtype() == t.dtype() && k.shape() == t.shape() && k.device() == device;
 

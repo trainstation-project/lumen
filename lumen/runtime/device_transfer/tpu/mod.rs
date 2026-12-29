@@ -1,6 +1,10 @@
 #[cfg(test)]
 mod tests;
 
+use std::ffi::c_void;
+use std::ptr::NonNull;
+
+use super::pending::Pending;
 use crate::Tensor;
 use crate::allocator::tpu::buffer::Buffer;
 use crate::codegen::devices::tpu::Tpu;
@@ -9,6 +13,7 @@ use crate::device::tpu::error;
 use crate::device::tpu::layout::row;
 use crate::device::tpu::layout::{Layout, alignment};
 use crate::graph::TensorType;
+use crate::runtime::event::tpu::TpuEvent;
 use crate::runtime::kernel::Launch as _;
 use crate::runtime::kernel::tpu::{TpuLaunch, operand};
 use crate::runtime::stream::tpu::flush;
@@ -43,29 +48,28 @@ impl super::DeviceTransfer for crate::device::tpu::Tpu {
         }
     }
 
-    fn d2h(&self, dst: &Tensor, src: &Tensor) {
+    fn d2h(&self, dst: &Tensor, src: &Tensor) -> Option<Pending> {
         let Device::Tpu(index) = src.device() else {
             unreachable!("the TPU copy kernel runs on TPU tensors")
         };
 
-        let nbytes = dst.nbytes();
-
-        // An empty tensor has nothing to copy.
-        let Some((buffer, offset)) = operand(src, 0) else {
-            return;
-        };
+        let (buffer, offset) = operand(src, 0)?;
 
         flush(index)
             .unwrap_or_else(|e| panic!("running tpu:{index}'s launches before a copy failed: {e}"));
 
         let layout = layout(src);
-        let mut memory = vec![0u8; layout.bytes()];
 
-        copy_to_host(&buffer, offset, &mut memory)
-            .unwrap_or_else(|e| panic!("copying {nbytes} bytes from tpu:{index} failed: {e}"));
+        let (event, tiles) = read(index, &buffer, offset, layout.bytes())
+            .unwrap_or_else(|e| panic!("copying from tpu:{index} failed: {e}"));
 
-        let dst = unsafe { std::slice::from_raw_parts_mut(dst.data_ptr(), nbytes) };
-        layout.untile(&memory, dst);
+        let to = dst.clone();
+        let copy = Pending::new(dst, Box::new(event), vec![src.clone(), dst.clone()]);
+
+        Some(copy.then(move || {
+            let to = unsafe { std::slice::from_raw_parts_mut(to.data_ptr(), to.nbytes()) };
+            layout.untile(tiles.bytes(), to);
+        }))
     }
 
     fn h2d(&self, dst: &Tensor, src: &Tensor) {
@@ -77,12 +81,66 @@ impl super::DeviceTransfer for crate::device::tpu::Tpu {
 
 unsafe extern "C" {
     fn lumen_tpu_read(
-        buffer: *mut std::ffi::c_void,
+        buffer: *mut c_void,
         size: usize,
         offset: usize,
-        dst: *mut std::ffi::c_void,
         nbytes: usize,
-    ) -> i32;
+        staging: *mut *mut c_void,
+        at: *mut usize,
+    ) -> *mut c_void;
+    fn lumen_tpu_read_free(staging: *mut c_void);
+}
+
+struct Tiles {
+    staging: *mut c_void,
+    at: usize,
+    nbytes: usize,
+}
+
+unsafe impl Send for Tiles {}
+
+impl Tiles {
+    /// The bytes read, once the read is done.
+    fn bytes(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.staging.cast::<u8>().add(self.at), self.nbytes) }
+    }
+}
+
+impl Drop for Tiles {
+    fn drop(&mut self) {
+        unsafe { lumen_tpu_read_free(self.staging) };
+    }
+}
+
+fn read(
+    index: usize,
+    buffer: &Buffer,
+    offset: usize,
+    nbytes: usize,
+) -> Result<(TpuEvent, Tiles), String> {
+    let size = buffer.rows() * row();
+
+    if offset.checked_add(nbytes).is_none_or(|end| end > size) {
+        return Err(format!(
+            "{nbytes} bytes at offset {offset} are outside their buffer's {size}"
+        ));
+    }
+
+    let (mut staging, mut at) = (std::ptr::null_mut(), 0);
+    let handle = buffer.lock();
+
+    let ready =
+        unsafe { lumen_tpu_read(handle.as_ptr(), size, offset, nbytes, &mut staging, &mut at) };
+
+    let ready = NonNull::new(ready).ok_or_else(error)?;
+
+    let tiles = Tiles {
+        staging,
+        at,
+        nbytes,
+    };
+
+    Ok((TpuEvent::of(index, ready)?, tiles))
 }
 
 fn layout(t: &Tensor) -> Layout {
@@ -159,32 +217,4 @@ fn copy_tiled(dst: &Tensor, host: &[u8]) {
 
     Tpu::launch(launched)
         .unwrap_or_else(|e| panic!("copying {nbytes} bytes to tpu:{index} failed: {e}"));
-}
-
-fn copy_to_host(buffer: &Buffer, offset: usize, dst: &mut [u8]) -> Result<(), String> {
-    let size = buffer.rows() * row();
-
-    if offset.checked_add(dst.len()).is_none_or(|end| end > size) {
-        return Err(format!(
-            "{} bytes at offset {offset} are outside their buffer's {size}",
-            dst.len()
-        ));
-    }
-
-    let handle = buffer.lock();
-
-    let failed = unsafe {
-        lumen_tpu_read(
-            handle.as_ptr(),
-            size,
-            offset,
-            dst.as_mut_ptr().cast(),
-            dst.len(),
-        )
-    };
-
-    match failed {
-        0 => Ok(()),
-        _ => Err(error()),
-    }
 }

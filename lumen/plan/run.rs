@@ -209,7 +209,7 @@ impl<S: Step + Clone> Plan for DevicePlan<S> {
 
     /// Runs on `device`, allocating the workspace and outputs; all inputs must already be there.
     /// On the meta device it only returns empty outputs.
-    fn run_on(&self, inputs: &[Tensor], device: Device) -> Result<Vec<Tensor>, String> {
+    fn run_pending(&self, inputs: &[Tensor], device: Device) -> Result<Vec<Tensor>, String> {
         self.check_inputs(inputs)?;
         PlanBase::check_device(inputs, device)?;
 
@@ -224,7 +224,7 @@ impl<S: Step + Clone> Plan for DevicePlan<S> {
             .zip(&self.inputs_at)
             .enumerate()
             .map(|(i, (t, at))| match at {
-                Buffer::Scalar(_) => Ok(t.to(Device::Cpu(0))),
+                Buffer::Scalar(_) => Ok(t.on_host()),
                 // A TPU tensor is stored tiled by the shape it was made with, which a view doesn't keep.
                 _ if matches!(t.device(), Device::Tpu(_)) && !t.is_contiguous() => Err(format!(
                     "input {i}: a strided view on tpu is not supported; pass a contiguous TPU tensor"
@@ -263,6 +263,12 @@ impl<S: Step + Clone> Plan for DevicePlan<S> {
         self.check_inputs(inputs)?;
         let device = workspace.device();
         S::check(&self.steps, device)?;
+
+        if device == Device::Cpu(0) {
+            for input in inputs {
+                input.wait_();
+            }
+        }
 
         if workspace.dtype() != DType::U8 || !workspace.is_contiguous() {
             return Err(format!(
@@ -319,6 +325,9 @@ impl<S: Step + Clone> Plan for DevicePlan<S> {
 
                 let srcs: Vec<&Tensor> = up.iter().map(|&i| &inputs[i]).collect();
                 let types: Vec<&TensorType> = up.iter().map(|&i| &self.inputs[i]).collect();
+                for src in &srcs {
+                    src.wait_();
+                }
 
                 up.iter()
                     .copied()
@@ -359,7 +368,7 @@ impl<S: Step + Clone> Plan for DevicePlan<S> {
             }
 
             match *at {
-                Buffer::Scalar(_) => params.push(t.to(Device::Cpu(0))),
+                Buffer::Scalar(_) => params.push(t.on_host()),
                 _ if self.arguments[i]
                     && (t.device() != device
                         || (0..inputs.len()).any(|j| donated(&j))
@@ -642,7 +651,7 @@ impl Plan for StagedPlan {
     }
 
     /// Runs each stage on `device` or the host, the device stages in workspaces of their own.
-    fn run_on(&self, inputs: &[Tensor], device: Device) -> Result<Vec<Tensor>, String> {
+    fn run_pending(&self, inputs: &[Tensor], device: Device) -> Result<Vec<Tensor>, String> {
         self.check_inputs(inputs)?;
         PlanBase::check_device(inputs, device)?;
 
@@ -661,8 +670,8 @@ impl Plan for StagedPlan {
 
 impl StagedPlan {
     /// Runs each stage, moving values between host and device, and gathers the outputs. A copy to the host is
-    /// started without waiting (`device_transfer::pending`): the host stage reading it waits at its `device_wait`,
-    /// which the scheduler places before the copy's first reader; what is still pending at the end is waited for.
+    /// started without waiting (`copy_d2h`): the host stage reading it waits at its `device_wait`,
+    /// which the scheduler places before the copy's first reader. Host outputs may stay pending until their first use.
     fn run_staged(
         &self,
         inputs: &[Tensor],
@@ -673,8 +682,6 @@ impl StagedPlan {
         // Program inputs come first; packed blocks follow them.
         let n = self.inputs.len() - self.packed.len();
         let mut values: Vec<Vec<Tensor>> = Vec::with_capacity(staged.stages.len());
-        let started = std::cell::RefCell::new(Vec::new());
-
         let resolve = |values: &[Vec<Tensor>], source: Source| -> Result<Tensor, String> {
             Ok(match source {
                 Source::Input(i) => inputs[i].clone(),
@@ -683,7 +690,10 @@ impl StagedPlan {
                     let value = &values[s][k];
                     let mut op = crate::profiler::record_op("to_host", || vec![value.ty()]);
                     op.outputs(|| vec![value.ty()]);
-                    let host_for = crate::runtime::device_transfer::pending::host_for;
+                    // The copy takes one contiguous source.
+                    let value = &dispatch_dtype!(value.dtype(), T => value.contiguous::<T>());
+                    let backend = value.device().backend();
+                    let host_for = |t: &Tensor| backend.transfer().host_for(t);
 
                     // Into a host tensor kept from the last run when the plan runs in a workspace.
                     let dst = match workspace {
@@ -697,9 +707,8 @@ impl StagedPlan {
                         None => host_for(value),
                     };
 
-                    let host = crate::runtime::device_transfer::pending::to_host(value, dst);
-                    started.borrow_mut().push(host.clone());
-                    host
+                    backend.transfer().copy_d2h(&dst, value);
+                    dst
                 }
                 // Into a tensor kept from the last run when the plan runs in a workspace, as a compiled call does.
                 Source::ToDevice(s, k) => {
@@ -727,8 +736,19 @@ impl StagedPlan {
             // workspace when there is one.
             let outputs = match (stage.host, workspace) {
                 (true, _) => {
-                    let ins: Vec<Tensor> = ins.iter().map(|t| t.to(Device::Cpu(0))).collect();
-                    stage.plan.run_on(&ins, Device::Cpu(0))?
+                    // A copy from the device is waited for at its `device_wait`, so the stage's other work overlaps
+                    // it; no step waits for a host input.
+                    let ins: Vec<Tensor> = ins
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| match stage.inputs.get(i) {
+                            Some(Source::ToHost(..)) => t.clone(),
+                            _ if t.device() != Device::Cpu(0) => t.to(Device::Cpu(0)),
+                            _ => t.on_host(),
+                        })
+                        .collect();
+
+                    stage.plan.run_pending(&ins, Device::Cpu(0))?
                 }
                 (false, Some(ws)) => {
                     let bytes = stage.plan.workspace_bytes();
@@ -758,10 +778,6 @@ impl StagedPlan {
             .collect::<Result<_, _>>()?;
 
         self.staging.finish(device)?;
-
-        for t in started.borrow().iter() {
-            crate::runtime::device_transfer::pending::wait(t.data_ptr().addr());
-        }
 
         Ok(outputs)
     }

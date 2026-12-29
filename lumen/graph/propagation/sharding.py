@@ -19,8 +19,7 @@ from lumen.tensor.placements import Partial, Replicate, Shard, Sharding, local_s
 
 # Primitives that move data between processes: they take local values, never sharded ones.
 COLLECTIVES = frozenset(
-    "all_reduce all_gather reduce_scatter all_to_all broadcast reduce gather_to scatter_from send recv "
-    "device_wait".split()
+    "all_reduce all_gather reduce_scatter all_to_all broadcast reduce gather_to scatter_from send recv".split()
 )
 
 

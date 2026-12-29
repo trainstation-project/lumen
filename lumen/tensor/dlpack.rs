@@ -201,7 +201,8 @@ unsafe extern "C" fn deleter<T: Managed>(arg: *mut T) {
 /// Exports `t` as a heap-allocated managed tensor, first waiting for its pending writes when `wait` (a consumer
 /// ordered after them on lumen's stream needs no wait).
 fn to_managed<T: Managed>(t: &Tensor, wait: bool) -> *mut T {
-    if wait {
+    // No stream orders a host reader after a copy into `t`.
+    if wait || t.device() == Device::Cpu(0) {
         t.wait_();
     }
 

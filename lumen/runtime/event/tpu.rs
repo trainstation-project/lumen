@@ -19,7 +19,7 @@ unsafe extern "C" {
 }
 
 /// Event on one TPU device.
-pub(super) struct TpuEvent {
+pub(crate) struct TpuEvent {
     index: usize,
     timing: bool,
     /// Completion of the last record, set from the PJRT callback.
@@ -40,6 +40,32 @@ impl TpuEvent {
             marks: None,
             ready: None,
         }
+    }
+
+    /// An event recorded as the PJRT event `ready`, which it frees.
+    pub(crate) fn of(index: usize, ready: NonNull<c_void>) -> Result<Self, String> {
+        let mut event = TpuEvent::new(index, false);
+        event.hook(ready)?;
+        Ok(event)
+    }
+
+    /// Takes `ready` as the record: its marks are set when it is done.
+    fn hook(&mut self, ready: NonNull<c_void>) -> Result<(), String> {
+        let marks = Arc::new(Recorded::default());
+        // The callback owns one reference to the marks; reclaim it if registration fails.
+        let user = Arc::into_raw(marks.clone()).cast_mut().cast::<c_void>();
+
+        if unsafe { lumen_tpu_on_ready(ready.as_ptr(), finished, user) } != 0 {
+            drop(unsafe { Arc::from_raw(user.cast::<Recorded>()) });
+
+            unsafe { lumen_tpu_event_free(ready.as_ptr()) };
+
+            return Err(error());
+        }
+
+        self.ready = Some(ready);
+        self.marks = Some(marks);
+        Ok(())
     }
 
     /// Frees the held PJRT ready event, if any.
@@ -80,23 +106,7 @@ impl Event for TpuEvent {
         };
 
         let ready = unsafe { lumen_tpu_ready_event(last.lock().as_ptr()) };
-        let ready = NonNull::new(ready).ok_or_else(error)?;
-
-        let marks = Arc::new(Recorded::default());
-        // The callback owns one reference to the marks; reclaim it if registration fails.
-        let user = Arc::into_raw(marks.clone()).cast_mut().cast::<c_void>();
-
-        if unsafe { lumen_tpu_on_ready(ready.as_ptr(), finished, user) } != 0 {
-            drop(unsafe { Arc::from_raw(user.cast::<Recorded>()) });
-
-            unsafe { lumen_tpu_event_free(ready.as_ptr()) };
-
-            return Err(error());
-        }
-
-        self.ready = Some(ready);
-        self.marks = Some(marks);
-        Ok(())
+        self.hook(NonNull::new(ready).ok_or_else(error)?)
     }
 
     fn marks(&self) -> Option<&Arc<Recorded>> {

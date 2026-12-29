@@ -686,7 +686,7 @@ impl PyTensor {
         Ok(slf)
     }
 
-    /// Waits for pending device work on this tensor.
+    /// Waits for pending device work on this tensor, or for the copy into it.
     fn wait_(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
         slf.inner.wait_();
         slf
@@ -774,7 +774,7 @@ impl PyTensor {
         scalar_to_py(py, &self.inner, &vec![0; self.inner.ndim()])
     }
 
-    /// A copy on the host.
+    /// A copy on the host, which `wait_` finishes.
     fn cpu(&self) -> PyResult<Self> {
         has_data(&self.inner)?;
         Ok(self.same_names(self.inner.to(core::Device::Cpu(0))))
@@ -783,7 +783,7 @@ impl PyTensor {
     /// The elements as nested Python lists.
     fn tolist(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         has_data(&self.inner)?;
-        let host = self.inner.to(core::Device::Cpu(0));
+        let host = self.inner.on_host();
         let (shape, strides) = (host.shape(), host.strides());
         let ptr = host.data_ptr().cast_const();
 
