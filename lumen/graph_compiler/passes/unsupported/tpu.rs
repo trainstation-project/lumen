@@ -1,12 +1,9 @@
-//! TPU's answer to the `unsupported` pass: which ops it has no kernel for.
-
 use crate::codegen::devices::tpu::Tpu;
 use crate::graph::Primitive;
 
 /// What TPU kernels run: no float16 (Mosaic's TPU kernels have no float16), no cumsum or random bits (no TPU kernel
 /// computes them yet), and the scatter-adds its kernel takes (`codegen::scatter_add::tpu::unsupported`).
 impl super::Supports for Tpu {
-    /// Rejects graphs with a float16 value or an op no TPU kernel computes.
     fn check(graph: &crate::graph::Graph) -> Result<(), String> {
         use crate::DType;
 

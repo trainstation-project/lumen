@@ -1,11 +1,8 @@
-//! MPS's answer to the `unsupported` pass: which ops it has no kernel for.
-
 use crate::DType;
 use crate::codegen::devices::mps::Mps;
 use crate::graph::{Graph, Primitive, TensorType};
 
 impl super::Supports for Mps {
-    /// Rejects graphs with ops MPS has no kernel for: bfloat16 transcendentals and mixed-dtype dots.
     fn check(graph: &Graph) -> Result<(), String> {
         use Primitive::*;
 
