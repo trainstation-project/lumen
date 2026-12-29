@@ -1,15 +1,11 @@
-//! Algebraic simplification: identities, composed layout ops, transposes folded into dots, and casts
-//! and layout ops moved to where they are cheaper.
-
 use std::collections::HashMap;
 
-use super::cse::cse;
+use super::cse::Cse;
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::passes::{CompilerPass, Module};
 use crate::tensor::dtype::dispatch_dtype;
 use crate::{DType, Element, Scalar};
 
-/// The result of a local rewrite.
 enum Rewrite {
     /// The node is replaced by an existing value.
     Value(Var),
@@ -701,7 +697,7 @@ impl<M: Module> CompilerPass<M> for Simplify {
 
         let outputs: Vec<Var> = graph.outputs().iter().map(|&v| map[v]).collect();
         out.set_outputs(&outputs).expect("values of the graph");
-        *m.graph_mut() = cse(&out.prune().0);
-        Ok(())
+        *m.graph_mut() = out.prune().0;
+        Cse.apply(m)
     }
 }

@@ -3,7 +3,6 @@
 #[cfg(lumen_mps_linked)]
 mod mps;
 mod tpu;
-use super::passes::cse::cse;
 use crate::graph::Primitive::*;
 use crate::graph::{Graph, Primitive, TensorType, Var};
 use crate::plan::tests::data;
@@ -15,6 +14,11 @@ fn simplified(g: &Graph, matched: bool) -> Graph {
         g,
         super::passes::simplify::Simplify { matched },
     )
+}
+
+/// `g` as the `Cse` pass leaves it.
+fn cse(g: &Graph) -> Graph {
+    super::pass_container::rewritten::<super::device::Cpu, _>(g, super::passes::cse::Cse)
 }
 
 /// An `f32` tensor type of `shape`.
