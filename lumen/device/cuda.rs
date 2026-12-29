@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use super::{DeviceBackend, DeviceTransfer};
 use crate::allocator::Allocator;
+use crate::runtime::wait::DeviceWait;
 
 #[cfg(lumen_cuda_linked)]
 mod ffi {
@@ -109,6 +110,16 @@ impl DeviceBackend for Cuda {
 
     #[cfg(not(lumen_cuda_linked))]
     fn transfer(&self) -> &dyn DeviceTransfer {
+        unreachable!("CUDA is never available without its runtime")
+    }
+
+    #[cfg(lumen_cuda_linked)]
+    fn wait(&self) -> &dyn DeviceWait {
+        self
+    }
+
+    #[cfg(not(lumen_cuda_linked))]
+    fn wait(&self) -> &dyn DeviceWait {
         unreachable!("CUDA is never available without its runtime")
     }
 

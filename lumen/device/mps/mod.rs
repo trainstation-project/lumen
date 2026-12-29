@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 
 use super::{DeviceBackend, DeviceTransfer};
 use crate::allocator::Allocator;
+use crate::runtime::wait::DeviceWait;
 
 #[cfg(lumen_mps_linked)]
 mod ffi {
@@ -67,6 +68,16 @@ impl DeviceBackend for Mps {
 
     #[cfg(not(lumen_mps_linked))]
     fn transfer(&self) -> &dyn DeviceTransfer {
+        unreachable!("MPS is never available without Metal")
+    }
+
+    #[cfg(lumen_mps_linked)]
+    fn wait(&self) -> &dyn DeviceWait {
+        self
+    }
+
+    #[cfg(not(lumen_mps_linked))]
+    fn wait(&self) -> &dyn DeviceWait {
         unreachable!("MPS is never available without Metal")
     }
 

@@ -4,7 +4,7 @@ Devices and the per-type backend queries: which device types exist (`cpu`, `mps`
 
 ## Files
 
-- `mod.rs` holds the `Device` enum (a type plus an index, printed as `"type:index"`) and the `DeviceBackend` trait (`name`, `device_count`, `is_available`, `check`, `set_device`). `Device::backend()` maps a device to its static backend.
+- `mod.rs` holds the `Device` enum (a type plus an index, printed as `"type:index"`) and the `DeviceBackend` trait (`name`, `device_count`, `is_available`, `check`, `set_device`, `allocator`, `transfer`, `wait`, `event`). `Device::backend()` maps a device to its static backend; each backend implements `DeviceWait` for synchronization.
 - `cpu.rs` and `meta.rs` are the host and meta backends. Meta tensors carry a type and shape but no data.
 - `mps/` holds the process's one Metal device (`mps.mm`: `lumen_mps_device`, which the allocator and stream shims use too) and asks it whether Metal is present (`mod.rs`).
 - `cuda.rs` queries the CUDA runtime (`cudaGetDeviceCount`, `cudaSetDevice`) when lumen is linked against it; `set_device` makes a device current before work is launched on it.

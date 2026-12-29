@@ -3,6 +3,7 @@ use std::sync::{Arc, OnceLock};
 use super::{DeviceBackend, DeviceTransfer};
 use crate::allocator::Allocator;
 use crate::allocator::meta::MetaAllocator;
+use crate::runtime::wait::DeviceWait;
 
 pub struct Meta;
 pub static META: &dyn DeviceBackend = &Meta;
@@ -22,6 +23,10 @@ impl DeviceBackend for Meta {
     }
 
     fn transfer(&self) -> &dyn DeviceTransfer {
+        self
+    }
+
+    fn wait(&self) -> &dyn DeviceWait {
         self
     }
 
