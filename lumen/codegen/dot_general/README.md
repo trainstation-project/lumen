@@ -85,7 +85,7 @@ steps, and the autotuner times its configs.
   few output rows splitting K; `skinny`, `skinny_configs`), `gemv/` (`kernel.metal`, matrix-vector;
   `gemv`, `gemv_configs`, `gemv_default`), `integer/` (`matmul_kernel.metal`, `matmul_wide_kernel.metal` for
   64-bit integers), `linear_cross_entropy/` (`kernel.metal`: `lce_partials_*` and `lce_combine`).
-- The `.metal` files are compiled into the runtime library by `runtime/kernel/mps.rs` (`include_str!`).
+- The `.metal` files are compiled into the runtime library by `runtime/kernel/mps/mod.rs` (`include_str!`).
 
 ## tpu
 

@@ -17,7 +17,7 @@ Metal graph into Core ML programs, which run on the Neural Engine. It runs in MP
     see where Core ML places each op, and drops ops kept off the ANE (up to four tries).
   - `rewrite` replaces each region with a `Fusion` named `coreml_<n>` (`graph::NEURAL_ENGINE`) and
     `FusionOutput`s for its other outputs.
-  - `encode` (called from `runtime/kernel/mps.rs`) queues a step on a host Core ML worker thread,
+  - `encode` (called from `runtime/kernel/mps/mod.rs`) queues a step on a host Core ML worker thread,
     compiling the program with the real weights on first use. The Metal stream signals a shared event
     before the job and waits for it after.
   - `invalidate` forgets compiled programs so they recompile with new weight values

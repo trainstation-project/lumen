@@ -20,20 +20,21 @@ without waiting. Codegen generates and compiles the kernels; the `Kernel` implem
   (`graph_compiler::python::triton_loop`), with their generated jit helpers (`Function`) and the compiled kernels they keep
   (`Launches`); `launch` computes the program count from block size, lanes, splits or segments. GEMM, attention
   and scatter-add launches belong to their codegen.
-- `mps.rs` / `mps.mm` — Metal launches. `MpsLaunch` dispatches a kernel's cached pipeline on the MPS stream, or,
+- `mps/` — Metal launches. `mod.rs` contains `MpsLaunch`, which dispatches a kernel's cached pipeline on the MPS stream, or,
   inside `capture`, records it as `Captured`; `prepare` rewrites captured buffer pointers as offsets into the
   plan's allocations, and `replay` dispatches them against new ones. Also argument packing (`u32_arg`, `dims_arg`,
   ...), grids, `mark_event` for events, compiling generated Metal sources into the shared library (with Metal
   Performance Primitives templates when `mpp_available`), and `encode`, which launches a fused MPS step by its
-  kind (`Launch`: attention, GEMM epilogue, row, reduction, transpose, elementwise, updates). `mps.mm` is the
+  kind (`Launch`: attention, GEMM epilogue, row, reduction, transpose, elementwise, updates). `mps/mps.mm` is the
   Objective-C++ side: library compilation, the pipeline cache and dispatch.
-- `tpu.rs` — `TpuLaunch`: a kernel is lowered to Mosaic once (unless its step already did) and added to the open
+- `tpu/` — `mod.rs` defines `TpuLaunch`: a kernel is lowered to Mosaic once (unless its step already did) and added to the open
   batch on its device. A launch's pointers are located in their storages' buffers (`locate`): each
   kernel takes its buffers and their rows. On flush the batch's kernels are chained into one StableHLO program over
   the batch's distinct buffers, each donated and returned, compiled once per launch sequence and buffer sizes and
   run as one executable. A kernel handing a VMEM window on (`carry_out`) returns `(buffers..., window, semaphores)`
   with memory-space colors, and the next kernel takes the window and semaphores as operands (`carry_in`). Also
   SparseCore launches (`SparseCore`, `Indices`): the table's and output's buffers are viewed as rows `width` wide.
+  `tpu/tpu.c` compiles and runs each TPU program through PJRT.
 
 ## Invariants
 

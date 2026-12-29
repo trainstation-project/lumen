@@ -429,30 +429,30 @@ pub(crate) fn elementwise_grid(n: usize, dtype: DType) -> Grid {
 
 /// Kernel templates and helpers every generated Metal source is compiled against.
 const PRELUDE: &str = concat!(
-    include_str!("../../codegen/devices/mps/prelude.metal"),
-    include_str!("../../codegen/random/mps/philox.metal"),
+    include_str!("../../../codegen/devices/mps/prelude.metal"),
+    include_str!("../../../codegen/random/mps/philox.metal"),
     indoc::indoc!(
         "
 
         #define TEMPLATES_ONLY
         "
     ),
-    include_str!("../../codegen/elementwise/mps/kernel.metal"),
-    include_str!("../../codegen/reduction/mps/kernel.metal"),
-    include_str!("../../codegen/dot_general/mps/integer/matmul_kernel.metal"),
-    include_str!("../../codegen/dot_general/mps/integer/matmul_wide_kernel.metal"),
-    include_str!("../../codegen/dot_general/mps/tiled/matmul_sg_kernel.metal"),
-    include_str!("../../codegen/dot_general/mps/skinny/kernel.metal"),
-    include_str!("../../codegen/dot_general/mps/gemv/kernel.metal"),
-    include_str!("../../codegen/dot_general/mps/linear_cross_entropy/kernel.metal"),
-    include_str!("../../codegen/attention/mps/forward_kernel.metal"),
-    include_str!("../../codegen/attention/mps/backward_kernel.metal"),
+    include_str!("../../../codegen/elementwise/mps/kernel.metal"),
+    include_str!("../../../codegen/reduction/mps/kernel.metal"),
+    include_str!("../../../codegen/dot_general/mps/integer/matmul_kernel.metal"),
+    include_str!("../../../codegen/dot_general/mps/integer/matmul_wide_kernel.metal"),
+    include_str!("../../../codegen/dot_general/mps/tiled/matmul_sg_kernel.metal"),
+    include_str!("../../../codegen/dot_general/mps/skinny/kernel.metal"),
+    include_str!("../../../codegen/dot_general/mps/gemv/kernel.metal"),
+    include_str!("../../../codegen/dot_general/mps/linear_cross_entropy/kernel.metal"),
+    include_str!("../../../codegen/attention/mps/forward_kernel.metal"),
+    include_str!("../../../codegen/attention/mps/backward_kernel.metal"),
 );
 
 /// Metal Performance Primitives matmul and attention templates, compiled only into MPP kernels.
 const MPP: &str = concat!(
-    include_str!("../../codegen/dot_general/mps/mpp/kernel.metal"),
-    include_str!("../../codegen/attention/mps/forward_mpp_kernel.metal"),
+    include_str!("../../../codegen/dot_general/mps/mpp/kernel.metal"),
+    include_str!("../../../codegen/attention/mps/forward_mpp_kernel.metal"),
 );
 
 /// Compiles `sources`, attention kernels on Metal Performance Primitives against their templates and the rest

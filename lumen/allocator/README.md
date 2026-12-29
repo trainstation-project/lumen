@@ -25,5 +25,5 @@ Device memory for tensors. Every `Storage` (see `lumen/tensor`) owns a `DataPtr`
 
 - MPS and CUDA memory goes back to the device when its tensor drops; on CUDA that `cudaFree` synchronizes the device, which compiled steps never do since they don't allocate.
 - On MPS a tensor pointer is an address in one of the allocator's buffers; kernels find that buffer and the offset in it (`lumen_mps_buffer`), so pointers must come from this allocator.
-- On TPU a storage is one runtime buffer, a whole number of rows and of its alignment (see `lumen/device/tpu` for the tiled layout); views, workspace slots and packed weights are rows inside it. A run donates every buffer it reads or writes and gets its result back at the same address (`lumen/runtime/kernel/tpu.rs`).
+- On TPU a storage is one runtime buffer, a whole number of rows and of its alignment (see `lumen/device/tpu` for the tiled layout); views, workspace slots and packed weights are rows inside it. A run donates every buffer it reads or writes and gets its result back at the same address (`lumen/runtime/kernel/tpu/mod.rs`).
 - `deallocate` is `unsafe`: the pointer must come from the same allocator at the same size and alignment, unused after the call.

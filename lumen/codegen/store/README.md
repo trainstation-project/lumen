@@ -9,7 +9,7 @@ How generated kernels address their loads and stores through a tensor's strides.
   - `gather_index(idx, shape, strides)` gives the strided offset of a row-major flat index.
   - `load(k)` opens a call to input `k`'s `NAME_load{k}` helper.
   - `loads(source)` prepends a contiguous load helper for every `NAME_load{k}` that a source calls. `utils::mps::named` calls it when it names a kernel.
-  - `strided_load` rewrites one of those helpers to read through given strides. The runtime (`runtime/kernel/mps.rs`) uses it to build strided variants of a kernel.
+  - `strided_load` rewrites one of those helpers to read through given strides. The runtime (`runtime/kernel/mps/mod.rs`) uses it to build strided variants of a kernel.
   - `written` generates the per-output `NAME_store{k}` helpers and their calls. Outputs that have a view are written at the view's offset and strides.
 - `triton.rs` — Triton addressing:
   - `load(shape, strides)` and `store(shape, strides)` generate jit helpers that read or write flat logical index `i`.

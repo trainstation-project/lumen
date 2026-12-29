@@ -40,10 +40,10 @@ fn build_tpu_shim() {
         "lumen/device/tpu/pjrt.c",
         "lumen/allocator/tpu/tpu.c",
         "lumen/runtime/device_transfer/tpu/tpu.c",
-        "lumen/runtime/kernel/tpu.c",
-        "lumen/runtime/stream/tpu.c",
+        "lumen/runtime/kernel/tpu/tpu.c",
+        "lumen/runtime/stream/tpu/tpu.c",
         "lumen/runtime/event/tpu/tpu.c",
-        "lumen/profiler/tpu.c",
+        "lumen/profiler/tpu/tpu.c",
     ];
 
     for header in ["pjrt.h", "pjrt_c_api.h", "profiler_c_api.h"] {
@@ -143,7 +143,7 @@ fn build_mps_shim() {
     println!("cargo:rerun-if-changed=lumen/allocator/mps/mps.mm");
     println!("cargo:rerun-if-changed=lumen/runtime/stream/mps/mps.mm");
     println!("cargo:rerun-if-changed=lumen/runtime/stream/mps/mps.h");
-    println!("cargo:rerun-if-changed=lumen/runtime/kernel/mps.mm");
+    println!("cargo:rerun-if-changed=lumen/runtime/kernel/mps/mps.mm");
     println!("cargo:rerun-if-changed=lumen/graph_compiler/passes/apple_neural_engine/coreml.mm");
 
     for source in PRIMITIVE_KERNELS {
@@ -160,7 +160,7 @@ fn build_mps_shim() {
         .file("lumen/device/mps/mps.mm")
         .file("lumen/allocator/mps/mps.mm")
         .file("lumen/runtime/stream/mps/mps.mm")
-        .file("lumen/runtime/kernel/mps.mm")
+        .file("lumen/runtime/kernel/mps/mps.mm")
         .file("lumen/graph_compiler/passes/apple_neural_engine/coreml.mm")
         .include(PathBuf::from(
             env::var_os("OUT_DIR").expect("OUT_DIR not set"),
