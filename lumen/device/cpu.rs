@@ -3,6 +3,7 @@ use std::sync::{Arc, OnceLock};
 use super::{DeviceBackend, DeviceTransfer};
 use crate::allocator::Allocator;
 use crate::allocator::cpu::CpuAllocator;
+use crate::runtime::wait::DeviceWait;
 
 pub struct Cpu;
 pub static CPU: &dyn DeviceBackend = &Cpu;
@@ -22,6 +23,10 @@ impl DeviceBackend for Cpu {
     }
 
     fn transfer(&self) -> &dyn DeviceTransfer {
+        self
+    }
+
+    fn wait(&self) -> &dyn DeviceWait {
         self
     }
 

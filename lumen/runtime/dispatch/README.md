@@ -20,7 +20,7 @@ go through it: their kernels are chosen by codegen and held on the step.
 
 ## Users
 
-- `runtime/wait.rs` — `WAIT` (`lumen::wait`).
+- `runtime/wait/` — `WAIT` (`lumen::wait`) and per-backend synchronization.
 - `runtime/device_transfer` — the `DeviceTransfer` trait for device-to-device, host-to-device and device-to-host copies.
 
 ## Invariants

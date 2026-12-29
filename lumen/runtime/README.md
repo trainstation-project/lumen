@@ -7,9 +7,8 @@ distributed code use its streams, events and copies.
 
 ## Files and folders
 
-- `mod.rs` — declares the submodules; `device_transfer`, `event` and `stream` are public outside the crate.
-- `wait.rs` — the `lumen::wait` op (`WAIT`) and `wait(t)`, which blocks until the device holding `t` is idle:
-  nothing on CPU and meta, a stream synchronize on CUDA and MPS, the allocator's wait on TPU.
+- `mod.rs` — declares the submodules; `device_transfer`, `event`, `stream` and `wait` are public outside the crate.
+- `wait/` — the `DeviceWait` trait and per-backend synchronization behind the `lumen::wait` op (`WAIT`).
 - `dispatch/` — `DispatchKey` and `Op<K>`: an op's built-in kernel per device plus kernels registered at
   runtime.
 - `device_transfer/` — the `DeviceTransfer` trait and each backend's copy, with the copies to the host that

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::{DeviceBackend, DeviceTransfer};
 use crate::allocator::Allocator;
+use crate::runtime::wait::DeviceWait;
 
 pub mod chip;
 pub mod layout;
@@ -129,6 +130,16 @@ impl DeviceBackend for Tpu {
 
     #[cfg(not(lumen_tpu_linked))]
     fn transfer(&self) -> &dyn DeviceTransfer {
+        unreachable!("TPU is never available without its runtime")
+    }
+
+    #[cfg(lumen_tpu_linked)]
+    fn wait(&self) -> &dyn DeviceWait {
+        self
+    }
+
+    #[cfg(not(lumen_tpu_linked))]
+    fn wait(&self) -> &dyn DeviceWait {
         unreachable!("TPU is never available without its runtime")
     }
 
