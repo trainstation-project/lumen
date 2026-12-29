@@ -80,7 +80,7 @@ def test_reads_strided_inputs_in_place(device):
         t = x.transpose(0, 1).contiguous()
         y.transpose(0, 1).copy_(x)
         y.transpose(0, 1)[3].fill_(-2.0)
-    host = {"lumen::to_vec", "lumen::copy_h2d", "lumen::copy_d2h"}
+    host = {"lumen::to_vec", "copy_h2d", "copy_d2h"}
     assert not [e for e in prof.events() if e["name"] in host]
     assert t.is_contiguous() and lumen.to_numpy(t).tolist() == a.T.tolist()
     expected = a.T.copy()
