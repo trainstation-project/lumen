@@ -1,6 +1,3 @@
-//! Graph passes: the interface every pass implements (`CompilerPass`, rewriting a `Module`) and the passes the
-//! backend compilers run (each device's `graph_compiler::pass_container::Passes`).
-
 pub(crate) mod alone;
 pub(crate) mod apple_neural_engine;
 #[cfg_attr(not(lumen_mps_linked), allow(dead_code))]
@@ -37,20 +34,14 @@ pub(crate) mod updates;
 use super::{CompilerConfig, Options};
 use crate::graph::Graph;
 
-/// A unit of compilation that passes read and rewrite: a graph with its options and device config.
 pub(crate) trait Module {
     fn graph(&self) -> &Graph;
     fn graph_mut(&mut self) -> &mut Graph;
     fn options(&self) -> &Options;
-
-    /// Compiler config of the module's target device.
     fn config(&self) -> &CompilerConfig;
 }
 
-/// A graph transformation in a device's pass list (`pass_container::Passes`).
 pub(crate) trait CompilerPass<M> {
-    /// Name used in profiler ranges and dump file names.
     fn name(&self) -> &'static str;
-    /// Rewrites `module` in place.
     fn apply(&mut self, module: &mut M) -> Result<(), String>;
 }
