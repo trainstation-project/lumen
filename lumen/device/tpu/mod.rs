@@ -131,4 +131,24 @@ impl DeviceBackend for Tpu {
     fn transfer(&self) -> &dyn DeviceTransfer {
         unreachable!("TPU is never available without its runtime")
     }
+
+    #[cfg(lumen_tpu_linked)]
+    fn event(
+        &self,
+        index: usize,
+        timing: bool,
+    ) -> Result<Box<dyn crate::runtime::event::Event>, String> {
+        Ok(Box::new(crate::runtime::event::tpu::TpuEvent::new(
+            index, timing,
+        )))
+    }
+
+    #[cfg(not(lumen_tpu_linked))]
+    fn event(
+        &self,
+        _index: usize,
+        _timing: bool,
+    ) -> Result<Box<dyn crate::runtime::event::Event>, String> {
+        unreachable!("TPU is never available without its runtime")
+    }
 }

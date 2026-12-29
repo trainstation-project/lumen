@@ -32,8 +32,7 @@ unsafe impl Send for TpuEvent {}
 unsafe impl Sync for TpuEvent {}
 
 impl TpuEvent {
-    /// Unrecorded event on device `index`; `timing` allows `elapsed_time` on it.
-    pub(super) fn new(index: usize, timing: bool) -> Self {
+    pub(crate) fn new(index: usize, timing: bool) -> Self {
         TpuEvent {
             index,
             timing,
@@ -42,14 +41,12 @@ impl TpuEvent {
         }
     }
 
-    /// An event recorded as the PJRT event `ready`, which it frees.
     pub(crate) fn of(index: usize, ready: NonNull<c_void>) -> Result<Self, String> {
         let mut event = TpuEvent::new(index, false);
         event.hook(ready)?;
         Ok(event)
     }
 
-    /// Takes `ready` as the record: its marks are set when it is done.
     fn hook(&mut self, ready: NonNull<c_void>) -> Result<(), String> {
         let marks = Arc::new(Recorded::default());
         // The callback owns one reference to the marks; reclaim it if registration fails.
@@ -68,7 +65,6 @@ impl TpuEvent {
         Ok(())
     }
 
-    /// Frees the held PJRT ready event, if any.
     fn release(&mut self) {
         if let Some(ready) = self.ready.take() {
             unsafe { lumen_tpu_event_free(ready.as_ptr()) };
@@ -76,7 +72,6 @@ impl TpuEvent {
     }
 }
 
-/// PJRT ready callback: takes back the `Arc<Recorded>` passed as `user` and sets it to now.
 unsafe extern "C" fn finished(user: *mut c_void, ok: i32) {
     let marks = unsafe { Arc::from_raw(user.cast::<Recorded>()) };
     let now = host_seconds();
@@ -92,8 +87,6 @@ impl Event for TpuEvent {
         self.timing
     }
 
-    /// Flushes queued kernels and hooks the device's latest ready event; with no work pending the
-    /// event completes immediately.
     fn record(&mut self) -> Result<(), String> {
         self.release();
         crate::runtime::stream::tpu::flush(self.index)?;

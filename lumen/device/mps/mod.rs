@@ -69,4 +69,22 @@ impl DeviceBackend for Mps {
     fn transfer(&self) -> &dyn DeviceTransfer {
         unreachable!("MPS is never available without Metal")
     }
+
+    #[cfg(lumen_mps_linked)]
+    fn event(
+        &self,
+        _index: usize,
+        timing: bool,
+    ) -> Result<Box<dyn crate::runtime::event::Event>, String> {
+        Ok(Box::new(crate::runtime::event::mps::MpsEvent::new(timing)))
+    }
+
+    #[cfg(not(lumen_mps_linked))]
+    fn event(
+        &self,
+        _index: usize,
+        _timing: bool,
+    ) -> Result<Box<dyn crate::runtime::event::Event>, String> {
+        unreachable!("MPS is never available without Metal")
+    }
 }

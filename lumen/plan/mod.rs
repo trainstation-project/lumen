@@ -281,7 +281,8 @@ impl Staging {
             return Ok(());
         }
 
-        let mut event = crate::runtime::event::event_for(device, false)?;
+        device.check()?;
+        let mut event = device.backend().event(device.index(), false)?;
         event.record()?;
         let event: std::sync::Arc<dyn crate::runtime::event::Event> = event.into();
 

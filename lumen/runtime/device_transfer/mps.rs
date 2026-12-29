@@ -31,7 +31,11 @@ impl super::DeviceTransfer for crate::device::mps::Mps {
         )
         .unwrap_or_else(|e| panic!("copy_d2h: {e}"));
 
-        let mut event = crate::runtime::event::event_for(Device::Mps(0), false)
+        let device = Device::Mps(0);
+        device.check().unwrap_or_else(|e| panic!("copy_d2h: {e}"));
+        let mut event = device
+            .backend()
+            .event(device.index(), false)
             .unwrap_or_else(|e| panic!("copy_d2h: {e}"));
 
         event.record().unwrap_or_else(|e| panic!("copy_d2h: {e}"));

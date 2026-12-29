@@ -24,4 +24,12 @@ impl DeviceBackend for Cpu {
     fn transfer(&self) -> &dyn DeviceTransfer {
         self
     }
+
+    fn event(
+        &self,
+        _index: usize,
+        timing: bool,
+    ) -> Result<Box<dyn crate::runtime::event::Event>, String> {
+        Ok(Box::new(crate::runtime::event::cpu::CpuEvent::new(timing)))
+    }
 }
