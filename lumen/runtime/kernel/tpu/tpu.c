@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../../device/tpu/pjrt.h"
+#include "../../../device/tpu/pjrt.h"
 
 void *lumen_tpu_compile(const char *code, size_t size, int index) {
     if (lumen_tpu_device_count() <= index || index < 0) {

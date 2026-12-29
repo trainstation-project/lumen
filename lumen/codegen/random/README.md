@@ -16,7 +16,7 @@ a shared `philox_bits` function; on MPS, a lone `random_bits` step also has its 
     launches `random_bits` over the output's words, binding the step's inputs and then its output.
   - `philox.metal` holds the `philox_bits(key, counter)` inline function. It is part of the prelude that every
     Metal source is compiled with: both the primitive-kernel library in `build.rs` and the generated kernels'
-    `PRELUDE` in `runtime/kernel/mps.rs`.
+    `PRELUDE` in `runtime/kernel/mps/mod.rs`.
   - `kernel.metal` holds the standalone `random_bits` kernel. It reads the seed and start from device buffers
     and the offset as a constant, and writes one word per element.
 - `triton/`:
