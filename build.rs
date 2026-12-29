@@ -41,9 +41,9 @@ fn build_tpu_shim() {
         "lumen/allocator/tpu/tpu.c",
         "lumen/runtime/device_transfer/tpu/tpu.c",
         "lumen/runtime/kernel/tpu/tpu.c",
-        "lumen/runtime/stream/tpu.c",
+        "lumen/runtime/stream/tpu/tpu.c",
         "lumen/runtime/event/tpu/tpu.c",
-        "lumen/profiler/tpu.c",
+        "lumen/profiler/tpu/tpu.c",
     ];
 
     for header in ["pjrt.h", "pjrt_c_api.h", "profiler_c_api.h"] {

@@ -1,7 +1,7 @@
 #include <stdio.h>
 
-#include "../device/tpu/pjrt.h"
-#include "../device/tpu/profiler_c_api.h"
+#include "../../device/tpu/pjrt.h"
+#include "../../device/tpu/profiler_c_api.h"
 
 typedef struct {
     PJRT_Extension_Base base;

@@ -1,4 +1,4 @@
-#include "../../device/tpu/pjrt.h"
+#include "../../../device/tpu/pjrt.h"
 
 int lumen_tpu_wait(void *buffer) {
     PJRT_Buffer_ReadyEvent_Args ready = {.struct_size = PJRT_Buffer_ReadyEvent_Args_STRUCT_SIZE,

@@ -19,9 +19,10 @@ stream, CUDA graph capture, TPU launch batches and the Python `Stream`, `Event` 
   that keeps the launch's tensors alive until its command buffer finishes and, when profiling, reports its GPU
   time; `synchronize` commits and waits until every encoded buffer has completed. Also `fence`, `mark`,
   `command_buffer` and `hold` (a GPU wait on a shared event).
-- `tpu.rs` — `TpuStream` (synchronizes through the TPU allocator) and the per-thread stack of open `Batch`es that
-  TPU launches collect in; `Batch::run` runs a batch as one executable, `flush(index)` runs the innermost batch's
-  pending launches early, and dropping a batch unrun discards them.
+- `tpu/` — `mod.rs` defines `TpuStream` (synchronizes through the TPU allocator) and the per-thread stack of open
+  `Batch`es that TPU launches collect in; `Batch::run` runs a batch as one executable, `flush(index)` runs the
+  innermost batch's pending launches early, and dropping a batch unrun discards them. `tpu/tpu.c` waits for PJRT
+  buffers to become ready.
 - `python.rs` — PyO3 classes `Stream`, `Event` and (CUDA builds) `CudaGraph`, registered into
   `lumen.runtime.stream._C`.
 - `__init__.py`, `_C.pyi` — the Python package re-exporting `Event` and `Stream`, and the type stubs.
