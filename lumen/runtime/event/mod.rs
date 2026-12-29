@@ -1,9 +1,9 @@
 //! Device events for synchronizing with and timing queued work, one implementation per backend.
-mod cpu;
+pub(crate) mod cpu;
 #[cfg(lumen_cuda_linked)]
-mod cuda;
+pub(crate) mod cuda;
 #[cfg(lumen_mps_linked)]
-mod mps;
+pub(crate) mod mps;
 #[cfg(lumen_tpu_linked)]
 pub(crate) mod tpu;
 
@@ -57,26 +57,6 @@ pub trait Event: Send + Sync {
         let ((_, from), (to, _)) = (start.wait()?, stop.wait()?);
         Ok((to - from) * 1e3)
     }
-}
-
-/// Creates an unrecorded event on `device`.
-pub fn event_for(device: Device, timing: bool) -> Result<Box<dyn Event>, String> {
-    device.check()?;
-
-    Ok(match device {
-        Device::Cpu(_) => Box::new(cpu::CpuEvent::new(timing)),
-        Device::Meta(_) => {
-            return Err("the meta device runs nothing to record an event after".into());
-        }
-        #[cfg(lumen_mps_linked)]
-        Device::Mps(_) => Box::new(mps::MpsEvent::new(timing)),
-        #[cfg(lumen_cuda_linked)]
-        Device::Cuda(index) => Box::new(cuda::CudaEvent::new(index, timing)),
-        #[cfg(lumen_tpu_linked)]
-        Device::Tpu(index) => Box::new(tpu::TpuEvent::new(index, timing)),
-        #[allow(unreachable_patterns)]
-        _ => unreachable!("{device} is never available without its backend"),
-    })
 }
 
 /// Checks that `start` and `end` can be timed against each other: same device, timing enabled,

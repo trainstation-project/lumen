@@ -10,7 +10,7 @@ use crate::runtime::stream::cuda::ffi;
 const NOT_READY: i32 = 600;
 const DISABLE_TIMING: u32 = 2;
 
-pub(super) struct CudaEvent {
+pub(crate) struct CudaEvent {
     index: usize,
     timing: bool,
     event: Option<*mut c_void>,
@@ -20,7 +20,7 @@ unsafe impl Send for CudaEvent {}
 unsafe impl Sync for CudaEvent {}
 
 impl CudaEvent {
-    pub(super) fn new(index: usize, timing: bool) -> Self {
+    pub(crate) fn new(index: usize, timing: bool) -> Self {
         CudaEvent {
             index,
             timing,

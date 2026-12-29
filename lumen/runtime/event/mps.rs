@@ -4,13 +4,13 @@ use std::sync::Arc;
 use super::{Event, Recorded};
 use crate::device::Device;
 
-pub(super) struct MpsEvent {
+pub(crate) struct MpsEvent {
     timing: bool,
     marks: Option<Arc<Recorded>>,
 }
 
 impl MpsEvent {
-    pub(super) fn new(timing: bool) -> Self {
+    pub(crate) fn new(timing: bool) -> Self {
         MpsEvent {
             timing,
             marks: None,

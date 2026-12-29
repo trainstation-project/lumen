@@ -2,7 +2,7 @@ use super::pending::{self, Pending};
 use crate::Tensor;
 use crate::allocator::cuda::pinned::{is_pinned, pinned};
 use crate::device::Device;
-use crate::runtime::event::{Event, event_for};
+use crate::runtime::event::Event;
 
 const HOST_TO_DEVICE: i32 = 1;
 const DEVICE_TO_HOST: i32 = 2;
@@ -51,7 +51,11 @@ impl super::DeviceTransfer for crate::device::cuda::Cuda {
 }
 
 fn recorded(device: Device) -> Box<dyn Event> {
-    let mut event = event_for(device, false).unwrap_or_else(|e| panic!("{e}"));
+    device.check().unwrap_or_else(|e| panic!("{e}"));
+    let mut event = device
+        .backend()
+        .event(device.index(), false)
+        .unwrap_or_else(|e| panic!("{e}"));
     event.record().unwrap_or_else(|e| panic!("{e}"));
     event
 }

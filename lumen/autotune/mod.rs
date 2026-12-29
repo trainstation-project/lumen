@@ -12,7 +12,6 @@ use crate::codegen::kernel::Runner;
 use crate::device::Device;
 use crate::graph::Primitive;
 use crate::plan::{DevicePlan, Step, StepBase, Tuned};
-use crate::runtime::event::event_for;
 use crate::runtime::stream::hold;
 
 /// Runs plan steps on a device so they can be timed.
@@ -42,8 +41,9 @@ fn time<T: Timer>(
     }
 
     let device = timer.device();
-    let mut start = event_for(device, true)?;
-    let mut end = event_for(device, true)?;
+    device.check()?;
+    let mut start = device.backend().event(device.index(), true)?;
+    let mut end = device.backend().event(device.index(), true)?;
     // Stall the queue while enqueuing so the timed runs execute back to back between the events.
     let held = hold(device)?;
     start.record()?;

@@ -32,7 +32,7 @@ unsafe impl Send for TpuEvent {}
 unsafe impl Sync for TpuEvent {}
 
 impl TpuEvent {
-    pub(super) fn new(index: usize, timing: bool) -> Self {
+    pub(crate) fn new(index: usize, timing: bool) -> Self {
         TpuEvent {
             index,
             timing,

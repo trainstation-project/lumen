@@ -4,14 +4,14 @@ use std::sync::Arc;
 use super::{Event, Recorded};
 use crate::device::Device;
 
-pub(super) struct CpuEvent {
+pub(crate) struct CpuEvent {
     timing: bool,
     /// Host time of the last record, if any.
     marks: Option<Arc<Recorded>>,
 }
 
 impl CpuEvent {
-    pub(super) fn new(timing: bool) -> Self {
+    pub(crate) fn new(timing: bool) -> Self {
         CpuEvent {
             timing,
             marks: None,

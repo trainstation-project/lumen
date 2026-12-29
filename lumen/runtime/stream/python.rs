@@ -200,7 +200,10 @@ impl PyEvent {
     fn new(device: Option<&Bound<'_, PyAny>>, enable_timing: bool) -> PyResult<Self> {
         let device = crate::device::python::resolve_device(device)?;
 
-        let inner = core::runtime::event::event_for(device, enable_timing)
+        device.check().map_err(PyRuntimeError::new_err)?;
+        let inner = device
+            .backend()
+            .event(device.index(), enable_timing)
             .map_err(PyRuntimeError::new_err)?;
 
         Ok(PyEvent { inner })

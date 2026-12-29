@@ -1367,8 +1367,9 @@ fn tuned(
         let mut best = f64::INFINITY;
 
         for _ in 0..2 {
-            let mut start = crate::runtime::event::event_for(device, true)?;
-            let mut end = crate::runtime::event::event_for(device, true)?;
+            device.check()?;
+            let mut start = device.backend().event(device.index(), true)?;
+            let mut end = device.backend().event(device.index(), true)?;
             start.record()?;
 
             for _ in 0..REPS {

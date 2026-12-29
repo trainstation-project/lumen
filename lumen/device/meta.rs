@@ -24,4 +24,12 @@ impl DeviceBackend for Meta {
     fn transfer(&self) -> &dyn DeviceTransfer {
         self
     }
+
+    fn event(
+        &self,
+        _index: usize,
+        _timing: bool,
+    ) -> Result<Box<dyn crate::runtime::event::Event>, String> {
+        Err("the meta device runs nothing to record an event after".into())
+    }
 }
