@@ -45,7 +45,6 @@ pub trait Event: Send + Sync {
         }
     }
 
-    /// Milliseconds between this event and `end`, waiting for both.
     fn elapsed_time(&self, end: &dyn Event) -> Result<f64, String> {
         timed(self, end)?;
         self.synchronize()?;

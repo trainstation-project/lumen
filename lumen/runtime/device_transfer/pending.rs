@@ -122,21 +122,27 @@ mod tests {
         fn device(&self) -> Device {
             Device::Cpu(0)
         }
+
         fn timing(&self) -> bool {
             false
         }
+
         fn record(&mut self) -> Result<(), String> {
             Ok(())
         }
+
         fn marks(&self) -> Option<&Arc<Recorded>> {
             None
         }
+
         fn as_any(&self) -> &dyn Any {
             self
         }
+
         fn query(&self) -> bool {
             self.0.load(Ordering::SeqCst)
         }
+
         fn synchronize(&self) -> Result<(), String> {
             self.0.store(true, Ordering::SeqCst);
             Ok(())
@@ -216,7 +222,6 @@ mod tests {
 
         start(&other, 1.0);
         assert_eq!(runs.load(Ordering::SeqCst), 1);
-        // The closure's reference is gone with the copy.
         assert_eq!(Arc::strong_count(&runs), 1);
         other.wait_();
     }

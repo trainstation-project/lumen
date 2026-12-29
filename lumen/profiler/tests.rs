@@ -720,7 +720,7 @@ mod cuda {
         let htod = one(&p, "Memcpy HtoD");
         within(htod, one(&p, "lumen::from_slice"), 1_000_000);
         let dtoh = one(&p, "Memcpy DtoH");
-        let copy = one(&p, "lumen::copy_d2h");
+        let copy = one(&p, "copy_d2h");
         assert_eq!(dtoh.parent, Some(copy.id));
         assert_eq!(copy.parent, Some(one(&p, "lumen::to_vec").id));
 

@@ -1,11 +1,9 @@
-//! CPU events: recording marks the current host time, since CPU work runs synchronously.
 use std::any::Any;
 use std::sync::Arc;
 
 use super::{Event, Recorded};
 use crate::device::Device;
 
-/// Event on the CPU device.
 pub(super) struct CpuEvent {
     timing: bool,
     /// Host time of the last record, if any.
@@ -13,7 +11,6 @@ pub(super) struct CpuEvent {
 }
 
 impl CpuEvent {
-    /// Unrecorded event; `timing` allows `elapsed_time` on it.
     pub(super) fn new(timing: bool) -> Self {
         CpuEvent {
             timing,
