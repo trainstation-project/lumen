@@ -20,7 +20,7 @@ use crate::codegen::devices::triton::{Kernel, Template};
 use crate::codegen::dynamic_slice::DynamicSliceCodegen;
 use crate::codegen::emitter::Emit;
 use crate::codegen::emitter::triton::Emitter;
-use crate::codegen::fusion::triton::COMBINE;
+use crate::codegen::fusion::COMBINE;
 use crate::codegen::kinds::{combine_root, reduction_root};
 use crate::codegen::layout::{LayoutCodegen, transpose_tiling};
 use crate::codegen::reduction::triton::combine_blocks;

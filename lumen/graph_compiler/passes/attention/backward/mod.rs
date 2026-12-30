@@ -543,7 +543,7 @@ pub(crate) struct FlashAttentionBackward;
 impl<M: AttentionBackwards> CompilerPass<M> for FlashAttentionBackward {
     /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
-        "flash_attention_backward"
+        BACKWARD
     }
 
     /// Replaces each attention backward in the module's graph with its flash-attention fusions.

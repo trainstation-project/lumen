@@ -24,6 +24,7 @@ impl super::StridedOperands for Tpu {
         strides: &[usize],
         starts: &[usize],
     ) -> bool {
-        kernel == "dot_general" && slice_view(operands[k], strides, starts).is_some()
+        kernel == crate::codegen::fusion::DOT_GENERAL
+            && slice_view(operands[k], strides, starts).is_some()
     }
 }

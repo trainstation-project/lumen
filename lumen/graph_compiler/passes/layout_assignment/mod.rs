@@ -43,7 +43,7 @@ fn link(graph: &Graph, i: usize) -> Option<Vec<Primitive>> {
     match &node.primitive {
         p if moves(p) => Some(vec![p.clone()]),
         Primitive::Fusion { name, body, .. }
-            if name == "elementwise"
+            if name == crate::codegen::fusion::ELEMENTWISE
                 && body.inputs().len() == 1
                 && body.outputs().len() == 1
                 && !body.nodes().is_empty() =>

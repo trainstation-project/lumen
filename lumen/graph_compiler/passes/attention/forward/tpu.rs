@@ -17,7 +17,7 @@ impl super::Attentions for DeviceModule<'_, Tpu> {
     }
 
     fn kernel(&mut self) -> String {
-        "flash_attention".into()
+        super::FORWARD.into()
     }
 
     fn runtime_offsets(&self) -> bool {

@@ -1170,7 +1170,7 @@ fn compacted(graph: &Graph) -> Graph {
         let inputs: Vec<Var> = node.inputs.iter().map(|&v| map[v]).collect();
 
         let primitive = match &node.primitive {
-            Primitive::Fusion { name, label, body } if name == "row" => {
+            Primitive::Fusion { name, label, body } if name == crate::codegen::fusion::ROW => {
                 let mut kept = read[node.output].clone();
                 kept.sort_unstable();
                 kept.dedup();
@@ -1237,7 +1237,7 @@ fn emit(out: &mut Graph, map: &mut [Var], graph: &Graph, node: &Node, f: Fused) 
     let fused = out
         .apply(
             Primitive::Fusion {
-                name: "row".into(),
+                name: crate::codegen::fusion::ROW.into(),
                 label: intern(labels.join(FUSION_SEPARATOR)),
                 body: f.body,
             },

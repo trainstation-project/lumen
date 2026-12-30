@@ -20,7 +20,10 @@ fn horizontal_candidate(_: &Graph, node: &Node) -> bool {
         _ => false,
     };
 
-    name == "elementwise" && !alone && reduction_root(body).is_none() && gemm_dot(body).is_none()
+    name == crate::codegen::fusion::ELEMENTWISE
+        && !alone
+        && reduction_root(body).is_none()
+        && gemm_dot(body).is_none()
 }
 
 /// Triton merges, with `fuse`, non-trivial `elementwise` fusions without reductions or matmuls, grouped by tiling.

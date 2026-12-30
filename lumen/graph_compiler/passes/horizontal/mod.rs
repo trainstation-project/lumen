@@ -576,7 +576,7 @@ pub(crate) trait HorizontallyFuses {
     fn candidate(graph: &crate::graph::Graph, node: &crate::graph::Node) -> bool;
     /// Names the merged kernel of `body`, requesting one when the backend names kernels by request.
     fn kernel(_body: &Graph, _by_value: &[bool]) -> String {
-        "elementwise".to_owned()
+        crate::codegen::fusion::ELEMENTWISE.to_owned()
     }
 }
 

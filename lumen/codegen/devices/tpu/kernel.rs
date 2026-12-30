@@ -1,9 +1,10 @@
 //! TPU codegen: each planned step's kernel, generated once when the plan compiles and kept in the step's
 //! memo; the runtime lowers it once per device and launches it.
 
+use super::Tpu;
 use super::lowering::{device, lowering};
-use super::{CONCATENATE, Tpu};
 use crate::codegen::elementwise::tpu::elementwise;
+use crate::codegen::fusion::CONCATENATE;
 use crate::codegen::gather::tpu::Gather;
 use crate::codegen::kernel::Runner;
 use crate::graph::Primitive;
@@ -94,16 +95,19 @@ impl Kernel {
 /// Plan `step`'s TPU kernel, by its primitive or fusion kind; `None` when it has nothing to launch.
 pub(crate) fn kernel(step: &StepBase) -> Result<Option<Kernel>, String> {
     match step.primitive {
-        Primitive::Fusion { ref name, .. } if name.starts_with("flash_attention") => {
+        Primitive::Fusion { ref name, .. }
+            if name == crate::graph_compiler::passes::attention::FORWARD
+                || name == crate::graph_compiler::passes::attention::BACKWARD =>
+        {
             crate::codegen::attention::tpu::step_kernel(step).map(Some)
         }
-        Primitive::Fusion { ref name, .. } if name == "reduction" => {
+        Primitive::Fusion { ref name, .. } if name == crate::codegen::fusion::REDUCTION => {
             crate::codegen::reduction::tpu::kernel(step).map(Some)
         }
-        Primitive::Fusion { ref name, .. } if name == "dot_row" => {
+        Primitive::Fusion { ref name, .. } if name == crate::codegen::fusion::DOT_ROW => {
             crate::codegen::dot_general::tpu::row::kernel(step).map(Some)
         }
-        Primitive::Fusion { ref name, .. } if name == "row" => {
+        Primitive::Fusion { ref name, .. } if name == crate::codegen::fusion::ROW => {
             crate::codegen::row::tpu::kernel(step).map(Some)
         }
         Primitive::Fusion { ref name, .. } if name == crate::graph::UPDATES => {
@@ -114,7 +118,9 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Option<Kernel>, String> {
         {
             crate::codegen::elementwise::tpu::small::kernel(step).map(Some)
         }
-        Primitive::Fusion { ref name, .. } if name == "elementwise" => elementwise(step),
+        Primitive::Fusion { ref name, .. } if name == crate::codegen::fusion::ELEMENTWISE => {
+            elementwise(step)
+        }
         Primitive::Fusion { ref name, .. } if name == CONCATENATE => {
             crate::codegen::layout::tpu::concatenate(step).map(Some)
         }

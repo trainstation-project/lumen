@@ -1,5 +1,5 @@
 use crate::codegen::devices::cuda::Cuda;
-use crate::codegen::fusion::cuda::{ELEMENTWISE, fusible};
+use crate::codegen::fusion::{ELEMENTWISE, cuda::fusible};
 use crate::graph::{Graph, Node, Primitive};
 use crate::graph_compiler::device::DeviceModule;
 

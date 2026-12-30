@@ -10,11 +10,14 @@ impl super::Forms for Tpu {
     /// Whether the kernel running fusion `name` takes `body`.
     fn takes(name: &str, body: &Graph) -> bool {
         match name {
-            "flash_attention" | "flash_attention_backward" => {
+            crate::graph_compiler::passes::attention::FORWARD
+            | crate::graph_compiler::passes::attention::BACKWARD => {
                 crate::codegen::attention::tpu::kernel(name, body).is_ok()
             }
-            "row" => crate::codegen::row::tpu::fits(body),
-            "elementwise" => crate::codegen::elementwise::tpu::grid::plan(body, 0).is_ok(),
+            crate::codegen::fusion::ROW => crate::codegen::row::tpu::fits(body),
+            crate::codegen::fusion::ELEMENTWISE => {
+                crate::codegen::elementwise::tpu::grid::plan(body, 0).is_ok()
+            }
             _ => false,
         }
     }

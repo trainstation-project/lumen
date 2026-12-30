@@ -65,11 +65,11 @@ fn merged_outputs(graph: &Graph) -> Graph {
             continue;
         };
 
-        if !name.starts_with("flash_attention") {
+        if name != attention::FORWARD && name != attention::BACKWARD {
             continue;
         }
 
-        for k in unreadable(body, name == "flash_attention") {
+        for k in unreadable(body, name == attention::FORWARD) {
             let v = match k {
                 0 => Some(node.output),
                 _ => readers[node.output]
@@ -165,7 +165,7 @@ fn reshaped_outputs(graph: &Graph, takes: impl Fn(&str, &Graph) -> bool) -> Grap
         }
     }
 
-    let attention = |p: &Primitive| matches!(p, Primitive::Fusion { name, .. } if name.starts_with("flash_attention"));
+    let attention = |p: &Primitive| matches!(p, Primitive::Fusion { name, .. } if name == attention::FORWARD || name == attention::BACKWARD);
     let reshape = |r: usize| matches!(nodes[r].primitive, Primitive::Reshape { .. });
     let reduce = |r: usize| matches!(nodes[r].primitive, Primitive::ReduceSum { .. });
     let cast = |r: usize| matches!(nodes[r].primitive, Primitive::Cast { .. });
@@ -213,7 +213,7 @@ fn reshaped_outputs(graph: &Graph, takes: impl Fn(&str, &Graph) -> bool) -> Grap
         // Forward fusions fold only their primary output; one of one query a head only a chain its kernel writes (its
         // heads in one row), else none (it writes its heads' matrix).
         let forward =
-            matches!(&node.primitive, Primitive::Fusion { name, .. } if name == "flash_attention");
+            matches!(&node.primitive, Primitive::Fusion { name, .. } if name == attention::FORWARD);
 
         if let Primitive::Fusion { name, body, .. } = &node.primitive
             && forward
@@ -403,7 +403,7 @@ fn takes<D: TiledAttentions>(name: &str, body: &Graph) -> bool {
 fn attentions<D: TiledAttentions>(graph: &Graph) -> Result<(), String> {
     for node in graph.nodes() {
         if let Primitive::Fusion { name, body, .. } = &node.primitive
-            && let "flash_attention" | "flash_attention_backward" = name.as_str()
+            && let attention::FORWARD | attention::BACKWARD = name.as_str()
         {
             D::check(name, body)?;
         }
@@ -497,7 +497,7 @@ fn delta_inside(graph: &Graph) -> Graph {
         let mut primitive = node.primitive.clone();
 
         if let Primitive::Fusion { name, label, body } = &node.primitive
-            && name == "flash_attention_backward"
+            && name == attention::BACKWARD
             && let Some(b) = attention::backward_of_body(body)
             && let Some(k) = body.inputs().iter().position(|&v| v == b.delta.base)
             && let Some(dot) = producer(node.inputs[k])
@@ -663,11 +663,11 @@ fn heads_major<D: TiledAttentions>(graph: &Graph) -> Graph {
 
         // Each operand's access, with the batch extents and its rows and columns a head.
         let accesses = match name.as_str() {
-            "flash_attention" => attention::of_body(body).map(|a| {
+            attention::FORWARD => attention::of_body(body).map(|a| {
                 let at = |acc, seq, width| (acc, a.batch.clone(), (seq, width));
                 vec![at(a.q, a.sq, a.h), at(a.k, a.sk, a.h), at(a.v, a.sk, a.hv)]
             }),
-            "flash_attention_backward" => attention::backward_of_body(body).map(|b| {
+            attention::BACKWARD => attention::backward_of_body(body).map(|b| {
                 let at = |acc, seq, width| (acc, b.batch.clone(), (seq, width));
                 vec![
                     at(b.q, b.sq, b.h),
@@ -700,7 +700,7 @@ fn heads_major<D: TiledAttentions>(graph: &Graph) -> Graph {
         // are heads-major; one query a head writes its heads' matrix as laid out (`unreadable`): its chain stays.
         let inputs_only = transposed_back(body, &moved[i], &[]);
 
-        if name == "flash_attention"
+        if name == attention::FORWARD
             && attention::of_body(body).is_some_and(|a| a.sq > 1)
             && D::check(name, &inputs_only).is_err()
         {

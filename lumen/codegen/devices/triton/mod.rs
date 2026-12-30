@@ -9,7 +9,8 @@ use crate::autotune::Autotuner;
 use crate::codegen::attention::triton::FlashAttention;
 use crate::codegen::dot_general::triton::Gemm;
 use crate::codegen::elementwise::triton::Loop;
-use crate::codegen::fusion::triton::COMBINE;
+use crate::codegen::fusion::COMBINE;
+pub(crate) use crate::codegen::fusion::ROW;
 use crate::codegen::kernel::Runner;
 use crate::codegen::kinds::{combine_root, gemm_dot, reduction_root};
 use crate::codegen::layout::{TILE, transpose_tiling};
@@ -345,7 +346,6 @@ pub enum Constexpr {
 }
 
 /// Name of a normalization row fusion.
-pub(crate) const ROW: &str = "row";
 
 /// Triton's plan of `plan`: each step with its loop kernel (none for a step another kernel runs).
 pub(crate) fn codegen(plan: CpuPlan, options: &Options) -> Result<TritonPlan, String> {

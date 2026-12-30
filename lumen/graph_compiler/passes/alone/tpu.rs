@@ -1,5 +1,5 @@
-use crate::codegen::devices::tpu::CONCATENATE;
 use crate::codegen::devices::tpu::Tpu;
+use crate::codegen::fusion::CONCATENATE;
 use crate::graph::Primitive;
 use crate::graph_compiler::device::DeviceModule;
 
@@ -38,7 +38,7 @@ impl super::Lone for DeviceModule<'_, Tpu> {
 
         match concatenation {
             true => CONCATENATE.into(),
-            false => "elementwise".into(),
+            false => crate::codegen::fusion::ELEMENTWISE.into(),
         }
     }
 }

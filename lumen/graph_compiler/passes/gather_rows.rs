@@ -79,7 +79,7 @@ fn joined(graph: &Graph, producer: &[Option<usize>], (r, row): (usize, &Node)) -
         return None;
     };
 
-    if name != "row" {
+    if name != crate::codegen::fusion::ROW {
         return None;
     }
 
@@ -299,7 +299,7 @@ fn emit(out: &mut Graph, map: &mut [Var], graph: &Graph, i: usize, joined: Optio
         .join(FUSION_SEPARATOR);
 
     let fused = Primitive::Fusion {
-        name: "row".into(),
+        name: crate::codegen::fusion::ROW.into(),
         label: intern(label),
         body: body(graph, pair, node),
     };
