@@ -27,7 +27,7 @@ when the flags it runs with are set (`flash_attention`, `split_k`, ...), and its
 ## Flags
 
 - Pattern passes: `merge_dots`, `flash_attention`, `fused_linear_cross_entropy` (+
-  `fused_linear_cross_entropy_chunk_size`), `normalization_diamonds`, `split_k`, `linear_reordering`,
+  `fused_linear_cross_entropy_num_chunks`), `normalization_diamonds`, `split_k`, `linear_reordering`,
   `preserve_precision`, `neural_engine`.
 - Fusion: `fuse` (master switch for fusion on MPS, CUDA and Triton), `reduction_epilogues`,
   `contraction_epilogues`, `multi_output_fusion`, `horizontal_fusion`, `online_softmax`, `row_cache`.
@@ -36,6 +36,6 @@ when the flags it runs with are set (`flash_attention`, `split_k`, ...), and its
 - Flags whose results round differently from the traced program: `linear_reordering`, `fast_math` and
   `preserve_precision` (all off by default) and `online_softmax` (on by default).
 - Also off by default: `neural_engine`, `deterministic`, `use_triton_backend`; `memory_limit` is 0 and
-  `dump_to` and `fused_linear_cross_entropy_chunk_size` are unset.
+  `dump_to` is unset and `fused_linear_cross_entropy_num_chunks` is 8.
 
 Adding a flag means adding one line to the `compiler_config!` call and to `_C.pyi`.

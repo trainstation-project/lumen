@@ -109,7 +109,7 @@ def test_every_device_kernel_dumps_its_source(device, tmp_path):
     flash attention, the chunked cross entropy's update slices, matmuls,
     each a generated GEMM): each a file of the device's source (Metal on
     MPS, Triton on CUDA), none the step's text in its place."""
-    with lumen.config.compiler.patch(fused_linear_cross_entropy=True, fused_linear_cross_entropy_chunk_size=32):
+    with lumen.config.compiler.patch(fused_linear_cross_entropy=True, fused_linear_cross_entropy_num_chunks=8):
         f = lumen.compile(_step)
         try:
             args = _step_args(device)

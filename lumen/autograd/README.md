@@ -13,7 +13,7 @@ Automatic differentiation, run during tracing: the rules and the transforms' loo
 - `fused/` holds the patterns differentiated as a whole, which `substitute` puts on the recorded tape before linearizing, in this order:
   - `attention.rs` replaces a written-out attention with one node whose backward is flash attention's (gated by `config.compiler.flash_attention`).
   - `rms_norm.rs` replaces a written-out RMS norm with one `F.rms_norm` node (`_RMSNorm`), differentiated from each row's `1 / rms`.
-  - `cross_entropy.rs` replaces a cross entropy over a dot's logits with a linear cross entropy whose backward works a chunk of rows at a time (`config.compiler.fused_linear_cross_entropy_chunk_size`).
+  - `cross_entropy.rs` replaces a cross entropy over a dot's logits with a linear cross entropy whose backward works a chunk of rows at a time, the rows split into `config.compiler.fused_linear_cross_entropy_num_chunks` chunks.
   - `dots.rs` merges dots that share their lhs into one node differentiated as one dot (gated by `config.compiler.merge_dots`).
   - `mod.rs` holds `Fused`, a fused node's tape entry (`autograd.Fused`), whose backward runs in Rust on traced tensors (`lumen.graph.tracing`'s rules), so its nodes are recorded as any traced op's.
 - `python.rs` binds them as `lumen.autograd._C` (`jvp`, `linearize`, `backward_pass`, `substitute`, `Linear`, `Fused`); `_C.pyi` types it.

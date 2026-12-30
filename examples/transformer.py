@@ -26,7 +26,7 @@ settings = dict(
     deterministic=True,
     split_k=False,
     fuse=True,
-    fused_linear_cross_entropy_chunk_size=None,
+    fused_linear_cross_entropy_num_chunks=8,
     fused_linear_cross_entropy=True,
 )
 for name, value in settings.items():
@@ -201,7 +201,7 @@ def cross_entropy(h, head, targets):
     ``[n, dim]``, ``head`` ``[vocab, dim]``, in bfloat16, accumulated in
     float32) against ``targets`` (token ids), in float32
     (``F.cross_entropy`` of the head's matmul: its gradient a chunk of rows
-    at a time, with ``fused_linear_cross_entropy_chunk_size``)."""
+    at a time, with ``fused_linear_cross_entropy_num_chunks``)."""
     logits = F.matmul(h, head.bfloat16().t(), "float32", "float32")
     loss = F.cross_entropy(logits, targets.reshape(-1))
     loss = F.mean(loss)

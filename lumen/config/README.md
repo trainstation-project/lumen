@@ -15,7 +15,7 @@ The global `lumen.config` object: process-wide runtime settings, with the compil
 ## How it connects
 
 - `lumen/__init__.py` exposes the singleton as `lumen.config`.
-- Compiler flags (such as `autotune`, `flash_attention`, `merge_dots`, `safe_kernels`, `fused_linear_cross_entropy_chunk_size`) live in `lumen/graph_compiler/config`, which every device's compiler reads. Python code such as `lumen/autograd` reads them through `lumen.config._C.config.compiler`.
+- Compiler flags (such as `autotune`, `flash_attention`, `merge_dots`, `safe_kernels`, `fused_linear_cross_entropy_num_chunks`) live in `lumen/graph_compiler/config`, which every device's compiler reads. Python code such as `lumen/autograd` reads them through `lumen.config._C.config.compiler`.
 
 ## Conventions
 
