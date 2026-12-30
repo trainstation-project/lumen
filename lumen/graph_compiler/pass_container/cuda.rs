@@ -1,6 +1,3 @@
-//! CUDA's (CuTe DSL) passes: it merges dots, fuses attention and rotary pair swaps, then fuses elementwise work and
-//! GEMM epilogues, the fusing passes only with `fuse`.
-
 use super::{Pass, Passes};
 use crate::graph_compiler::CompilerConfig;
 use crate::graph_compiler::device::{Cuda, DeviceModule};

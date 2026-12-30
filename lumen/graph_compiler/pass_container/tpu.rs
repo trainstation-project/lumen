@@ -1,6 +1,3 @@
-//! TPU's passes: every pass whether or not `fuse` is set (its kernels are its fusions), attention and matmuls fitted
-//! to its tiled layout, dots merged once the graph is simplified, rows and matmuls fused into its own kernels.
-
 use super::{Pass, Passes};
 use crate::graph_compiler::CompilerConfig;
 use crate::graph_compiler::device::{DeviceModule, Tpu};

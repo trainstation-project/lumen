@@ -22,6 +22,7 @@
 
 use crate::graph::{Graph, Node, Primitive, TensorType, Var};
 use crate::graph_compiler::elementwise;
+use crate::graph_compiler::passes::cse::Cse;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
 /// A split reshape and the chain computed before it instead.
@@ -185,10 +186,7 @@ pub(crate) fn sunk(graph: &Graph) -> Option<Graph> {
     let outputs: Vec<Var> = graph.outputs().iter().map(|&v| map[v]).collect();
     out.set_outputs(&outputs).expect("the graph's outputs");
 
-    // Every chain rebuilds its tables and sign; equal ones (each layer's) are computed once.
-    Some(crate::graph_compiler::passes::cse::cse(&hoisted(
-        &out, &hoist,
-    )))
+    Some(hoisted(&out, &hoist))
 }
 
 /// Operand `v` of a chain node on the flat shape `wide`: a constant rebuilt at it, a scalar broadcast broadcast to it,
@@ -384,6 +382,8 @@ impl<M: Module> CompilerPass<M> for SinkReshapes {
     fn apply(&mut self, m: &mut M) -> Result<(), String> {
         if let Some(graph) = sunk(m.graph()) {
             *m.graph_mut() = graph;
+            // Every chain rebuilds its tables and sign; equal ones (each layer's) are computed once.
+            Cse.apply(m)?;
         }
 
         Ok(())

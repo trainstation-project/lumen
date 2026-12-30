@@ -24,6 +24,7 @@ from cutlass.pipeline import NamedBarrier
 from cutlass.utils import LayoutEnum, get_smem_capacity_in_bytes
 
 from lumen.kernels.cuda import copy_utils, layout_utils
+from lumen.kernels.cuda.cute_dsl_utils import get_device_capacity
 from lumen.kernels.cuda.tile_scheduler import (
     PersistenceMode,
     RasterOrderOption,
@@ -88,7 +89,7 @@ class AmpereGemm:
 
         self.atom_layout_mnk = (2, self.NUM_WARPS >> 1, 1)
 
-        self.smem_capacity = self._smem_capacity_for_arch(self.arch)
+        self.smem_capacity = self._device_smem_capacity(self.arch)
         self.buffer_align_bytes = 1024
         self.occupancy = self._default_occupancy(a_dtype) if occupancy is None else occupancy
         self.occupancy_given = occupancy is not None
@@ -143,6 +144,20 @@ class AmpereGemm:
             arch = 80
 
         return get_smem_capacity_in_bytes(f"sm_{arch}")
+
+    def _device_smem_capacity(self, arch: int) -> int:
+        """Shared memory one CTA may use: `arch`'s, the instruction target's, capped by the running GPU's. A CTA
+        gets 100 KB on the consumer Ampere and Ada chips (sm_86, sm_89) against sm_80's 164 KB, so sizing the
+        pipeline from `arch` alone asks for more than those chips have. Only ever caps, so a GPU with more than
+        the target (sm_90's 227 KB) keeps the stages the target was tuned for. Falls back to `arch`'s capacity
+        when no GPU is visible, or when CUTLASS does not know the one that is (cross-compiling, a newer chip)."""
+        target = self._smem_capacity_for_arch(arch)
+
+        try:
+            major, minor = get_device_capacity()
+            return min(target, self._smem_capacity_for_arch(major * 10 + minor))
+        except Exception:
+            return target
 
     def _setup_tiled_mma(self) -> None:
         """The CTA's tiled mma.sync: `atom_layout_mnk` warps of 16x8x16 instructions, each warp two instructions wide

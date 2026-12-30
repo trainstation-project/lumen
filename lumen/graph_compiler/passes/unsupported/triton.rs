@@ -1,11 +1,8 @@
-//! Triton's answer to the `unsupported` pass: which ops it has no kernel for.
-
 use crate::DType;
 use crate::codegen::devices::triton::Triton;
 use crate::graph::Graph;
 
 impl super::Supports for Triton {
-    /// Rejects graphs with half-precision transcendentals, which Triton's libdevice lacks.
     fn check(graph: &Graph) -> Result<(), String> {
         for node in graph.nodes() {
             let x = graph.type_of(node.inputs.first().copied().unwrap_or(node.output));

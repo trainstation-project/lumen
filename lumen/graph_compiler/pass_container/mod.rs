@@ -1,6 +1,3 @@
-//! Each device's passes (`Passes`, its list in `<device>.rs`), running them in order (`run`: each in a profiler range,
-//! optionally dumping the graph after each one), and `rewritten`, which runs one pass in tests.
-
 mod cpu;
 mod cuda;
 #[cfg(lumen_mps_linked)]
@@ -14,18 +11,11 @@ use crate::graph_compiler::device::{Device, DeviceModule};
 use crate::graph_compiler::passes::{CompilerPass, Module};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// A boxed pass for a module of type `M`.
 pub(crate) type Pass<M> = Box<dyn CompilerPass<M>>;
 
-/// A device's passes: the ones the graph compiler runs on its module, in order, under a config, and how they run.
-/// Every list starts with the same clean-ups: `preserve_precision` (before CSE shares the casts it drops), `cse` and
-/// `simplify` without structural rewrites.
 pub(crate) trait Passes: Device {
-    /// The device's passes under `config`, in order: each pass its list adds, under the config flags it runs with.
     fn passes<'a>(config: &CompilerConfig) -> Vec<Pass<DeviceModule<'a, Self>>>;
 
-    /// Runs the device's passes on `module` in order, each in a profiler range `<device>::<pass>`; when the config sets
-    /// a dump directory, writes the graph before the first pass and after each one (`<run>.<device>.<step>.<pass>.txt`).
     fn run(module: &mut DeviceModule<'_, Self>) -> Result<(), String> {
         let name = Self::NAME;
 
@@ -61,11 +51,9 @@ pub(crate) trait Passes: Device {
     }
 }
 
-/// Counter numbering runs so each run's dump files are distinct.
+/// Counter numbering runs so each run's dump files are distinct
 static DUMPED: AtomicUsize = AtomicUsize::new(0);
 
-/// `graph` as `pass` leaves it, run on device `D`'s module with default options (a pass implemented for the
-/// devices whose answers it reads).
 #[cfg(test)]
 pub(crate) fn rewritten<D, P>(graph: &Graph, mut pass: P) -> Graph
 where
