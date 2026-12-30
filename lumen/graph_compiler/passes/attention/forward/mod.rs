@@ -47,6 +47,12 @@
 //! - `of_body` and `of_body_strided` re-match an attention inside a fusion body for codegen.
 
 use super::{Access, Dropout, Matcher, Score, Strides, body_of, fits32};
+
+mod cuda;
+#[cfg(lumen_mps_linked)]
+mod mps;
+mod tpu;
+mod triton;
 use crate::DType;
 use crate::graph::{FUSION_SEPARATOR, Graph, Primitive, Var};
 use crate::graph_compiler::passes::simplify::rounds;
@@ -824,3 +830,5 @@ impl<M: Attentions> CompilerPass<M> for FlashAttention {
         Ok(())
     }
 }
+
+pub(crate) const FORWARD: &str = "flash_attention";

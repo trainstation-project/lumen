@@ -9,31 +9,20 @@ use crate::graph_compiler::constant;
 use crate::tensor::contiguous_strides;
 use std::collections::HashMap;
 
-mod backward;
-mod cuda;
-mod forward;
+pub(crate) mod backward;
+pub(crate) mod forward;
 pub(crate) mod layouts;
-#[cfg(lumen_mps_linked)]
-mod mps;
 mod tpu;
-mod triton;
 
 #[cfg(lumen_mps_linked)]
 pub(crate) use backward::backward_of_body_into;
 pub(crate) use backward::{
-    AttentionBackwards, Backward, FlashAttentionBackward, backward_of_body,
+    AttentionBackwards, BACKWARD, Backward, FlashAttentionBackward, backward_of_body,
     backward_of_body_strided,
 };
-pub(crate) use forward::traced;
 pub(crate) use forward::{
-    Attention, Attentions, Epilogues, FlashAttention, Supports, of_body, of_body_strided,
+    Attention, Attentions, FORWARD, FlashAttention, of_body, of_body_strided, traced,
 };
-
-/// Name of a forward flash-attention fusion.
-pub(crate) const FORWARD: &str = "flash_attention";
-
-/// Name of a backward flash-attention fusion.
-pub(crate) const BACKWARD: &str = "flash_attention_backward";
 
 /// How a kernel reads (or writes) a `[batch.., row, col]` operand as a strided view of `base`.
 #[derive(Debug, Clone, PartialEq)]
