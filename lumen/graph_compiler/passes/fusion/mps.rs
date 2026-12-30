@@ -5,9 +5,9 @@ use crate::codegen::fusion::mps::fusible;
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::CompilerConfig;
 use crate::graph_compiler::device::{DeviceModule, Mps};
-use crate::graph_compiler::elementwise;
 use crate::graph_compiler::passes::diamonds::Row;
 use crate::graph_compiler::passes::fusion::{self as shared, Backend};
+use crate::graph_compiler::passes::horizontal::mps::{HORIZONTAL_BUFFERS, horizontal_candidate};
 
 /// The shared fusion's view of Metal: its kernels bind at most 29 buffers, a GEMM epilogue
 /// writes at most 4 extra outputs, and the GEMM shapes the Metal kernels take. A GEMM joins a row
@@ -107,29 +107,3 @@ impl super::Fuses for Mps {
     }
 }
 
-/// Most buffers one horizontally fused kernel may bind.
-const HORIZONTAL_BUFFERS: usize = 30;
-
-/// Whether horizontal fusion may merge `node`: an elementwise node the fusion can fuse, or a fusion without
-/// reductions, attention, GEMMs or updates.
-fn horizontal_candidate(graph: &Graph, node: &Node) -> bool {
-    use crate::graph_compiler::passes::attention;
-
-    match &node.primitive {
-        Primitive::Fusion { name, .. } if name == crate::graph::UPDATES => false,
-        Primitive::Fusion { body, .. } => {
-            let reduces = body.nodes().iter().any(|n| {
-                matches!(
-                    n.primitive,
-                    Primitive::ReduceSum { .. } | Primitive::ReduceMax { .. }
-                )
-            });
-
-            !reduces
-                && attention::of_body(body).is_none()
-                && attention::backward_of_body(body).is_none()
-                && crate::codegen::kinds::gemm_dot(body).is_none()
-        }
-        p => elementwise(p) && fusible(graph, node),
-    }
-}

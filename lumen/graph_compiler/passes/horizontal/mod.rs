@@ -27,6 +27,7 @@
 //! range of the grid, so one launch can cover several sizes. The MPS, Triton and CUDA elementwise codegen,
 //! `codegen::devices::triton` and the MPS kernel runtime read it.
 
+pub(crate) mod mps;
 mod tpu;
 mod triton;
 
