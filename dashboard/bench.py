@@ -652,7 +652,7 @@ FUSIONS = {
         vocabulary,
         sizes=SQUARE_SIZES,
         flops=lambda n: 6 * n * EMBEDDING,
-        flags=(("fused_linear_cross_entropy_chunk_size", 1024),),
+        flags=(("fused_linear_cross_entropy_num_chunks", 8),),
     ),
     "fused_concatenate": Op(
         "fusion",

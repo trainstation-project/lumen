@@ -5,28 +5,9 @@
 use std::any::Any;
 use std::sync::{Arc, Mutex};
 
-#[cfg(lumen_cuda_linked)]
-use super::Launch;
-#[cfg(lumen_cuda_linked)]
-use super::cuda::CudaLaunch;
 use crate::Tensor;
-#[cfg(lumen_cuda_linked)]
-use crate::codegen::devices::cuda::Cuda;
 use crate::codegen::devices::triton::Kernel;
-#[cfg(lumen_cuda_linked)]
-use crate::codegen::devices::triton::Triton;
 use crate::codegen::elementwise::triton::LoopConfig;
-
-#[cfg(lumen_cuda_linked)]
-/// Triton enqueues its compiled kernel on lumen's stream through CUDA's launch.
-impl Launch for Triton {
-    type Args<'a> = CudaLaunch<'a>;
-
-    /// Launches the compiled kernel in `args` as a CUDA kernel.
-    fn launch(args: CudaLaunch<'_>) -> Result<(), String> {
-        Cuda::launch(args)
-    }
-}
 
 /// A jit helper bound to a kernel's constexpr parameter.
 #[derive(Debug, Clone)]
@@ -51,7 +32,7 @@ impl Function {
 /// The kernels a step's launches were compiled for, kept with its generated helpers: the launcher finds
 /// a run's kernel here by its config and argument classes instead of building a key each run.
 #[derive(Default)]
-#[cfg_attr(not(lumen_cuda_linked), allow(dead_code))]
+#[allow(dead_code)]
 pub struct Launches(pub(crate) Mutex<Vec<Arc<dyn Any + Send + Sync>>>);
 
 /// Launches `kernel` over `n` outputs, with enough programs for the block size, lanes and splits; its

@@ -8,8 +8,6 @@ mod meta;
 #[cfg(lumen_mps_linked)]
 pub mod mps;
 pub(crate) mod python;
-#[cfg(test)]
-mod tests;
 #[cfg(lumen_tpu_linked)]
 pub(crate) mod tpu;
 
@@ -75,3 +73,6 @@ pub(crate) fn hold(device: Device) -> Result<Hold, String> {
         _ => None,
     }))
 }
+
+#[cfg(test)]
+mod tests;

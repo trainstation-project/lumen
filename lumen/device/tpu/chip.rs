@@ -25,7 +25,7 @@ pub(crate) struct Chip {
 
 /// Bytes a VMEM window carried from one kernel to the next may take: it lives outside both kernels' scoped VMEM,
 /// and a kernel may hold one handed in and one it hands on.
-#[cfg_attr(not(lumen_tpu_linked), allow(dead_code))]
+#[allow(dead_code)]
 pub(crate) const CARRIED_BYTES: usize = 12 << 20;
 
 impl Chip {
@@ -56,13 +56,13 @@ impl Chip {
     }
 
     /// Scoped VMEM each TensorCore kernel gets: all of it but room for two carried windows and 4 MiB.
-    #[cfg_attr(not(lumen_tpu_linked), allow(dead_code))]
+    #[allow(dead_code)]
     pub(crate) fn scoped_vmem(&self) -> usize {
         self.vmem - 2 * CARRIED_BYTES - (4 << 20)
     }
 
     /// VMEM a GEMM's blocks may take: its scoped VMEM but 12 MiB for the rest of the kernel.
-    #[cfg_attr(not(lumen_tpu_linked), allow(dead_code))]
+    #[allow(dead_code)]
     pub(crate) fn gemm_vmem(&self) -> usize {
         self.scoped_vmem() - (12 << 20)
     }
@@ -83,7 +83,7 @@ pub(crate) fn chip() -> Chip {
         return Chip::of("TPU v6 lite");
     }
 
-    let chip = Chip::of(kind_of(0).unwrap_or("TPU v6 lite"));
+    let chip = Chip::of(super::super::tpu_backend::kind_of(0).unwrap_or("TPU v6 lite"));
     *CHIP.write().unwrap_or_else(|e| e.into_inner()) = Some(chip);
     chip
 }
@@ -100,28 +100,6 @@ pub fn set_kind(kind: Option<&str>) {
 }
 
 /// PJRT's name for TPU `index`, if it is attached.
-#[cfg_attr(not(lumen_tpu_linked), allow(unused_variables))]
-fn kind_of(index: usize) -> Option<&'static str> {
-    #[cfg(lumen_tpu_linked)]
-    {
-        unsafe extern "C" {
-            fn lumen_tpu_kind(index: i32, dst: *mut std::ffi::c_char, size: usize) -> i32;
-        }
-
-        let mut kind = [0u8; 64];
-
-        if unsafe { lumen_tpu_kind(index as i32, kind.as_mut_ptr().cast(), kind.len()) } == 0 {
-            let kind = std::ffi::CStr::from_bytes_until_nul(&kind)
-                .ok()?
-                .to_str()
-                .ok()?;
-            return Some(Box::leak(kind.to_owned().into_boxed_str()));
-        }
-    }
-
-    None
-}
-
 /// What a TPU is (`lumen.tpu.get_device_properties`): its name, HBM and its generation's numbers.
 #[derive(Clone, Debug)]
 pub struct Properties {
@@ -140,13 +118,11 @@ pub struct Properties {
 
 /// The properties of attached TPU `index`.
 pub fn properties(index: usize) -> Result<Properties, String> {
-    let name = kind_of(index).ok_or_else(|| format!("TPU device {index} is not available"))?;
+    let name = super::super::tpu_backend::kind_of(index)
+        .ok_or_else(|| format!("TPU device {index} is not available"))?;
     let chip = Chip::of(name);
 
-    #[cfg(lumen_tpu_linked)]
     let total_memory = super::memory(index)?.1;
-    #[cfg(not(lumen_tpu_linked))]
-    let total_memory = 0;
 
     Ok(Properties {
         name,

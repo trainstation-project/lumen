@@ -6,8 +6,6 @@ mod data_ptr;
 pub(crate) mod meta;
 #[cfg(lumen_mps_linked)]
 pub(crate) mod mps;
-#[cfg(test)]
-mod tests;
 #[cfg(lumen_tpu_linked)]
 pub(crate) mod tpu;
 
@@ -24,3 +22,6 @@ pub trait Allocator: Send + Sync {
     /// `ptr` must come from this allocator's `allocate` with the same `nbytes` and `alignment`, unused after.
     unsafe fn deallocate(&self, ptr: NonNull<u8>, nbytes: usize, alignment: usize);
 }
+
+#[cfg(test)]
+mod tests;

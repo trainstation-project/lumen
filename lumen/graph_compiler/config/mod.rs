@@ -82,8 +82,9 @@ compiler_config! {
     merge_dots, set_merge_dots: bool = true;
     /// Fuse attention into flash-attention kernels.
     flash_attention, set_flash_attention: bool = true;
-    /// Rows per chunk of the fused linear cross entropy; `None` disables chunking.
-    fused_linear_cross_entropy_chunk_size, set_fused_linear_cross_entropy_chunk_size: Option<usize> = None;
+    /// Chunks of rows the fused linear cross entropy differentiates in, so only one chunk's logits are built
+    /// at a time; 0 for one chunk of every row.
+    fused_linear_cross_entropy_num_chunks, set_fused_linear_cross_entropy_num_chunks: usize = 8;
     /// Byte budget for the plan's memory; 0 for unlimited.
     memory_limit, set_memory_limit: usize = 0;
     /// Directory to dump the graph to after each pass.

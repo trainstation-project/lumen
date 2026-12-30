@@ -5,8 +5,6 @@
 mod compile;
 pub(crate) mod run;
 pub(crate) mod step;
-#[cfg(test)]
-pub(crate) mod tests;
 
 #[cfg(lumen_mps_linked)]
 pub(crate) use step::mps::MpsStep;
@@ -518,3 +516,6 @@ impl fmt::Display for StagedPlan {
         write!(f, "\noutputs {:?}", self.staged.outputs)
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests;

@@ -9,7 +9,7 @@ class CompilerConfig:
 
     merge_dots: bool = True
     flash_attention: bool = True
-    fused_linear_cross_entropy_chunk_size: int | None = None
+    fused_linear_cross_entropy_num_chunks: int = 8
     memory_limit: int = 0
     dump_to: str | None = None
     preserve_precision: bool = False

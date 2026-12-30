@@ -22,10 +22,70 @@ pub(crate) struct LinearCrossEntropy {
     w: Var,
     target: Var,
     lse: Var,
-    /// Rows per chunk.
-    chunk: usize,
+    /// Chunks of rows to differentiate in; 0 for one chunk of every row.
+    chunks: usize,
+    /// Mask of the rows that count, when some are ignored.
+    kept: Option<Var>,
     /// Whether the logits are `h @ w` (else `h @ w.T`).
     transposed: bool,
+}
+
+/// Whether a cotangent of a node reading the losses at positions `at` reads them again: false only for the
+/// primitives the losses pass through linearly, whose own operands' cotangents read neither them nor the
+/// node's result.
+fn linear(name: &str, at: &[usize]) -> bool {
+    match name {
+        "add"
+        | "sub"
+        | "neg"
+        | "reduce_sum"
+        | "reshape"
+        | "broadcast_in_dim"
+        | "transpose"
+        | "swap_pairs"
+        | "slice"
+        | "concatenate"
+        | "cast"
+        | "dynamic_update_slice" => true,
+        // A product is linear in one operand only while the other is none of the losses'.
+        "mul" => at.len() == 1,
+        // A quotient only in its numerator.
+        "div" => at == [0],
+        // A choice only in the branches it picks between, never in the predicate it reads.
+        "select" => !at.contains(&0),
+        _ => false,
+    }
+}
+
+/// Whether the cotangent of `out` reads `out` itself: true unless every entry of `tape` it reaches is linear
+/// in it. Then no chunk's cotangent is known until every chunk's loss is, so the chunks recompute logits a
+/// forward has already computed, and keeping the losses whole costs one pass instead of two.
+fn cotangent_reads(tape: &[Any<'_>], out: Var) -> PyResult<bool> {
+    let mut losses = HashSet::from([out]);
+
+    for e in tape {
+        let inputs: Vec<Var> = e.get_item(1)?.extract()?;
+        let at: Vec<usize> = (0..inputs.len())
+            .filter(|&i| losses.contains(&inputs[i]))
+            .collect();
+
+        if at.is_empty() {
+            continue;
+        }
+
+        // A node of several outputs, a Function and a Fused node are all read as reading them.
+        let (Some(v), Ok(name)) = (out_of(e)?, e.get_item(0)?.extract::<String>()) else {
+            return Ok(true);
+        };
+
+        if !linear(&name, &at) {
+            return Ok(true);
+        }
+
+        losses.insert(v);
+    }
+
+    Ok(false)
 }
 
 /// `tape` with each cross entropy of a dot's logits nothing else reads replaced by one node of the dot's operands and
@@ -35,10 +95,7 @@ pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
         return Ok(tape);
     };
 
-    let Some(chunk) = crate::graph_compiler::config::config().fused_linear_cross_entropy_chunk_size
-    else {
-        return Ok(tape);
-    };
+    let configured = crate::graph_compiler::config::config().fused_linear_cross_entropy_num_chunks;
 
     let cross_entropy = py
         .import("lumen.functional.cross_entropy.logits")?
@@ -100,14 +157,15 @@ pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
         }
 
         let ctx = params.get_item("ctx")?;
-        let ignores = ctx
+
+        // The mask of a cross entropy with ignored rows, which the chunks below scale the cotangent by.
+        let kept: Option<Var> = match ctx
             .getattr("saved_named_tensors")
             .and_then(|named| named.get_item("kept"))
-            .is_ok_and(|kept| !kept.is_none());
-
-        if ignores {
-            continue;
-        }
+        {
+            Ok(mask) if !mask.is_none() => Some(mask.getattr("var")?.extract()?),
+            _ => None,
+        };
 
         let saved = ctx.getattr("saved_tensors")?;
         let (target, lse): (Var, Var) = (
@@ -115,22 +173,30 @@ pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
             saved.get_item(2)?.getattr("var")?.extract()?,
         );
 
+        let outputs: Vec<Var> = e.get_item(3)?.extract()?;
+
+        // Chunks whose cotangent reads their own losses would recompute logits the forward has already
+        // computed, so keep the losses whole instead: one chunk of every row, as an unfused program runs.
+        let mut whole = false;
+        for &v in &outputs {
+            whole |= cotangent_reads(&tape, v)?;
+        }
+
         let fused = LinearCrossEntropy {
             h: operands[0],
             w: operands[1],
             target,
             lse,
-            chunk,
+            chunks: if whole { 1 } else { configured },
+            kept,
             transposed: rhs == [0],
         };
 
-        let outputs: Vec<Var> = e.get_item(3)?.extract()?;
-        let node = entry(
-            py,
-            &[operands[0], operands[1], target],
-            Kind::CrossEntropy(fused),
-            &outputs,
-        )?;
+        let mut inputs = vec![operands[0], operands[1], target];
+
+        inputs.extend(kept);
+
+        let node = entry(py, &inputs, Kind::CrossEntropy(fused), &outputs)?;
         replaced.insert(k, Some(node));
         replaced.insert(d, None);
     }
@@ -193,6 +259,13 @@ impl LinearCrossEntropy {
         let f32 = DType::F32;
         let (hd, wd) = (r::dtype_of(&h)?, r::dtype_of(&w)?);
 
+        // An ignored row's loss is zero whatever its logits are, so zero its cotangent: every gradient
+        // below is a product with it, and the chunks need no mask of their own.
+        let g = &match self.kept {
+            Some(kept) => op(g, &r::cast(&value(py, kept)?, r::dtype_of(g)?)?, "mul")?,
+            None => g.clone(),
+        };
+
         let wt = match self.transposed {
             true => w.clone(),
             false => t(&w)?,
@@ -202,9 +275,15 @@ impl LinearCrossEntropy {
         let mut dh = full(py, &[b, d], 0.0, hd)?;
         let mut dw: Option<T<'py>> = None;
 
-        for start in (0..b).step_by(self.chunk) {
-            let rows = PySlice::new(py, start as isize, (start + self.chunk).min(b) as isize, 1)
-                .into_any();
+        // Rows a chunk takes: the rows split into `chunks` of them, at least one.
+        let chunk = match self.chunks {
+            0 => b.max(1),
+            chunks => b.div_ceil(chunks).max(1),
+        };
+
+        for start in (0..b).step_by(chunk) {
+            let rows =
+                PySlice::new(py, start as isize, (start + chunk).min(b) as isize, 1).into_any();
             let hc = r::index(&h, rows.clone())?;
 
             // Softmax minus one-hot, scaled by the incoming per-row gradient.
@@ -235,7 +314,13 @@ impl LinearCrossEntropy {
             false => dw,
         };
 
-        Ok(vec![Some(dh), Some(to(&dw, wd)?), None])
+        let grads = vec![Some(dh), Some(to(&dw, wd)?), None];
+
+        // None for the classes, and none for the mask when the node reads one.
+        Ok(match self.kept {
+            Some(_) => [grads, vec![None]].concat(),
+            None => grads,
+        })
     }
 }
 

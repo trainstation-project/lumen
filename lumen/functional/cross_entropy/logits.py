@@ -2,8 +2,7 @@ import math
 
 from lumen.autograd.function import Function
 from lumen.functional.cross_entropy.utils import _one_hot
-from lumen.functional.functions import amax, exp, log, ne, sum, where
-from lumen.graph.tracing import prims
+from lumen.functional.functions import amax, exp, iota, log, ne, sum, where
 from lumen.graph.tracing.tracer import _lift, _require_float
 
 
@@ -18,8 +17,8 @@ class _CrossEntropy(Function):
         lse = m.reshape(*target.shape) + log(sum(exp(x - m), -1))
         ctx.save_for_backward(x, target, lse, kept=kept)
         rows, n = math.prod(target.shape), x.shape[-1]
-        at = prims.iota(target.dtype, [rows], 0) * n + target.reshape(rows)
-        loss = lse - prims.gather(x.reshape(rows * n), at, 0).reshape(*target.shape)
+        at = iota(target.dtype, [rows], 0) * n + target.reshape(rows)
+        loss = lse - x.reshape(rows * n)[at].reshape(*target.shape)
         return loss if kept is None else where(kept, loss, 0.0)
 
     @staticmethod

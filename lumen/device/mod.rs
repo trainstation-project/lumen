@@ -1,9 +1,27 @@
 pub mod cpu;
 pub mod cuda;
+#[cfg(lumen_cuda_linked)]
+#[path = "cuda/linked.rs"]
+pub(crate) mod cuda_backend;
+#[cfg(not(lumen_cuda_linked))]
+#[path = "cuda/unlinked.rs"]
+pub(crate) mod cuda_backend;
 pub mod meta;
 pub mod mps;
+#[cfg(lumen_mps_linked)]
+#[path = "mps/linked.rs"]
+pub(crate) mod mps_backend;
+#[cfg(not(lumen_mps_linked))]
+#[path = "mps/unlinked.rs"]
+pub(crate) mod mps_backend;
 pub(crate) mod python;
 pub mod tpu;
+#[cfg(lumen_tpu_linked)]
+#[path = "tpu/linked.rs"]
+pub(crate) mod tpu_backend;
+#[cfg(not(lumen_tpu_linked))]
+#[path = "tpu/unlinked.rs"]
+pub(crate) mod tpu_backend;
 
 use crate::allocator::Allocator;
 use crate::runtime::device_transfer::DeviceTransfer;

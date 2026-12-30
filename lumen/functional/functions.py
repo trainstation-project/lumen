@@ -111,6 +111,7 @@ __all__ = [
     "pad",
     "gather",
     "einsum",
+    "iota",
 ]
 
 
@@ -738,6 +739,12 @@ def gather(input, dim: AxisType, index):
     (``torch.gather``, ``numpy.take_along_axis``)."""
     input, index = _lift(input), _lift(index)
     return prims.take_along_axis(input, index, _dim(dim, input.ndim, input.names))
+
+
+def iota(dtype, shape: Sequence[int], dimension: AxisType):
+    """A tensor of ``shape`` and ``dtype`` whose every entry is its own index
+    along ``dimension`` (``numpy.indices`` of one axis)."""
+    return prims.iota(dtype, list(shape), _dim(dimension, len(shape), None))
 
 
 def einsum(equation, *operands, accum_dtype, output_dtype):

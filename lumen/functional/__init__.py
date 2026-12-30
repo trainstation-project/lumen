@@ -84,4 +84,5 @@ __all__ = [
     "pad",
     "gather",
     "einsum",
+    "iota",
 ]

@@ -7,8 +7,6 @@ pub mod primitive;
 mod prune;
 pub(crate) mod python;
 mod tensor_type;
-#[cfg(test)]
-pub(crate) mod tests;
 
 pub use graph::{Graph, Var};
 pub(crate) use node::intern_scope;
@@ -19,3 +17,6 @@ pub use primitive::{
     BinaryOp, FUSION_SEPARATOR, NEURAL_ENGINE, Primitive, Reduction, UPDATES, UnaryOp,
 };
 pub use tensor_type::TensorType;
+
+#[cfg(test)]
+pub(crate) mod tests;

@@ -1,6 +1,3 @@
-#[cfg(test)]
-mod tests;
-
 use std::any::Any;
 use std::collections::HashMap;
 use std::sync::RwLock;
@@ -101,3 +98,6 @@ impl<K: Copy + Send + Sync + 'static> Op<K> {
             .unwrap_or_else(|| panic!("{} has no kernel for {key:?} ({device})", self.name))
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -226,7 +226,14 @@ def test_cuda_gemm_runs_every_candidate(config, lhs_k, rhs_k, batch, m, k, n):
     b0 = ((0,), (0,)) if batch else ((), ())
     dims = (((len(lead) + lhs_k,), (len(lead) + rhs_k,)), b0)
     with lumen.autotune.use(config):
-        got = lumen.compile(lambda a, b: prims.dot_general(a, b, dims, "float32").to(dtype="bfloat16"))(a, b)
+        try:
+            got = lumen.compile(lambda a, b: prims.dot_general(a, b, dims, "float32").to(dtype="bfloat16"))(a, b)
+        except ValueError as e:
+            # The candidates are every GPU's; a GPU of less shared memory than an A100's 164KB (an A6000's
+            # 100KB) fits fewer stages. Forcing one it cannot fit raises, and the autotuner passes it over.
+            if "do not fit shared memory" not in str(e):
+                raise
+            pytest.skip(str(e))
     np.testing.assert_allclose(lumen.to_numpy(got.to(dtype="float32")), want, rtol=2**-6, atol=2**-2)
 
 

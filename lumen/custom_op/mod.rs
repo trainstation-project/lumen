@@ -3,8 +3,6 @@ pub(crate) mod ffi;
 pub mod mps;
 pub(crate) mod python;
 pub mod register;
-#[cfg(test)]
-mod tests;
 
 /// Widest vector load or store a launcher is offered, in bytes.
 const MAX_VECTOR_BYTES: usize = 16;
@@ -33,3 +31,6 @@ pub(crate) fn vector_size(
 
     v.max(1)
 }
+
+#[cfg(test)]
+mod tests;
