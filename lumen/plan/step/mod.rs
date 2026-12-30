@@ -20,7 +20,7 @@ use crate::tensor::contiguous_strides;
 use crate::{Device, Tensor};
 
 /// The tensors a step runs on, each a view of its buffer: its inputs, its output and its further outputs.
-pub(crate) type Tensors = (Vec<Tensor>, Tensor, Vec<Tensor>);
+pub(crate) type Tensors = (Vec<Tensor>, Tensor, Vec<Tensor>, Option<Tensor>);
 
 /// Where a step reads or writes a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

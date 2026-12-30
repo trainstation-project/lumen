@@ -674,7 +674,7 @@ impl Kernel for Gemm {
         &self,
         step: &CudaStep,
         config: Option<&Config>,
-        (inputs, out, outs): &Tensors,
+        (inputs, out, outs, _scratch): &Tensors,
     ) -> Result<(), String> {
         // A GEMM fusion's matmul, and the body it runs in.
         let fused = match &step.primitive {

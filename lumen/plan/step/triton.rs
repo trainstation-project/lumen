@@ -12,7 +12,7 @@ use crate::codegen::kernel::Runner;
 use crate::graph::{Primitive, TensorType};
 use crate::plan::run::Buffers;
 use crate::plan::{Buffer, Step, StepBase};
-use crate::{Device, Tensor, TensorOptions};
+use crate::{DType, Device, Tensor, TensorOptions};
 
 /// A step of Triton kernels on CUDA: the step, the kernel it runs, and the loop kernel codegen generated for it.
 #[derive(Debug, Clone)]
@@ -131,7 +131,7 @@ impl crate::codegen::kernel::Kernel for Collective {
         &self,
         step: &TritonStep,
         _: Option<&()>,
-        (inputs, out, _): &Tensors,
+        (inputs, out, _, _): &Tensors,
     ) -> Result<(), String> {
         #[cfg(lumen_cuda_linked)]
         return crate::distributed::nccl::run(&step.primitive, inputs, out);
@@ -158,7 +158,7 @@ impl crate::codegen::kernel::Kernel for Wait {
         &self,
         step: &TritonStep,
         _: Option<&()>,
-        (inputs, out, _): &Tensors,
+        (inputs, out, _, _): &Tensors,
     ) -> Result<(), String> {
         match step.primitive {
             Primitive::DeviceWait => {
@@ -244,7 +244,16 @@ impl Timer for TritonTimer {
             .map(|(_, ty)| zeros(ty, self.device))
             .collect();
 
-        Ok(Some((inputs, out, outs)))
+        // The kernel's scratch, taken once here so the timed runs neither allocate nor free: a `cudaFree`
+        // between the queue hold and its release would wait for a queue that cannot drain until it.
+        let scratch = step.scratch.map(|(_, bytes)| {
+            Tensor::zeros(
+                &[bytes],
+                TensorOptions::new().dtype(DType::U8).device(self.device),
+            )
+        });
+
+        Ok(Some((inputs, out, outs, scratch)))
     }
 
     /// One run of the step's kernel under its trial config.

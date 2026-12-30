@@ -1,4 +1,5 @@
 pub(crate) mod graph_memory;
+pub(crate) mod held_memory;
 pub(crate) mod pinned;
 #[cfg(test)]
 mod tests;
@@ -10,6 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::{Allocator, DataPtr};
 use crate::device::Device;
 use graph_memory::GraphMemory;
+use held_memory::HeldMemory;
 
 use crate::device::cuda::CUDA;
 
@@ -83,6 +85,11 @@ impl Allocator for CudaAllocator {
 
         // Freed once the graph launching into it, or capturing, is dropped.
         if GraphMemory::defer(self.index, ptr, nbytes, alignment) {
+            return;
+        }
+
+        // Freed once the stalled queue it would drain is released.
+        if HeldMemory::defer(self.index, ptr, nbytes, alignment) {
             return;
         }
 

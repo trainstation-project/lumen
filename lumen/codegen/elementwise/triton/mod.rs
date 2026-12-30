@@ -342,7 +342,7 @@ impl crate::codegen::kernel::Kernel for Loop {
         &self,
         step: &TritonStep,
         config: Option<&LoopConfig>,
-        (inputs, out, outs): &StepTensors,
+        (inputs, out, outs, scratch): &StepTensors,
     ) -> Result<(), String> {
         let kernel = step.code.as_ref().expect("a loop step's generated kernel");
         let (inputs, outs): (&[Tensor], &[Tensor]) = (inputs, outs);
@@ -448,11 +448,16 @@ impl crate::codegen::kernel::Kernel for Loop {
 
         let reduced = reduction_root(body).expect("a reduction").output;
 
-        let options = TensorOptions::new()
-            .dtype(body.type_of(reduced).dtype)
-            .device(out.device());
+        let dtype = body.type_of(reduced).dtype;
+        let options = TensorOptions::new().dtype(dtype).device(out.device());
+        let want = n * kernel.splits;
 
-        let partials = unsafe { Tensor::empty(&[n * kernel.splits], options) };
+        // The plan reserves these in its workspace (`scratch_bytes`), so a compiled step allocates nothing.
+        // A step planned without scratch still allocates, which only costs it the `cudaFree` it then does.
+        let partials = match scratch {
+            Some(s) if s.numel() >= want * dtype.size_of() => s.view_bytes(0, dtype, &[want]),
+            _ => unsafe { Tensor::empty(&[want], options) },
+        };
         // The first pass also writes the fusion's other outputs; the second only the result.
         launch(kernel, config, functions, launches, inputs, &partials, n)?;
 
@@ -476,6 +481,42 @@ impl crate::codegen::kernel::Kernel for Loop {
 
         launch(&last, config, &finals, launches, &inputs, out, n)
     }
+}
+
+/// Bytes of partials a split reduction writes: the grid its first pass launches over, times the splits, in
+/// the reduced dtype; zero when the step does not split. The plan reserves these in its workspace and `run`
+/// takes them from there, so a compiled step allocates nothing: a `cudaFree` on every launch synchronizes the
+/// device, and one inside an autotuning timing window would stall behind that window's own held queue.
+pub(crate) fn scratch_bytes(p: &Primitive, output: &TensorType) -> usize {
+    let Primitive::Fusion { body, .. } = p else {
+        return 0;
+    };
+
+    let Some(root) = reduction_root(body) else {
+        return 0;
+    };
+
+    let splits = crate::codegen::reduction::triton::splits_for(body, root);
+
+    if splits <= 1 {
+        return 0;
+    }
+
+    // The grid of the first pass, sized as `run` sizes it.
+    let n = match p {
+        Primitive::Fusion { name, .. } if name == COMBINE => {
+            combine_root(body).map_or(0, |r| combine_blocks(body, r))
+        }
+        Primitive::Fusion { name, .. } if name == ROW => {
+            row_groups(body).unwrap_or_else(|| row_count(body))
+        }
+        _ if transpose_tiling(body).is_some() => {
+            transpose_tiling(body).map_or(0, |t| t.tiles())
+        }
+        _ => output.numel(),
+    };
+
+    n * splits * body.type_of(root.output).dtype.size_of()
 }
 
 /// A loop step's generated helpers for its tensors' layouts, and the kernels compiled for them.

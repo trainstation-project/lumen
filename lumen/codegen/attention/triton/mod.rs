@@ -424,7 +424,7 @@ impl crate::codegen::kernel::Kernel for FlashAttention {
         &self,
         step: &TritonStep,
         config: Option<&AttentionConfig>,
-        (inputs, out, outs): &Tensors,
+        (inputs, out, outs, _scratch): &Tensors,
     ) -> Result<(), String> {
         launch::attention(step, inputs, out, outs, config)
     }
