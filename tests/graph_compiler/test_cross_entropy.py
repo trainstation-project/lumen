@@ -219,8 +219,9 @@ def test_chunked_linear_cross_entropy(device, n, d, vocab, chunks, reduce, head)
     the chunk's losses and ``(softmax - one_hot) · g`` (any ``g``: a
     mean's, a weighted sum's) from them, then its rows' gradients; the
     forward's losses those chunks', the whole logits never computed. Not
-    where ``g`` reads every row's loss (``mean(loss)²``): the chunk's
-    logits recomputed after a linear cross entropy, its forward. The
+    where ``g`` reads every row's loss (``mean(loss)²``): no chunk's
+    cotangent is known until every chunk's loss is, so the losses are kept
+    whole and the logits computed once, as the unchunked program does. The
     logits of a chunk at a time in memory: of a large vocabulary, less
     than the unfused program's. Its losses the unfused program's, its
     gradients too but where a bfloat16 rounds apart."""
@@ -264,6 +265,9 @@ def test_chunked_linear_cross_entropy(device, n, d, vocab, chunks, reduce, head)
         got = [lumen.to_numpy(v.to(dtype="float32")) for v in lumen.compile(step)(H, W, T, C)]
     chunk = -(-n // chunks) if chunks else n
     sizes = [min(chunk, n - start) for start in range(0, n, chunk)]
+    # A cotangent reading every row's loss leaves the losses whole: one chunk of every row.
+    if reduce == "squared":
+        sizes = [n]
     steps = plan.steps()
     labels = [s["label"] for s in steps]
     # The program the chunks are measured against runs its cross entropy whole.
@@ -279,9 +283,7 @@ def test_chunked_linear_cross_entropy(device, n, d, vocab, chunks, reduce, head)
         assert kernels(labels) == kernels(s["label"] for s in baseline.steps()), labels
     else:
         assert all(s["output"][2] != [n, vocab] for s in steps), labels
-        assert ("linear_cross_entropy" in labels) == (reduce == "squared"), labels
-        if reduce == "squared":
-            sizes = []
+        assert "linear_cross_entropy" not in labels, labels
         logits = [s["output"][2][0] for s in steps if s["label"] == "dot_general" and s["output"][2][1:] == [vocab]]
         rows = [
             s
@@ -415,3 +417,53 @@ def test_chunked_cross_entropy_ignores_rows(device, chunks):
         assert all(s["output"][2] != [n, vocab] for s in plan.steps()), [s["label"] for s in plan.steps()]
     for g, e in zip(got, [dx @ w.astype(np.float64), dx.T @ h.astype(np.float64)]):
         np.testing.assert_allclose(g, e, rtol=1e-4, atol=1e-4 * np.abs(e).max())
+
+
+@pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
+@pytest.mark.parametrize(
+    "reduce, chunked",
+    [("scaled", True), ("shifted", True), ("squared", False), ("sum_of_squares", False)],
+)
+def test_chunked_cross_entropy_keeps_the_losses_whole(device, reduce, chunked):
+    """Whether a cross entropy chunks follows its cotangent
+    (``autograd/fused/cross_entropy.rs``): the losses scaled by a constant or
+    shifted reach it linearly, so ``g`` does not read them and each chunk's
+    cotangent is known from its own rows. Squared, or summed against
+    themselves, ``g`` reads every row's loss, no chunk's is known until all
+    of them are, and chunking would recompute logits the forward computed:
+    the losses are kept whole instead. Either way the loss and the gradients
+    are the unchunked program's."""
+    rng = np.random.default_rng(0)
+    n, d, vocab, chunks = 128, 32, 512, 4
+    h = (rng.standard_normal((n, d)) / np.sqrt(d)).astype(np.float32)
+    w = rng.standard_normal((vocab, d)).astype(np.float32)
+    t = rng.integers(0, vocab, n).astype(np.int32)
+
+    def step(h, w, t):
+        """The reduced loss and the gradients of `h` and `w`."""
+        losses = F.cross_entropy(F.matmul(h, w.t(), "float32", "float32"), t)
+        loss = {
+            "scaled": lambda: F.mean(losses) * 3.0,
+            "shifted": lambda: F.sum(losses) - 1.0,
+            "squared": lambda: F.mean(losses) * F.mean(losses),
+            "sum_of_squares": lambda: F.sum(losses * losses),
+        }[reduce]()
+        loss.backward()
+        return loss, h.grad, w.grad
+
+    try:
+        H, W, T = (lumen.from_numpy(a).to(device) for a in (h, w, t))
+    except RuntimeError as e:
+        pytest.skip(str(e))
+
+    config = lumen.config.compiler
+    with config.patch(fused_linear_cross_entropy_num_chunks=chunks):
+        plan = lumen.graph_compiler.Plan(lumen.make_graph(step)(H, W, T), device)
+        got = [lumen.to_numpy(v) for v in lumen.compile(step)(H, W, T)]
+    with config.patch(fused_linear_cross_entropy_num_chunks=0):
+        want = [lumen.to_numpy(v) for v in lumen.compile(step)(H, W, T)]
+
+    rows = {s["output"][2][0] for s in plan.steps() if s["output"][2][1:] == [vocab]}
+    assert rows == ({n // chunks} if chunked else {n}), [s["label"] for s in plan.steps()]
+    for g, e in zip(got, want):
+        np.testing.assert_allclose(g, e, rtol=1e-5, atol=1e-5 * max(1.0, np.abs(e).max()))

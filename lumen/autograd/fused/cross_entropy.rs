@@ -30,6 +30,54 @@ pub(crate) struct LinearCrossEntropy {
     transposed: bool,
 }
 
+/// Whether a cotangent of a node reading the losses at positions `at` reads them again: false only for the
+/// primitives the losses pass through linearly, whose own operands' cotangents read neither them nor the
+/// node's result.
+fn linear(name: &str, at: &[usize]) -> bool {
+    match name {
+        "add" | "sub" | "neg" | "reduce_sum" | "reshape" | "broadcast_in_dim" | "transpose"
+        | "swap_pairs" | "slice" | "concatenate" | "cast" | "dynamic_update_slice" => true,
+        // A product is linear in one operand only while the other is none of the losses'.
+        "mul" => at.len() == 1,
+        // A quotient only in its numerator.
+        "div" => at == [0],
+        // A choice only in the branches it picks between, never in the predicate it reads.
+        "select" => !at.contains(&0),
+        _ => false,
+    }
+}
+
+/// Whether the cotangent of `out` reads `out` itself: true unless every entry of `tape` it reaches is linear
+/// in it. Then no chunk's cotangent is known until every chunk's loss is, so the chunks recompute logits a
+/// forward has already computed, and keeping the losses whole costs one pass instead of two.
+fn cotangent_reads(tape: &[Any<'_>], out: Var) -> PyResult<bool> {
+    let mut losses = HashSet::from([out]);
+
+    for e in tape {
+        let inputs: Vec<Var> = e.get_item(1)?.extract()?;
+        let at: Vec<usize> = (0..inputs.len())
+            .filter(|&i| losses.contains(&inputs[i]))
+            .collect();
+
+        if at.is_empty() {
+            continue;
+        }
+
+        // A node of several outputs, a Function and a Fused node are all read as reading them.
+        let (Some(v), Ok(name)) = (out_of(e)?, e.get_item(0)?.extract::<String>()) else {
+            return Ok(true);
+        };
+
+        if !linear(&name, &at) {
+            return Ok(true);
+        }
+
+        losses.insert(v);
+    }
+
+    Ok(false)
+}
+
 /// `tape` with each cross entropy of a dot's logits nothing else reads replaced by one node of the dot's operands and
 /// the classes (where the cross entropy was), the dot dropped.
 pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
@@ -37,7 +85,7 @@ pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
         return Ok(tape);
     };
 
-    let chunks = crate::graph_compiler::config::config().fused_linear_cross_entropy_num_chunks;
+    let configured = crate::graph_compiler::config::config().fused_linear_cross_entropy_num_chunks;
 
     let cross_entropy = py
         .import("lumen.functional.cross_entropy.logits")?
@@ -115,17 +163,25 @@ pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
             saved.get_item(2)?.getattr("var")?.extract()?,
         );
 
+        let outputs: Vec<Var> = e.get_item(3)?.extract()?;
+
+        // Chunks whose cotangent reads their own losses would recompute logits the forward has already
+        // computed, so keep the losses whole instead: one chunk of every row, as an unfused program runs.
+        let mut whole = false;
+        for &v in &outputs {
+            whole |= cotangent_reads(&tape, v)?;
+        }
+
         let fused = LinearCrossEntropy {
             h: operands[0],
             w: operands[1],
             target,
             lse,
-            chunks,
+            chunks: if whole { 1 } else { configured },
             kept,
             transposed: rhs == [0],
         };
 
-        let outputs: Vec<Var> = e.get_item(3)?.extract()?;
         let mut inputs = vec![operands[0], operands[1], target];
 
         inputs.extend(kept);
