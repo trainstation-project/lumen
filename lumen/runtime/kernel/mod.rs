@@ -29,10 +29,7 @@ pub enum Output<'a> {
 }
 
 /// A backend's kernel launcher.
-#[cfg_attr(
-    not(any(lumen_mps_linked, lumen_tpu_linked, lumen_cuda_linked)),
-    allow(dead_code)
-)]
+#[allow(dead_code)]
 pub(crate) trait Launch {
     /// One launch: the compiled kernel and what it runs on, in the device's form.
     type Args<'a>;
