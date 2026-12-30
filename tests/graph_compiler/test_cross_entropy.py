@@ -329,3 +329,41 @@ def test_chunked_gradients_alone_keep_no_logits(device):
     assert labels.count("linear_cross_entropy") == 1, labels
     for g, e in zip(got, want):
         np.testing.assert_allclose(g, e, rtol=1e-4, atol=1e-4 * np.abs(e).max())
+
+
+@pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA], indirect=True)
+@pytest.mark.parametrize("n, vocab", [(6, 5), (64, 1000)])
+def test_cross_entropy_ignores_rows(device, n, vocab):
+    """``F.cross_entropy(..., ignore_index=-100)``: a row whose class is
+    ignored has no loss and no gradient, and its class is never read (it
+    is out of range); every other row's are the unmasked program's.
+    Ignoring rows keeps the gradient masked, which the chunked backward
+    does not do, so that cross entropy is left as traced."""
+    rng = np.random.default_rng(0)
+    ignore = -100
+    x = (rng.standard_normal((n, vocab)) * 3).astype(np.float32)
+    t = rng.integers(0, vocab, n).astype(np.int64)
+    t[::3] = ignore
+    g = rng.standard_normal(n).astype(np.float32)
+    kept = t != ignore
+    safe = np.where(kept, t, 0)
+
+    try:
+        X, T, S, G = (lumen.from_numpy(a).to(device) for a in (x, t, safe, g))
+    except RuntimeError as e:
+        pytest.skip(str(e))
+
+    def loss(a, b):
+        return F.cross_entropy(a, b, ignore_index=ignore)
+
+    def trained(f):
+        return lambda a, b, c: F.sum(f(a, b) * c)
+
+    got = lumen.to_numpy(lumen.compile(loss)(X, T))
+    whole = lumen.to_numpy(lumen.compile(lambda a, b: F.cross_entropy(a, b))(X, S))
+    np.testing.assert_allclose(got, np.where(kept, whole, 0.0), rtol=1e-6, atol=1e-6)
+
+    masked = lumen.to_numpy(lumen.compile(lumen.grad(trained(loss)))(X, T, G))
+    unmasked = lumen.to_numpy(lumen.compile(lumen.grad(trained(F.cross_entropy)))(X, S, G))
+    assert not masked[~kept].any(), masked[~kept]
+    np.testing.assert_allclose(masked[kept], unmasked[kept], rtol=1e-6, atol=1e-6)
