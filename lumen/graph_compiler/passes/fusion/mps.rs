@@ -7,7 +7,6 @@ use crate::graph_compiler::CompilerConfig;
 use crate::graph_compiler::device::{DeviceModule, Mps};
 use crate::graph_compiler::passes::diamonds::Row;
 use crate::graph_compiler::passes::fusion::{self as shared, Backend};
-use crate::graph_compiler::passes::horizontal::mps::{HORIZONTAL_BUFFERS, horizontal_candidate};
 
 /// The shared fusion's view of Metal: its kernels bind at most 29 buffers, a GEMM epilogue
 /// writes at most 4 extra outputs, and the GEMM shapes the Metal kernels take. A GEMM joins a row
@@ -54,8 +53,8 @@ pub(crate) fn fuse(
     shared::fuse(graph, rows, scalars, &backend(config), kernel)
 }
 
-/// MPS's fusion (the `fusion` pass): the shared fusion with Metal's limits, then horizontal fusion
-/// within this pass, with `horizontal_fusion`. MPS fuses only with `fuse`.
+/// MPS's fusion (the `fusion` pass): the shared fusion with Metal's limits. MPS fuses only with `fuse`;
+/// it merges kernels in the `horizontal_fusion` pass, as the other backends do.
 impl super::Fuses for Mps {
     /// Fuses the graph, repeating until every by-value scalar is read only by fusions.
     fn fuse(m: &mut DeviceModule<'_, Mps>) -> Result<(), String> {
@@ -67,22 +66,6 @@ impl super::Fuses for Mps {
 
             let vars: Vec<Var> = m.scalars.iter().map(|&i| m.graph.inputs()[i]).collect();
             let fused = fuse(&m.graph, &m.rows, &vars, config, &mut kernel);
-
-            let fused = match config.horizontal_fusion {
-                true => {
-                    let vars: Vec<Var> = m.scalars.iter().map(|&i| fused.inputs()[i]).collect();
-
-                    let mut target = crate::graph_compiler::passes::horizontal::Kernels {
-                        candidate: horizontal_candidate,
-                        grouping: crate::graph_compiler::passes::horizontal::Grouping::Tiling,
-                        buffers: HORIZONTAL_BUFFERS,
-                        kernel: &mut kernel,
-                    };
-
-                    crate::graph_compiler::passes::horizontal::fuse(&fused, &vars, &mut target)
-                }
-                false => fused,
-            };
 
             let unfused = |&i: &usize| {
                 let v = fused.inputs()[i];

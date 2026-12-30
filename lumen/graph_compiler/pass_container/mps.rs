@@ -11,6 +11,7 @@ use crate::graph_compiler::passes::attention::{FlashAttention, FlashAttentionBac
 use crate::graph_compiler::passes::chunked_cross_entropy::ChunkedCrossEntropy;
 use crate::graph_compiler::passes::cse::Cse;
 use crate::graph_compiler::passes::diamonds::Diamonds;
+use crate::graph_compiler::passes::horizontal::HorizontalFusion;
 use crate::graph_compiler::passes::dot::{
     canonicalize::CanonicalizeDots, split_k::SplitK, strength::DotStrength,
 };
@@ -110,6 +111,10 @@ impl Passes for Mps {
         passes.push(Box::new(PlaceViews::of::<Self>()));
         passes.push(Box::new(Alone));
         passes.push(Box::new(Concats));
+
+        if fuse && config.horizontal_fusion {
+            passes.push(Box::new(HorizontalFusion::of::<Self>()));
+        }
 
         passes
     }

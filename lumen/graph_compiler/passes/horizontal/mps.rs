@@ -3,6 +3,7 @@
 //! MPS merges inside its own fusion pass (`passes::fusion::mps`) rather than in the `HorizontalFusion` slot, because
 //! its by-value scalar set is converged there: the rules live here with the other backends' all the same.
 
+use crate::codegen::devices::mps::{Kernel, request};
 use crate::graph::{Graph, Node, Primitive};
 use crate::graph_compiler::device::Mps;
 use crate::graph_compiler::elementwise;
@@ -37,9 +38,16 @@ pub(crate) fn horizontal_candidate(graph: &Graph, node: &Node) -> bool {
 impl super::HorizontallyFuses for Mps {
     const GROUPING: super::Grouping = super::Grouping::Tiling;
     const BUFFERS: usize = HORIZONTAL_BUFFERS;
+    const SCALARS: bool = true;
 
     /// `horizontal_candidate`.
     fn candidate(graph: &Graph, node: &Node) -> bool {
         horizontal_candidate(graph, node)
+    }
+
+    /// MPS names no kernel by kind: every merged fusion is requested, and codegen reads its by-value
+    /// inputs off the plan.
+    fn kernel(_: &Graph, _: &[bool]) -> String {
+        request(Kernel::Fusion)
     }
 }
