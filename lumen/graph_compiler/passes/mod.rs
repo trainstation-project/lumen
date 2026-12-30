@@ -1,4 +1,5 @@
 pub(crate) mod alone;
+#[cfg(lumen_mps_linked)]
 pub(crate) mod apple_neural_engine;
 #[cfg_attr(not(lumen_mps_linked), allow(dead_code))]
 pub(crate) mod attention;

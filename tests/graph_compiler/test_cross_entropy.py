@@ -266,7 +266,9 @@ def test_chunked_linear_cross_entropy(device, n, d, vocab, chunks, reduce, head)
     sizes = [min(chunk, n - start) for start in range(0, n, chunk)]
     steps = plan.steps()
     labels = [s["label"] for s in steps]
-    baseline = lumen.graph_compiler.Plan(lumen.make_graph(trained(unfused))(H, W, T, C), device)
+    # The program the chunks are measured against runs its cross entropy whole.
+    with config.patch(fused_linear_cross_entropy_num_chunks=0):
+        baseline = lumen.graph_compiler.Plan(lumen.make_graph(trained(unfused))(H, W, T, C), device)
     if len(sizes) == 1:
 
         def kernels(labels):

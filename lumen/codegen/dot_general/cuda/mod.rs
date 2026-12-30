@@ -21,7 +21,7 @@ use crate::codegen::store::triton::gather_index;
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::plan::CudaStep;
 use crate::plan::step::Tensors;
-use crate::runtime::kernel::cuda::Output;
+use crate::runtime::kernel::Output;
 
 /// Bytes of the vectors the GEMM's epilogue moves the product by, from shared memory to its outputs.
 const VECTOR_BYTES: usize = 16;

@@ -1,9 +1,12 @@
 //! Backend-specific synchronization behind the `lumen::wait` op.
 
 mod cpu;
+#[cfg(lumen_cuda_linked)]
 mod cuda;
 mod meta;
+#[cfg(lumen_mps_linked)]
 mod mps;
+#[cfg(lumen_tpu_linked)]
 mod tpu;
 
 use crate::Tensor;

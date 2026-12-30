@@ -848,7 +848,7 @@ pub(crate) fn triton_attention(
 pub(crate) fn cuda_gemm(
     a: &crate::Tensor,
     b: &crate::Tensor,
-    output: crate::runtime::kernel::cuda::Output<'_>,
+    output: crate::runtime::kernel::Output<'_>,
     config: Option<&crate::codegen::dot_general::cuda::Config>,
 ) -> Result<(), String> {
     current(a);
@@ -856,7 +856,7 @@ pub(crate) fn cuda_gemm(
 
     #[cfg(lumen_cuda_linked)]
     {
-        use crate::runtime::kernel::cuda::Output;
+        use crate::runtime::kernel::Output;
         use crate::runtime::kernel::cuda::driver::{self, Class, Value};
 
         let Device::Cuda(device) = a.device() else {
