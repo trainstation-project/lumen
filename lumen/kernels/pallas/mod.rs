@@ -6,8 +6,6 @@ use crate::graph::{Primitive, TensorType};
 
 pub mod mosaic;
 pub(crate) mod python;
-#[cfg(test)]
-mod tests;
 
 /// Index of a kernel variable (value, ref or semaphore) in its type table.
 pub type Var = usize;
@@ -1001,3 +999,6 @@ impl Kernel {
         self.open.is_empty()
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -5,8 +5,6 @@
 use crate::DType;
 use crate::graph::{Primitive, TensorType};
 
-#[cfg(test)]
-mod tests;
 
 
 /// Rows of the output a matmul block covers at most (`dot_general::tpu::caps`' M cap).
@@ -65,3 +63,6 @@ pub(crate) fn prologue_saves(operand: &TensorType, stored: DType, reads: &[usize
     let fused = moving(fetched * wide);
     alone - fused
 }
+
+#[cfg(test)]
+mod tests;

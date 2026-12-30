@@ -6,8 +6,6 @@ pub mod chip;
 pub mod layout;
 
 /// Only the tests of the modules the TPU runtime links take the lock it holds.
-#[cfg(all(test, lumen_tpu_linked))]
-pub(crate) mod tests;
 
 /// The TPU device backend.
 pub struct Tpu;
@@ -31,3 +29,6 @@ pub(crate) fn error() -> String {
 pub(crate) fn memory(index: usize) -> Result<(usize, usize), String> {
     super::tpu_backend::memory(index)
 }
+
+#[cfg(all(test, lumen_tpu_linked))]
+pub(crate) mod tests;

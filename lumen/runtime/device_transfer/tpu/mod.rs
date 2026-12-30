@@ -1,6 +1,3 @@
-#[cfg(test)]
-mod tests;
-
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
@@ -218,3 +215,6 @@ fn copy_tiled(dst: &Tensor, host: &[u8]) {
     Tpu::launch(launched)
         .unwrap_or_else(|e| panic!("copying {nbytes} bytes to tpu:{index} failed: {e}"));
 }
+
+#[cfg(test)]
+mod tests;

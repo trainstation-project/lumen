@@ -9,8 +9,6 @@ pub(crate) mod python;
 pub(crate) mod remat;
 pub(crate) mod schedule;
 mod stages;
-#[cfg(test)]
-mod tests;
 
 use crate::Device;
 use crate::graph::{FUSION_SEPARATOR, Graph, Primitive, Var, intern};
@@ -235,3 +233,6 @@ pub(crate) fn label(graph: &Graph, producer: &[Option<usize>], members: &[usize]
     let shown = names(false);
     intern(if shown.is_empty() { names(true) } else { shown }.join(FUSION_SEPARATOR))
 }
+
+#[cfg(test)]
+mod tests;

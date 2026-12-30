@@ -1,8 +1,6 @@
 pub(crate) mod graph_memory;
 pub(crate) mod held_memory;
 pub(crate) mod pinned;
-#[cfg(test)]
-mod tests;
 
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -101,3 +99,6 @@ impl Allocator for CudaAllocator {
         unsafe { cudaFree(ptr.as_ptr().cast()) };
     }
 }
+
+#[cfg(test)]
+mod tests;

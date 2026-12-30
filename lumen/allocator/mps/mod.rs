@@ -1,6 +1,3 @@
-#[cfg(test)]
-mod tests;
-
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -76,3 +73,6 @@ impl Allocator for MpsAllocator {
         unsafe { lumen_mps_free(ptr.as_ptr()) }
     }
 }
+
+#[cfg(test)]
+mod tests;

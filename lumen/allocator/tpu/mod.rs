@@ -1,6 +1,4 @@
 pub(crate) mod buffer;
-#[cfg(test)]
-mod tests;
 
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -66,3 +64,6 @@ impl Allocator for TpuAllocator {
         crate::profiler::report_memory(Device::Tpu(self.index), base, -(size as i64), total, total);
     }
 }
+
+#[cfg(test)]
+mod tests;

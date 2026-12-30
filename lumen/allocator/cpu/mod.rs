@@ -1,6 +1,3 @@
-#[cfg(test)]
-mod tests;
-
 use std::alloc::{self, Layout};
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -52,3 +49,6 @@ impl Allocator for CpuAllocator {
         unsafe { alloc::dealloc(ptr.as_ptr(), layout(nbytes, alignment)) }
     }
 }
+
+#[cfg(test)]
+mod tests;

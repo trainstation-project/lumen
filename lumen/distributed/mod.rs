@@ -7,8 +7,6 @@ pub(crate) mod host;
 pub(crate) mod nccl;
 pub(crate) mod python;
 pub mod store;
-#[cfg(test)]
-mod tests;
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -411,3 +409,6 @@ impl DeviceMesh {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

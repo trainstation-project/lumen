@@ -3,8 +3,6 @@
 
 mod json;
 pub(crate) mod python;
-#[cfg(test)]
-mod tests;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -836,3 +834,6 @@ fn read_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> io::Result<()> 
     file.seek(SeekFrom::Start(offset))?;
     file.read_exact(buf)
 }
+
+#[cfg(test)]
+mod tests;

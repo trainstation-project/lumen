@@ -6,8 +6,6 @@ pub(crate) mod cupti;
 pub(crate) mod launched;
 pub(crate) mod python;
 mod summary;
-#[cfg(test)]
-mod tests;
 #[cfg(lumen_tpu_linked)]
 pub(crate) mod tpu;
 
@@ -697,3 +695,6 @@ fn record_in(
         },
     );
 }
+
+#[cfg(test)]
+mod tests;
