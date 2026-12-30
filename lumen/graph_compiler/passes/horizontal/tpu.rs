@@ -18,7 +18,7 @@ fn horizontal_candidate(graph: &Graph, node: &Node) -> bool {
             && n.inputs.contains(&node.output)
     });
 
-    name == "elementwise"
+    name == crate::codegen::fusion::ELEMENTWISE
         && !graph.type_of(node.output).shape.is_empty()
         && body
             .nodes()

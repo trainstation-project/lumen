@@ -37,7 +37,7 @@ impl super::Rechecks for DeviceModule<'_, Triton> {
     /// What `slot_writes` accepts before fusion, plus a stride-aware elementwise fusion output.
     fn written(&self, _: &Node, _: usize, producer: &Node, _: usize) -> bool {
         match &producer.primitive {
-            Primitive::Fusion { name, .. } => name == "elementwise",
+            Primitive::Fusion { name, .. } => name == crate::codegen::fusion::ELEMENTWISE,
             _ => slot_writes(&self.graph, producer),
         }
     }

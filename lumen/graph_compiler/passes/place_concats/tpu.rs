@@ -15,7 +15,10 @@ pub(crate) fn slot_writes(graph: &Graph, concat: &Node, k: usize, producer: &Nod
 
     let writes = match &producer.primitive {
         Primitive::DotGeneral { .. } | Primitive::Full { .. } => true,
-        Primitive::Fusion { name, .. } => name == "dot_general" || name == "elementwise",
+        Primitive::Fusion { name, .. } => {
+            name == crate::codegen::fusion::DOT_GENERAL
+                || name == crate::codegen::fusion::ELEMENTWISE
+        }
         Primitive::BroadcastInDim {
             broadcast_dimensions,
             ..
@@ -65,7 +68,9 @@ impl super::Rechecks for DeviceModule<'_, Tpu> {
         index: usize,
     ) -> bool {
         let first = match &producer.primitive {
-            Primitive::Fusion { name, .. } => name != "elementwise" || index == 0,
+            Primitive::Fusion { name, .. } => {
+                name != crate::codegen::fusion::ELEMENTWISE || index == 0
+            }
             _ => true,
         };
 

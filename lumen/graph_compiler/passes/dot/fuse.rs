@@ -872,7 +872,7 @@ impl<D: FusesDots> CompilerPass<DeviceModule<'_, D>> for FuseDots {
             let fused = out
                 .apply(
                     Primitive::Fusion {
-                        name: "dot_general".into(),
+                        name: crate::codegen::fusion::DOT_GENERAL.into(),
                         label: intern(label),
                         body,
                     },

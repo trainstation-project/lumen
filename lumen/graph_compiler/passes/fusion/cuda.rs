@@ -1,16 +1,13 @@
 //! CUDA's fusion: the shared fusion with its kernels' limits and names.
 
 use crate::codegen::dot_general::cuda::epilogue;
-use crate::codegen::fusion::cuda::ELEMENTWISE;
 use crate::codegen::fusion::cuda::fusible;
+use crate::codegen::fusion::{DOT_GENERAL, ELEMENTWISE};
 use crate::codegen::kinds::gemm_dot;
 use crate::codegen::regions::expansion;
 use crate::graph::Graph;
 use crate::graph_compiler::device::{Cuda, DeviceModule};
 use crate::graph_compiler::passes::fusion::{Backend, fuse};
-
-/// Name of a GEMM fusion with its epilogue.
-const DOT_GENERAL: &str = "dot_general";
 
 /// The shared fusion's view of the CUDA backend: elementwise loops and GEMM epilogues (no reductions or rows yet),
 /// any number of tensors, a fusion writing the values others read too, a GEMM epilogue at most 4 values besides its

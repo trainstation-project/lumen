@@ -1,9 +1,10 @@
 //! TPU codegen: each planned step's kernel, generated once when the plan compiles and kept in the step's
 //! memo; the runtime lowers it once per device and launches it.
 
+use super::Tpu;
 use super::lowering::{device, lowering};
-use super::{CONCATENATE, Tpu};
 use crate::codegen::elementwise::tpu::elementwise;
+use crate::codegen::fusion::CONCATENATE;
 use crate::codegen::gather::tpu::Gather;
 use crate::codegen::kernel::Runner;
 use crate::graph::Primitive;
@@ -103,10 +104,10 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Option<Kernel>, String> {
         Primitive::Fusion { ref name, .. } if name == crate::codegen::fusion::REDUCTION => {
             crate::codegen::reduction::tpu::kernel(step).map(Some)
         }
-        Primitive::Fusion { ref name, .. } if name == "dot_row" => {
+        Primitive::Fusion { ref name, .. } if name == crate::codegen::fusion::DOT_ROW => {
             crate::codegen::dot_general::tpu::row::kernel(step).map(Some)
         }
-        Primitive::Fusion { ref name, .. } if name == "row" => {
+        Primitive::Fusion { ref name, .. } if name == crate::codegen::fusion::ROW => {
             crate::codegen::row::tpu::kernel(step).map(Some)
         }
         Primitive::Fusion { ref name, .. } if name == crate::graph::UPDATES => {
@@ -117,7 +118,9 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Option<Kernel>, String> {
         {
             crate::codegen::elementwise::tpu::small::kernel(step).map(Some)
         }
-        Primitive::Fusion { ref name, .. } if name == "elementwise" => elementwise(step),
+        Primitive::Fusion { ref name, .. } if name == crate::codegen::fusion::ELEMENTWISE => {
+            elementwise(step)
+        }
         Primitive::Fusion { ref name, .. } if name == CONCATENATE => {
             crate::codegen::layout::tpu::concatenate(step).map(Some)
         }

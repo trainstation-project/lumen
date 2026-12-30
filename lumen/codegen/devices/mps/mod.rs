@@ -533,7 +533,9 @@ fn lower(module: DeviceModule<'_, Mps>) -> Result<MpsPlan, String> {
             matches!(&step.primitive, Primitive::Fusion { body, .. } if gemm_dot(body).is_some());
 
         if matches!(step.primitive, Primitive::DotGeneral { .. }) || gemm {
-            if let Some((k, rest)) = block.zip(step.label.strip_prefix("dot_general")) {
+            if let Some((k, rest)) =
+                block.zip(step.label.strip_prefix(crate::codegen::fusion::DOT_GENERAL))
+            {
                 step.label =
                     crate::graph::intern(format!("{}x dot_general{rest}", packed[k].0.len()));
             }

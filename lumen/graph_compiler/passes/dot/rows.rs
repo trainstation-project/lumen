@@ -174,7 +174,7 @@ fn joined(
         return None;
     };
 
-    if name != "row" {
+    if name != crate::codegen::fusion::ROW {
         return None;
     }
 
@@ -388,7 +388,7 @@ pub(crate) fn dot_rows(
                 .join(FUSION_SEPARATOR);
 
             let fused = Primitive::Fusion {
-                name: "dot_row".into(),
+                name: crate::codegen::fusion::DOT_ROW.into(),
                 label: intern(label),
                 body: body(graph, pair, node),
             };

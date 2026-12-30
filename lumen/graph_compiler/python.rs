@@ -441,7 +441,7 @@ pub(crate) fn triton_gemm(
         false => ("gemm_kernel", "gemm"),
     };
 
-    crate::profiler::launched::launched("dot_general", || {
+    crate::profiler::launched::launched(crate::codegen::fusion::DOT_GENERAL, || {
         let template = format!(
             "# @triton.jit: lumen/codegen/dot_general/triton/{module}.py's kernel, BLOCK_SIZE_M={} BLOCK_SIZE_N={} BLOCK_SIZE_K={} GROUP_SIZE_M={} stages={} warps={}\n",
             config.block_m,
@@ -852,7 +852,7 @@ pub(crate) fn cuda_gemm(
     config: Option<&crate::codegen::dot_general::cuda::Config>,
 ) -> Result<(), String> {
     current(a);
-    crate::profiler::launched::launched("dot_general", || None);
+    crate::profiler::launched::launched(crate::codegen::fusion::DOT_GENERAL, || None);
 
     #[cfg(lumen_cuda_linked)]
     {

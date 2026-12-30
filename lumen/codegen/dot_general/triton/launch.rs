@@ -5,6 +5,7 @@ use crate::codegen::dot_general::GemmCodegen;
 use crate::codegen::dot_general::triton::cross_entropy;
 use crate::codegen::dot_general::triton::{self as codegen, CONFIGS, Config, UNTUNED};
 use crate::codegen::elementwise::triton::untuned_loop;
+pub(crate) use crate::codegen::fusion::DOT_ROW;
 use crate::codegen::kinds::row_reductions;
 use crate::codegen::store::triton::{load, store};
 use crate::graph::{Graph, Node, Primitive};
@@ -40,7 +41,6 @@ pub struct Epilogue<'a> {
 }
 
 /// Name of a fusion of a matmul and the normalization row reading its product.
-pub(crate) const DOT_ROW: &str = "dot_row";
 
 /// A tensor's shape and strides.
 fn layout(t: &Tensor) -> (&[usize], &[usize]) {

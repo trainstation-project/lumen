@@ -124,7 +124,6 @@ pub(crate) fn window_at(offset: usize, strides: &[usize]) -> Option<(usize, usiz
 }
 
 /// Name of the fusion of one copying concatenation (`Lone`), which `layout::tpu::concatenate` copies.
-pub(crate) const CONCATENATE: &str = "concatenate";
 
 /// Buffer layout of TPU tensors, which are stored TPU-tiled in the shared region.
 const LAYOUT: DeviceLayout = DeviceLayout {

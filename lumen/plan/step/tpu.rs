@@ -159,7 +159,7 @@ impl Step for TpuStep {
 
         let gemm = |s: &Self| match &s.primitive {
             Primitive::DotGeneral { .. } => true,
-            Primitive::Fusion { name, .. } => name == "dot_general",
+            Primitive::Fusion { name, .. } => name == crate::codegen::fusion::DOT_GENERAL,
             _ => false,
         };
 
