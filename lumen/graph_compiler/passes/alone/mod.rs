@@ -9,24 +9,19 @@ use crate::graph_compiler::passes::CompilerPass;
 
 pub(crate) trait Lone: crate::graph_compiler::passes::Module {
     fn alone(graph: &crate::graph::Graph, node: &crate::graph::Node) -> bool;
-    /// Graph input indices passed to kernels by value; by default none, the backend passing every input
-    /// as a buffer.
     fn scalars(&mut self) -> Option<&mut Vec<usize>> {
         None
     }
-
     fn kernel(body: &crate::graph::Graph, by_value: &[bool]) -> String;
 }
 
 pub(crate) struct Alone;
 
 impl<M: Lone> CompilerPass<M> for Alone {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "alone"
     }
 
-    /// Drops by-value scalars that some unfused consumer still reads, then wraps the lone nodes.
     fn apply(&mut self, m: &mut M) -> Result<(), String> {
         let graph = std::mem::replace(m.graph_mut(), Graph::new());
 
@@ -59,9 +54,6 @@ impl<M: Lone> CompilerPass<M> for Alone {
     }
 }
 
-/// Rebuilds `graph`, replacing each node `wraps` accepts by a `Fusion` whose body is that node alone.
-/// `kernel` gets the body and one flag per distinct input saying whether it is in `scalars`, and
-/// returns the kernel name.
 pub(crate) fn wrapped(
     graph: &Graph,
     scalars: &[Var],
