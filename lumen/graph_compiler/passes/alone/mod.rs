@@ -9,7 +9,9 @@ use crate::graph_compiler::passes::CompilerPass;
 
 pub(crate) trait Lone: crate::graph_compiler::passes::Module {
     fn alone(graph: &crate::graph::Graph, node: &crate::graph::Node) -> bool;
-    fn scalars(&mut self) -> Option<&mut Vec<usize>> { None }
+    fn scalars(&mut self) -> Option<&mut Vec<usize>> {
+        None
+    }
     fn kernel(body: &crate::graph::Graph, by_value: &[bool]) -> String;
 }
 
