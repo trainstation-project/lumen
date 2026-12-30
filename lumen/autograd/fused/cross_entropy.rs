@@ -96,7 +96,17 @@ pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
             continue;
         }
 
-        let saved = params.get_item("ctx")?.getattr("saved_tensors")?;
+        let ctx = params.get_item("ctx")?;
+        let ignores = ctx
+            .getattr("saved_named_tensors")
+            .and_then(|named| named.get_item("kept"))
+            .is_ok_and(|kept| !kept.is_none());
+
+        if ignores {
+            continue;
+        }
+
+        let saved = ctx.getattr("saved_tensors")?;
         let (target, lse): (Var, Var) = (
             saved.get_item(1)?.getattr("var")?.extract()?,
             saved.get_item(2)?.getattr("var")?.extract()?,
