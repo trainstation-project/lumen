@@ -20,10 +20,10 @@ use crate::codegen::scan::triton::scan;
 use crate::codegen::scatter_add::triton::atomic_add;
 use crate::codegen::scatter_add::triton::launch::Scatter;
 use crate::codegen::store::triton::{load, store};
-use crate::graph::{Primitive, UPDATES};
+use crate::graph::{Primitive, TensorType, UPDATES};
 use crate::graph_compiler::device::{Device, DeviceModule};
 use crate::graph_compiler::passes::horizontal::segments;
-use crate::graph_compiler::{Options, plan_options, positions};
+use crate::graph_compiler::{Options, PlanOptions, plan_options, positions};
 use crate::plan::step::triton::{Collective, TritonTimer, Unsupported, Wait};
 use crate::plan::{Buffer, CpuPlan, Plan, Step as _, StepBase, TritonPlan, TritonStep};
 use crate::tensor::dtype::dispatch_dtype;
@@ -562,7 +562,10 @@ impl Device for Triton {
 
         let config = &options.config;
         let scalars = positions(&options.scalars);
-        let plan = plan_options(&fused, options, config, &packed, scalars);
+        let plan = PlanOptions {
+            scratch: Some(scratch_bytes),
+            ..plan_options(&fused, options, config, &packed, scalars)
+        };
         let mut plan = CpuPlan::compile_with(&fused, &plan);
         plan.packed = packed;
         plan.interleaved = interleaved;
@@ -579,4 +582,10 @@ impl Device for Triton {
 
         Ok(Box::new(plan))
     }
+}
+
+/// Scratch bytes a step's kernels need beyond its output, for primitives that use any: today the partials of
+/// a split reduction. Reserved in the plan's workspace so compiled steps allocate nothing.
+pub(crate) fn scratch_bytes(p: &Primitive, _inputs: &[&TensorType], output: &TensorType) -> usize {
+    crate::codegen::elementwise::triton::scratch_bytes(p, output)
 }

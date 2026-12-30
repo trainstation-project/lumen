@@ -88,6 +88,7 @@ impl Event for CudaEvent {
     }
 
     fn synchronize(&self) -> Result<(), String> {
+        crate::allocator::cuda::held_memory::HeldMemory::release_early(self.index);
         match self.event {
             Some(event) => checked(
                 unsafe { ffi::cudaEventSynchronize(event) },

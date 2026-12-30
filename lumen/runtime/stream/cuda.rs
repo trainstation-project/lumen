@@ -313,6 +313,7 @@ impl CudaStream {
 
 /// Blocks the host until all work on CUDA device `device_index` finishes.
 pub fn synchronize(device_index: usize) {
+    crate::allocator::cuda::held_memory::HeldMemory::release_early(device_index);
     CUDA.set_device(device_index);
 
     unsafe { ffi::cudaDeviceSynchronize() };
@@ -320,6 +321,7 @@ pub fn synchronize(device_index: usize) {
 
 /// Blocks the host until external stream `stream` (a `cudaStream_t` as an integer) drains.
 pub fn synchronize_external(device_index: usize, stream: usize) {
+    crate::allocator::cuda::held_memory::HeldMemory::release_early(device_index);
     CUDA.set_device(device_index);
 
     unsafe { ffi::cudaStreamSynchronize(stream as *mut c_void) };
@@ -392,8 +394,17 @@ pub(crate) fn hold(device_index: usize) -> Result<Box<dyn FnOnce() + Send>, Stri
         ));
     }
 
+    // The allocator defers frees, and breaks the hold before a cudaMalloc, while the gate is registered: both
+    // drain the device, which the stalled queue cannot do until the gate opens.
+    crate::allocator::cuda::held_memory::HeldMemory::begin(
+        device_index,
+        Box::new(move || {
+            *gate.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            gate.1.notify_all();
+        }),
+    );
+
     Ok(Box::new(move || {
-        *gate.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        gate.1.notify_all();
+        crate::allocator::cuda::held_memory::HeldMemory::end(device_index);
     }))
 }

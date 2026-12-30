@@ -118,7 +118,7 @@ impl Buffers<'_> {
 
     /// `step`'s operands, output and extra outputs as tensors; a value placed in a larger buffer (a slice read in
     /// place, an in-place concatenate's slot) is read or written through its offset and strides there.
-    pub(crate) fn tensors(&self, step: &StepBase) -> (Vec<Tensor>, Tensor, Vec<Tensor>) {
+    pub(crate) fn tensors(&self, step: &StepBase) -> crate::plan::step::Tensors {
         let view = |&(buffer, ref ty): &(Buffer, TensorType)| match buffer {
             Buffer::Workspace(offset) => self.workspace.view_bytes(offset, ty.dtype, &ty.shape),
             _ => self.tensor(buffer).view_bytes(0, ty.dtype, &ty.shape),
@@ -151,7 +151,13 @@ impl Buffers<'_> {
             .map(strided);
 
         let out = outputs.next().expect("a step's output");
-        (inputs, out, outputs.collect())
+
+        // The kernel's scratch, as raw workspace bytes the launch views in the dtype it needs.
+        let scratch = step
+            .scratch
+            .map(|(offset, bytes)| self.workspace.view_bytes(offset, DType::U8, &[bytes]));
+
+        (inputs, out, outputs.collect(), scratch)
     }
 }
 

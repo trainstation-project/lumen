@@ -468,7 +468,7 @@ impl Kernel for FlashAttention {
         &self,
         step: &CudaStep,
         config: Option<&Config>,
-        (inputs, out, outs): &Tensors,
+        (inputs, out, outs, _scratch): &Tensors,
     ) -> Result<(), String> {
         run(step, inputs, out, outs, config)
     }

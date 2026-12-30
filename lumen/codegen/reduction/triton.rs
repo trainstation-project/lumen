@@ -37,6 +37,24 @@ pub(crate) struct Reduction {
     pub splits: usize,
 }
 
+/// Programs `root`'s reduction is cut into: above 1 its kernel writes a partial per program and `NAME_final`
+/// combines them. Reductions with few outputs are split so the whole GPU has work. The plan sizes the scratch
+/// those partials need (`codegen::devices::triton::scratch_bytes`), so both read the split count from here.
+pub(crate) fn splits_for(body: &Graph, root: &Node) -> usize {
+    let axes = match &root.primitive {
+        Primitive::ReduceSum { axes, .. } | Primitive::ReduceMax { axes } => axes,
+        _ => return 1,
+    };
+
+    let x = body.type_of(root.inputs[0]);
+    let count: usize = axes.iter().map(|&d| x.shape[d]).product();
+
+    match body.type_of(root.output).numel() < SPLIT_BELOW {
+        true => (count / SPLIT_SPAN).clamp(1, MOST_SPLITS),
+        false => 1,
+    }
+}
+
 /// Triton reductions: one kernel a fusion, small output counts splitting the reduced axis across programs
 /// and a `NAME_final` kernel combining their partials.
 impl ReductionCodegen for Triton {
@@ -65,10 +83,7 @@ impl ReductionCodegen for Triton {
         let stride = |ds: &[usize]| ds.iter().map(|&d| strides[d]).collect::<Vec<_>>();
         let count: usize = shape(&reduced).iter().product();
 
-        let splits = match body.type_of(root.output).numel() < SPLIT_BELOW {
-            true => (count / SPLIT_SPAN).clamp(1, MOST_SPLITS),
-            false => 1,
-        };
+        let splits = splits_for(body, root);
 
         let tile = Tile::new(&x.shape, |d| axes.contains(&d), count, splits > 1);
 

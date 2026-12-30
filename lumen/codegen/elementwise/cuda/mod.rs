@@ -241,7 +241,7 @@ impl Kernel for Elementwise {
         &self,
         step: &CudaStep,
         _: Option<&()>,
-        (inputs, out, outs): &Tensors,
+        (inputs, out, outs, _scratch): &Tensors,
     ) -> Result<(), String> {
         let launch = crate::graph_compiler::python::cuda_launch;
 

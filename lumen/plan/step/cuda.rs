@@ -103,7 +103,8 @@ impl Timer for CudaTimer {
 
         let inputs = step.inputs.iter().map(|(_, ty)| input(ty)).collect();
         let outs = step.extra_outputs.iter().map(|(_, ty)| zeros(ty)).collect();
-        Ok(Some((inputs, zeros(&step.output.1), outs)))
+        // The CuTe launches allocate nothing, so they need no scratch.
+        Ok(Some((inputs, zeros(&step.output.1), outs, None)))
     }
 
     /// One run of the step's kernel under its trial config.
