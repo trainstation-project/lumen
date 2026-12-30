@@ -37,10 +37,6 @@ impl Passes for Triton {
             columns: 8,
         };
         let row_tile = crate::codegen::dot_general::triton::ROW_TILE;
-        let updates = Updates {
-            least: 2,
-            most: usize::MAX,
-        };
 
         let mut passes: Vec<Pass<DeviceModule<'a, Triton>>> = Vec::new();
 
@@ -92,7 +88,7 @@ impl Passes for Triton {
         passes.push(Box::new(CanonicalizeDots::of::<Self>()));
 
         if fuse {
-            passes.push(Box::new(updates));
+            passes.push(Box::new(Updates::of::<Self>()));
         }
 
         if fuse && config.normalization_diamonds {

@@ -146,11 +146,30 @@ pub(crate) fn starts(body: &Graph) -> Vec<(Var, Vec<i64>)> {
         .collect()
 }
 
+/// A backend's update chains: how short a chain is worth merging, and how many updates one of its kernels
+/// binds.
+pub(crate) trait Merges {
+    /// Fewest updates in a chain worth merging into one kernel.
+    const LEAST: usize;
+    /// Most updates one `updates` kernel binds; by default as many as a chain has.
+    const MOST: usize = usize::MAX;
+}
+
 /// Compiler pass merging constant-offset `dynamic_update_slice` chains of `least` to `most` updates (the
 /// buffers one kernel can bind) into `updates` fusions.
 pub(crate) struct Updates {
     pub(crate) least: usize,
     pub(crate) most: usize,
+}
+
+impl Updates {
+    /// The pass, merging the chains device `D` merges.
+    pub(crate) fn of<D: Merges>() -> Self {
+        Updates {
+            least: D::LEAST,
+            most: D::MOST,
+        }
+    }
 }
 
 impl<D> CompilerPass<DeviceModule<'_, D>> for Updates {
@@ -269,4 +288,21 @@ pub(crate) fn overlaps(
             (s.clone(), later)
         })
         .collect()
+}
+
+/// Metal binds 29 buffers, so an `updates` kernel takes at most that many; a lone update is left alone.
+#[cfg(lumen_mps_linked)]
+impl Merges for crate::graph_compiler::device::Mps {
+    const LEAST: usize = 2;
+    const MOST: usize = 29;
+}
+
+/// Triton's kernel takes any number of updates; a lone update is left alone.
+impl Merges for crate::graph_compiler::device::Triton {
+    const LEAST: usize = 2;
+}
+
+/// TPU merges even a lone update, which its `updates` kernel writes in place.
+impl Merges for crate::graph_compiler::device::Tpu {
+    const LEAST: usize = 1;
 }

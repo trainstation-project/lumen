@@ -96,7 +96,7 @@ impl Passes for Mps {
         passes.push(Box::new(CanonicalizeDots::of::<Self>()));
 
         if fuse {
-            passes.push(Box::new(Updates { least: 2, most: 29 }));
+            passes.push(Box::new(Updates::of::<Self>()));
         }
 
         if fuse && config.normalization_diamonds {
