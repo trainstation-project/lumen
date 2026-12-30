@@ -24,6 +24,8 @@ pub(crate) struct LinearCrossEntropy {
     lse: Var,
     /// Chunks of rows to differentiate in; 0 for one chunk of every row.
     chunks: usize,
+    /// Mask of the rows that count, when some are ignored.
+    kept: Option<Var>,
     /// Whether the logits are `h @ w` (else `h @ w.T`).
     transposed: bool,
 }
@@ -97,14 +99,15 @@ pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
         }
 
         let ctx = params.get_item("ctx")?;
-        let ignores = ctx
+
+        // The mask of a cross entropy with ignored rows, which the chunks below scale the cotangent by.
+        let kept: Option<Var> = match ctx
             .getattr("saved_named_tensors")
             .and_then(|named| named.get_item("kept"))
-            .is_ok_and(|kept| !kept.is_none());
-
-        if ignores {
-            continue;
-        }
+        {
+            Ok(mask) if !mask.is_none() => Some(mask.getattr("var")?.extract()?),
+            _ => None,
+        };
 
         let saved = ctx.getattr("saved_tensors")?;
         let (target, lse): (Var, Var) = (
@@ -118,16 +121,16 @@ pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
             target,
             lse,
             chunks,
+            kept,
             transposed: rhs == [0],
         };
 
         let outputs: Vec<Var> = e.get_item(3)?.extract()?;
-        let node = entry(
-            py,
-            &[operands[0], operands[1], target],
-            Kind::CrossEntropy(fused),
-            &outputs,
-        )?;
+        let mut inputs = vec![operands[0], operands[1], target];
+
+        inputs.extend(kept);
+
+        let node = entry(py, &inputs, Kind::CrossEntropy(fused), &outputs)?;
         replaced.insert(k, Some(node));
         replaced.insert(d, None);
     }
@@ -190,6 +193,13 @@ impl LinearCrossEntropy {
         let f32 = DType::F32;
         let (hd, wd) = (r::dtype_of(&h)?, r::dtype_of(&w)?);
 
+        // An ignored row's loss is zero whatever its logits are, so zero its cotangent: every gradient
+        // below is a product with it, and the chunks need no mask of their own.
+        let g = &match self.kept {
+            Some(kept) => op(g, &r::cast(&value(py, kept)?, r::dtype_of(g)?)?, "mul")?,
+            None => g.clone(),
+        };
+
         let wt = match self.transposed {
             true => w.clone(),
             false => t(&w)?,
@@ -238,7 +248,13 @@ impl LinearCrossEntropy {
             false => dw,
         };
 
-        Ok(vec![Some(dh), Some(to(&dw, wd)?), None])
+        let grads = vec![Some(dh), Some(to(&dw, wd)?), None];
+
+        // None for the classes, and none for the mask when the node reads one.
+        Ok(match self.kept {
+            Some(_) => [grads, vec![None]].concat(),
+            None => grads,
+        })
     }
 }
 

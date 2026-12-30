@@ -339,9 +339,7 @@ def test_chunked_gradients_alone_keep_no_logits(device):
 def test_cross_entropy_ignores_rows(device, n, vocab):
     """``F.cross_entropy(..., ignore_index=-100)``: a row whose class is
     ignored has no loss and no gradient, and its class is never read (it
-    is out of range); every other row's are the unmasked program's.
-    Ignoring rows keeps the gradient masked, which the chunked backward
-    does not do, so that cross entropy is left as traced."""
+    is out of range); every other row's are the unmasked program's."""
     rng = np.random.default_rng(0)
     ignore = -100
     x = (rng.standard_normal((n, vocab)) * 3).astype(np.float32)
@@ -370,3 +368,50 @@ def test_cross_entropy_ignores_rows(device, n, vocab):
     unmasked = lumen.to_numpy(lumen.compile(lumen.grad(trained(F.cross_entropy)))(X, S, G))
     assert not masked[~kept].any(), masked[~kept]
     np.testing.assert_allclose(masked[kept], unmasked[kept], rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA], indirect=True)
+@pytest.mark.parametrize("chunks", [1, 4, 8])
+def test_chunked_cross_entropy_ignores_rows(device, chunks):
+    """The chunked backward of a cross entropy with ignored rows
+    (``autograd/fused/cross_entropy.rs``): it reads the mask and scales the
+    cotangent by it once, before the chunks, so an ignored row adds nothing
+    to either gradient however the rows are split. The gradients NumPy's,
+    and on MPS and Triton no step writes the whole logits, except in one
+    chunk, which is every row."""
+    rng = np.random.default_rng(0)
+    n, d, vocab, ignore = 64, 32, 50, -100
+    h = (rng.standard_normal((n, d)) / np.sqrt(d)).astype(np.float32)
+    w = rng.standard_normal((vocab, d)).astype(np.float32)
+    t = rng.integers(0, vocab, n).astype(np.int32)
+    t[::3] = ignore
+    c = rng.standard_normal(n).astype(np.float32)
+
+    def trained(h, w, t, c):
+        """The weighted sum of the losses of the logits `h @ w.t()`, rows ignored."""
+        losses = F.cross_entropy(F.matmul(h, w.t(), "float32", "float32"), t, ignore_index=ignore)
+        return F.sum(losses * c)
+
+    grads = lumen.grad(trained, (0, 1))
+    try:
+        H, W, T, C = (lumen.from_numpy(a).to(device) for a in (h, w, t, c))
+    except RuntimeError as e:
+        pytest.skip(str(e))
+
+    config = lumen.config.compiler
+    with config.patch(fused_linear_cross_entropy_num_chunks=chunks):
+        plan = lumen.graph_compiler.Plan(lumen.make_graph(grads)(H, W, T, C), device)
+        got = [lumen.to_numpy(g) for g in lumen.compile(grads)(H, W, T, C)]
+
+    kept = t != ignore
+    safe = np.where(kept, t, 0)
+    x = h.astype(np.float64) @ w.astype(np.float64).T
+    m = x.max(-1, keepdims=True)
+    lse = (m + np.log(np.exp(x - m).sum(-1, keepdims=True)))[:, 0]
+    hit = np.zeros_like(x)
+    hit[np.arange(n), safe] = 1
+    dx = (np.exp(x - lse[:, None]) - hit) * (c * kept)[:, None]
+    if device != "cpu" and chunks > 1:
+        assert all(s["output"][2] != [n, vocab] for s in plan.steps()), [s["label"] for s in plan.steps()]
+    for g, e in zip(got, [dx @ w.astype(np.float64), dx.T @ h.astype(np.float64)]):
+        np.testing.assert_allclose(g, e, rtol=1e-4, atol=1e-4 * np.abs(e).max())
