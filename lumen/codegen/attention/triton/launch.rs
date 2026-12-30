@@ -21,7 +21,6 @@ pub struct Launch<'a> {
     /// Generated loads, stores and score function, bound to the kernel's constexpr parameters.
     pub functions: &'a [Function],
     /// The kernels compiled for this step's launches.
-    #[cfg_attr(not(lumen_cuda_linked), allow(dead_code))]
     pub launches: &'a Launches,
     /// The grid's batch (`grid_batch`: outer count, head count), query count, key count, and the head
     /// dims of Q/K and of V.

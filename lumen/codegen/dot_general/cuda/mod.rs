@@ -622,7 +622,6 @@ const NARROW: Config = Config {
 
 /// The config used untuned for a `batch` x (`m`, `n`) output on a GPU of `sms` SMs: the wide tile once its CTAs
 /// alone make a wave, else the narrow one so smaller outputs still spread over every SM.
-#[cfg_attr(not(lumen_cuda_linked), allow(dead_code))]
 pub(crate) fn untuned(batch: usize, m: usize, n: usize, sms: usize) -> Config {
     let tiles = batch * m.div_ceil(WIDE.tile_m) * n.div_ceil(WIDE.tile_n);
 

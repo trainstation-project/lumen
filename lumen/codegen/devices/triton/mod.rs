@@ -345,8 +345,6 @@ pub enum Constexpr {
     DType(DType),
 }
 
-/// Name of a normalization row fusion.
-
 /// Triton's plan of `plan`: each step with its loop kernel (none for a step another kernel runs).
 pub(crate) fn codegen(plan: CpuPlan, options: &Options) -> Result<TritonPlan, String> {
     let deterministic = options.config.deterministic;

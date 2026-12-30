@@ -6,6 +6,7 @@
 //!
 //! Autotuning Triton flash attention: its configs for attention steps.
 
+#[cfg_attr(not(lumen_cuda_linked), allow(dead_code))]
 pub(crate) mod launch;
 
 use std::fmt::Write;

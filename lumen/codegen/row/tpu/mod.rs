@@ -35,7 +35,6 @@ pub(crate) struct Gathered {
     pub(crate) body: Graph,
     pub(crate) table: TensorType,
     pub(crate) count: usize,
-    #[cfg_attr(not(lumen_tpu_linked), allow(dead_code))]
     pub(crate) flat: bool,
 }
 
