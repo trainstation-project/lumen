@@ -40,7 +40,7 @@ impl super::Lone for DeviceModule<'_, Mps> {
     }
 
     /// Requests a fusion kernel, returning its pending name; codegen reads its by-value inputs off the plan.
-    fn kernel(&mut self, _: &Graph, _: &[bool]) -> String {
+    fn kernel(_: &Graph, _: &[bool]) -> String {
         request(Kernel::Fusion)
     }
 }

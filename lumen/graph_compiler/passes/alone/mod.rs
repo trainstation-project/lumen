@@ -26,10 +26,13 @@ use crate::graph_compiler::passes::CompilerPass;
 pub(crate) trait Lone: crate::graph_compiler::passes::Module {
     /// Whether lone `node` of `graph` runs only as a generated kernel.
     fn alone(graph: &crate::graph::Graph, node: &crate::graph::Node) -> bool;
-    /// Graph input indices passed to kernels by value, when the backend passes any.
-    fn scalars(&mut self) -> Option<&mut Vec<usize>>;
+    /// Graph input indices passed to kernels by value; by default none, the backend passing every input
+    /// as a buffer.
+    fn scalars(&mut self) -> Option<&mut Vec<usize>> {
+        None
+    }
     /// Names the kernel of the one-node fusion `body`, given whether each input is by value.
-    fn kernel(&mut self, body: &crate::graph::Graph, by_value: &[bool]) -> String;
+    fn kernel(body: &crate::graph::Graph, by_value: &[bool]) -> String;
 }
 
 /// Compiler pass wrapping every lone node the backend has no other kernel for in its own one-node fusion.
@@ -72,7 +75,7 @@ impl<M: Lone> CompilerPass<M> for Alone {
             &graph,
             &scalars,
             |n| M::alone(&graph, n),
-            |body, by_value| m.kernel(body, by_value),
+            M::kernel,
         );
 
         Ok(())

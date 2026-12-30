@@ -32,13 +32,8 @@ impl super::Lone for DeviceModule<'_, Tpu> {
         }
     }
 
-    /// None: TPU kernels read every input from memory.
-    fn scalars(&mut self) -> Option<&mut Vec<usize>> {
-        None
-    }
-
     /// `CONCATENATE` for a concatenation, else `elementwise`.
-    fn kernel(&mut self, body: &crate::graph::Graph, _: &[bool]) -> String {
+    fn kernel(body: &crate::graph::Graph, _: &[bool]) -> String {
         let concatenation = body
             .nodes()
             .iter()

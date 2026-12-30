@@ -19,13 +19,8 @@ impl super::Lone for DeviceModule<'_, Triton> {
             )
     }
 
-    /// Triton passes no inputs by value.
-    fn scalars(&mut self) -> Option<&mut Vec<usize>> {
-        None
-    }
-
     /// Names the kernel by the body's kind.
-    fn kernel(&mut self, body: &Graph, _: &[bool]) -> String {
+    fn kernel(body: &Graph, _: &[bool]) -> String {
         crate::codegen::fusion::triton::named(body)
     }
 }

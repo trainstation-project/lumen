@@ -217,9 +217,7 @@ impl<M: Rechecks> CompilerPass<M> for Concats {
             };
 
             let graph = m.graph().clone();
-            *m.graph_mut() = wrapped(&graph, &[], copying, |body, by_value| {
-                m.kernel(body, by_value)
-            });
+            *m.graph_mut() = wrapped(&graph, &[], copying, M::kernel);
         }
 
         Ok(())
