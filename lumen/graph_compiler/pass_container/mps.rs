@@ -6,7 +6,7 @@ use super::{Pass, Passes};
 use crate::graph_compiler::CompilerConfig;
 use crate::graph_compiler::device::{DeviceModule, Mps};
 use crate::graph_compiler::passes::alone::Alone;
-use crate::graph_compiler::passes::apple_neural_engine::NeuralEngine;
+use crate::graph_compiler::passes::neural_engine::NeuralEngine;
 use crate::graph_compiler::passes::attention::{FlashAttention, FlashAttentionBackward};
 use crate::graph_compiler::passes::chunked_cross_entropy::ChunkedCrossEntropy;
 use crate::graph_compiler::passes::cse::Cse;

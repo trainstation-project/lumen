@@ -74,5 +74,5 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 - `dot/` - the dot passes (`canonicalize`, `fold_reshapes`, `fuse`, `rows`, `split_k`, `strength`, `wide_rows`) and
   each device's answers to them (`mps.rs`, `triton.rs`, `tpu.rs`).
 - Folders with each device's answers beside the pass: `alone/`, `attention/`, `diamonds/`, `fusion/`,
-  `horizontal/`, `layout_assignment/`, `place_concats/`, `place_views/`, `unsupported/` (each with a README); `apple_neural_engine/` and
+  `horizontal/`, `layout_assignment/`, `place_concats/`, `place_views/`, `unsupported/` (each with a README); `neural_engine/` and
   `merge_dots/` group their files.

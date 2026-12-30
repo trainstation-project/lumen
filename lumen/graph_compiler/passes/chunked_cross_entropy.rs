@@ -1,46 +1,7 @@
-//! Rewriting a cross entropy over the full logits `h @ w` that a graph also computes chunk by chunk, from row slices
-//! of `h`, to run per chunk on the chunked logits, so the full logits are no longer needed. It runs early in the device
-//! pipeline, after `take_along_axis` and before the dot merges and `linear_cross_entropy`.
-//!
-//! Devices: it runs, with `fuse` and `fused_linear_cross_entropy`, on the devices with a fused linear cross-entropy
-//! kernel (which each chunk then becomes): MPS and Triton.
-//!
-//! The pattern:
-//! - The cross entropy is the one `linear_cross_entropy::matched` finds on dot node `h @ w`: a max-shifted `logsumexp`
-//!   over the classes, and the target logits gathered from the flattened logits.
-//! - The chunks are other dots with the same primitive and the same weight whose lhs is a `Slice` of `h` covering every
-//!   column, `[start, end)` in rows.
-//! - The chunks must tile rows `0..b` without gaps or overlap.
-//!
-//! The rewrite:
-//! - The softmax region, plus the gather-index computation above the target, is replayed per chunk on that chunk's
-//!   rows. `of_rows` restates each primitive for a chunk of `c` of the `b` rows.
-//! - The per-row lse and loss of all chunks are joined by concatenation along dim 0, at most 16 operands per
-//!   concatenate (`joined`).
-//! - A slice of the lse or loss matching one chunk's rows reads that chunk's value directly.
-//! - Readers of the joined lse or loss go after the last chunk.
-//! - The match is skipped when the chunks don't tile the rows, or when the rewrite would change the order of reads. The
-//!   pass repeats until no match is left.
-
 use super::linear_cross_entropy::{Found, matched, uses};
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
-
-/// Rewrites each matched cross entropy whose logits are also computed in row chunks, until none is left.
-fn chunked_cross_entropy(graph: &Graph) -> Graph {
-    let (producer, readers) = uses(graph);
-
-    for i in 0..graph.nodes().len() {
-        if let Some(f) = matched(graph, &producer, &readers, i)
-            && let Some(g) = chunked(graph, &producer, i, &f)
-        {
-            return chunked_cross_entropy(&g);
-        }
-    }
-
-    graph.clone()
-}
 
 /// Rewrites the cross entropy `f` on dot node `dot` to run on the chunked logits: the softmax region
 /// is replayed per chunk on that chunk's rows and the per-row lse and loss are concatenated.
@@ -313,18 +274,28 @@ fn of_rows(p: &Primitive, b: usize, c: usize) -> Option<Primitive> {
     })
 }
 
-/// Compiler pass running [`chunked_cross_entropy`].
 pub(crate) struct ChunkedCrossEntropy;
 
 impl<D> CompilerPass<DeviceModule<'_, D>> for ChunkedCrossEntropy {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "chunked_cross_entropy"
     }
 
-    /// Replaces the module's graph with its chunked version.
+    /// Rewrites each matched cross entropy whose logits are also computed in row chunks, until none is left.
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
-        *m.graph_mut() = chunked_cross_entropy(m.graph());
-        Ok(())
+        loop {
+            let graph = m.graph();
+            let (producer, readers) = uses(graph);
+
+            let rewritten = (0..graph.nodes().len()).find_map(|i| {
+                let f = matched(graph, &producer, &readers, i)?;
+                chunked(graph, &producer, i, &f)
+            });
+
+            match rewritten {
+                Some(g) => *m.graph_mut() = g,
+                None => return Ok(()),
+            }
+        }
     }
 }
