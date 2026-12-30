@@ -252,7 +252,6 @@ pub(crate) fn tile_scratch<D: WideTiles>(body: &Graph) -> Option<TileScratch> {
 pub(crate) struct TilePasses {
     /// Inputs the partials pass reads: the dot's operands and what its tile reductions and early
     /// outputs read.
-    #[cfg_attr(not(lumen_mps_linked), allow(dead_code))]
     pub(crate) partials: Vec<usize>,
     /// Inputs the combine pass reads: what its outputs read past the dot's value and the partials.
     pub(crate) combine: Vec<usize>,
@@ -262,7 +261,6 @@ pub(crate) struct TilePasses {
     pub(crate) read: Option<usize>,
     /// What the partials pass writes to scratch and the combine reads: the dot's value when the cut is
     /// the dot, each tile reduction's partials (`[rows, tiles]`), then the cut when it is kept there.
-    #[cfg_attr(not(lumen_mps_linked), allow(dead_code))]
     pub(crate) scratch: Vec<TensorType>,
 }
 

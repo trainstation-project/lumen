@@ -1,6 +1,7 @@
 //! TPU elementwise fusions: each generated as `lumen.kernels.pallas` source, a `program(device)` the TPU
 //! runtime traces to Mosaic.
 
+#[cfg_attr(not(lumen_tpu_linked), allow(dead_code))]
 pub(crate) mod grid;
 pub(crate) mod small;
 

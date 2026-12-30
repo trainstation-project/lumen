@@ -36,7 +36,6 @@ impl Dim {
 }
 
 /// Block sizes along each output dim and, per value, how its dims follow them.
-#[cfg_attr(not(lumen_tpu_linked), allow(dead_code))]
 pub(crate) struct Plan {
     /// Block size along each output dim.
     pub(crate) blocks: Vec<usize>,
@@ -44,7 +43,6 @@ pub(crate) struct Plan {
     pub(crate) maps: Vec<Option<Vec<Dim>>>,
 }
 
-#[cfg_attr(not(lumen_tpu_linked), allow(dead_code))]
 impl Plan {
     /// The block shape a value with dim map `map` is read in.
     pub(crate) fn block(&self, map: &[Dim]) -> Vec<usize> {

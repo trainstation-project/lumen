@@ -1,5 +1,6 @@
 //! Elementwise fusion code generation: the trait each backend implements, and each backend's generator.
 
+#[cfg_attr(not(lumen_cuda_linked), allow(dead_code))]
 pub(crate) mod cuda;
 #[cfg(lumen_mps_linked)]
 pub(crate) mod mps;
