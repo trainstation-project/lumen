@@ -35,8 +35,12 @@ impl Passes for Cuda {
         passes.push(Box::new(Unsupported::of::<Self>()));
         passes.push(Box::new(TakeAlongAxis));
 
-        if fuse && config.merge_dots {
+        // The merged gradients are sliced in a GEMM epilogue, so the backward merge needs them.
+        if fuse && config.contraction_epilogues && config.merge_dots {
             passes.push(Box::new(MergeDotsBackward));
+        }
+
+        if fuse && config.merge_dots {
             passes.push(Box::new(MergeDots { target }));
         }
 

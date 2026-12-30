@@ -55,6 +55,9 @@ impl Passes for Triton {
 
         if fuse && config.contraction_epilogues && config.merge_dots {
             passes.push(Box::new(MergeDotsBackward));
+        }
+
+        if fuse && config.merge_dots {
             passes.push(Box::new(MergeDots { target }));
         }
 
