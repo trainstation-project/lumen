@@ -24,9 +24,8 @@ pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
         .import("lumen.functional.functions")?
         .getattr("_RMSNorm")?;
     let graph = current_graph(py)?;
-    let found = crate::graph_compiler::passes::rms_norm::rms_norms(
-        &graph.cast::<PyGraph>()?.borrow().inner,
-    );
+    let found =
+        crate::graph_compiler::utils::rms_norm::rms_norms(&graph.cast::<PyGraph>()?.borrow().inner);
     let mut tape = tape;
 
     for m in found {

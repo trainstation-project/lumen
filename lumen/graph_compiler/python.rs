@@ -1471,7 +1471,7 @@ fn attentions<'py>(
 /// the `members` computed between them.
 #[pyfunction]
 fn rms_norms<'py>(py: Python<'py>, graph: PyRef<'_, PyGraph>) -> PyResult<Vec<Bound<'py, PyDict>>> {
-    crate::graph_compiler::passes::rms_norm::rms_norms(&graph.inner)
+    crate::graph_compiler::utils::rms_norm::rms_norms(&graph.inner)
         .into_iter()
         .map(|r| {
             let d = PyDict::new(py);
