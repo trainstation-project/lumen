@@ -1,5 +1,3 @@
-//! TPU's answers to the `alone` pass: which lone nodes only a generated kernel computes, and the kernels' names.
-
 use crate::codegen::devices::tpu::CONCATENATE;
 use crate::codegen::devices::tpu::Tpu;
 use crate::graph::Primitive;
@@ -32,7 +30,6 @@ impl super::Lone for DeviceModule<'_, Tpu> {
         }
     }
 
-    /// `CONCATENATE` for a concatenation, else `elementwise`.
     fn kernel(body: &crate::graph::Graph, _: &[bool]) -> String {
         let concatenation = body
             .nodes()

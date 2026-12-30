@@ -1,17 +1,3 @@
-//! Pass that wraps the nodes left outside any fusion that only a generated kernel computes into
-//! single-node `Fusion` kernels. It runs near the end of the device pipeline, after `fusion` and `place_views`,
-//! so codegen compiles every remaining kernel the same way; it is always on, with no config flag.
-//!
-//! Devices: it runs on each device implementing `Lone` (which lone nodes only a generated kernel computes, which inputs
-//! kernels take by value, each kernel's name, in `<device>.rs`): CUDA, MPS, Triton and TPU. The CPU doesn't run it.
-//!
-//! The rewrite:
-//! - Each node the backend's `Lone::alone` accepts becomes a `Fusion` whose body is that node alone; an operand
-//!   it reads twice becomes a single fusion input. The fusion keeps the node's label; `Lone::kernel` names it.
-//! - By-value scalar inputs stay by value only when every reader is a fusion or becomes one and the input is no
-//!   graph output; otherwise they are dropped from the list, since an unfused reader needs them as buffers.
-//! - `wrapped` is the rewrite on its own; other code calls it with any predicate.
-
 mod cuda;
 #[cfg(lumen_mps_linked)]
 mod mps;
@@ -21,21 +7,17 @@ mod triton;
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::passes::CompilerPass;
 
-/// What a device tells the `alone` pass: which lone nodes only a generated kernel computes, which inputs its kernels
-/// take by value, and each kernel's name.
 pub(crate) trait Lone: crate::graph_compiler::passes::Module {
-    /// Whether lone `node` of `graph` runs only as a generated kernel.
     fn alone(graph: &crate::graph::Graph, node: &crate::graph::Node) -> bool;
     /// Graph input indices passed to kernels by value; by default none, the backend passing every input
     /// as a buffer.
     fn scalars(&mut self) -> Option<&mut Vec<usize>> {
         None
     }
-    /// Names the kernel of the one-node fusion `body`, given whether each input is by value.
+
     fn kernel(body: &crate::graph::Graph, by_value: &[bool]) -> String;
 }
 
-/// Compiler pass wrapping every lone node the backend has no other kernel for in its own one-node fusion.
 pub(crate) struct Alone;
 
 impl<M: Lone> CompilerPass<M> for Alone {
@@ -102,7 +84,6 @@ pub(crate) fn wrapped(
         out.set_origin(node);
 
         if wraps(node) {
-            // Deduplicate operands so a value read twice becomes a single fusion input.
             let mut reads: Vec<Var> = Vec::new();
 
             for &v in &node.inputs {

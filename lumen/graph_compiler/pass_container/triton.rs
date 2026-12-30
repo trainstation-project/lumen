@@ -75,7 +75,6 @@ impl Passes for Triton {
         passes.push(Box::new(SwapPairs));
         passes.push(Box::new(DotStrength));
 
-        // Triton offloads nothing: its `Offloads` is the identity, and the pass runs only if asked for.
         if config.neural_engine {
             passes.push(Box::new(NeuralEngine));
         }
