@@ -442,7 +442,7 @@ pub(crate) fn elementwise_fusion(graph: &Graph) -> Graph {
             match (small[root].is_some(), reduces[root], row) {
                 (true, _, _) => (crate::codegen::elementwise::tpu::small::SMALL, root),
                 (_, true, true) => ("row", *main.unwrap_or(&root)),
-                (_, true, false) => ("reduction", *main.unwrap_or(&root)),
+                (_, true, false) => (crate::codegen::fusion::REDUCTION, *main.unwrap_or(&root)),
                 _ => ("elementwise", root),
             }
         },

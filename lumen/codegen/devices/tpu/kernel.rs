@@ -94,10 +94,13 @@ impl Kernel {
 /// Plan `step`'s TPU kernel, by its primitive or fusion kind; `None` when it has nothing to launch.
 pub(crate) fn kernel(step: &StepBase) -> Result<Option<Kernel>, String> {
     match step.primitive {
-        Primitive::Fusion { ref name, .. } if name.starts_with("flash_attention") => {
+        Primitive::Fusion { ref name, .. }
+            if name == crate::graph_compiler::passes::attention::FORWARD
+                || name == crate::graph_compiler::passes::attention::BACKWARD =>
+        {
             crate::codegen::attention::tpu::step_kernel(step).map(Some)
         }
-        Primitive::Fusion { ref name, .. } if name == "reduction" => {
+        Primitive::Fusion { ref name, .. } if name == crate::codegen::fusion::REDUCTION => {
             crate::codegen::reduction::tpu::kernel(step).map(Some)
         }
         Primitive::Fusion { ref name, .. } if name == "dot_row" => {

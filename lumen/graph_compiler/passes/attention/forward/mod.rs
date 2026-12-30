@@ -358,8 +358,7 @@ pub(crate) fn fuse(
         let body = body_of(graph, &m.producer, &outputs, &bases);
         let name = kernel(&body);
 
-        let label =
-            std::iter::once("flash_attention").chain(chain.iter().map(|&n| graph.label(&nodes[n])));
+        let label = std::iter::once(FORWARD).chain(chain.iter().map(|&n| graph.label(&nodes[n])));
 
         let label = crate::graph::intern(label.collect::<Vec<_>>().join(FUSION_SEPARATOR));
         let fusion = Primitive::Fusion { name, label, body };
@@ -809,7 +808,7 @@ pub(crate) struct FlashAttention;
 
 impl<M: Attentions> CompilerPass<M> for FlashAttention {
     fn name(&self) -> &'static str {
-        "flash_attention"
+        FORWARD
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {

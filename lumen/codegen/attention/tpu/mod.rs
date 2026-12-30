@@ -234,7 +234,7 @@ pub(crate) fn kernel(name: &str, body: &Graph) -> Result<(&'static str, String),
     let strides = Strides::default();
 
     match name {
-        "flash_attention" => {
+        attention::FORWARD => {
             let a = attention::of_body(body)
                 .ok_or("flash attention on TPU: no attention in its body")?;
 

@@ -9,6 +9,6 @@ impl super::AttentionBackwards for DeviceModule<'_, Tpu> {
     }
 
     fn backward_kernel(&mut self) -> String {
-        "flash_attention_backward".into()
+        super::BACKWARD.into()
     }
 }

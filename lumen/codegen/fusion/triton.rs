@@ -56,9 +56,6 @@ const ROW: &str = "row";
 /// Name of a GEMM fusion with its epilogue.
 const DOT_GENERAL: &str = "dot_general";
 
-/// Name of a reduction fusion with its prologue and epilogue.
-const REDUCTION: &str = "reduction";
-
 /// Name of a split-K combine running the epilogue its GEMM would unsplit (`kinds::combine_root`).
 pub(crate) const COMBINE: &str = "combine";
 
@@ -76,7 +73,7 @@ pub(crate) fn named(body: &Graph) -> String {
         (false, true) => ROW,
         (true, false) => DOT_GENERAL,
         _ if combine_root(body).is_some() => COMBINE,
-        _ if reduction_root(body).is_some() => REDUCTION,
+        _ if reduction_root(body).is_some() => super::REDUCTION,
         _ => ELEMENTWISE,
     }
     .into()

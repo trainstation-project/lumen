@@ -734,7 +734,7 @@ pub(crate) fn triton_attention(
 ) -> Result<(), String> {
     let config = launch.config;
 
-    crate::profiler::launched::launched("flash_attention", || {
+    crate::profiler::launched::launched(crate::graph_compiler::passes::attention::FORWARD, || {
         let template = format!(
             "# @triton.jit: lumen/codegen/attention/triton's {} kernel, BLOCK_SIZE_M={} BLOCK_SIZE_N={} stages={} warps={}\n",
             launch.kernel, config.block_m, config.block_n, config.stages, config.warps
@@ -1056,7 +1056,7 @@ pub(crate) fn cuda_attention(
     config: &crate::codegen::attention::cuda::Config,
 ) -> Result<(), String> {
     current(&tensors[0]);
-    crate::profiler::launched::launched("flash_attention", || None);
+    crate::profiler::launched::launched(crate::graph_compiler::passes::attention::FORWARD, || None);
 
     #[cfg(lumen_cuda_linked)]
     {
