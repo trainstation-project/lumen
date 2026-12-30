@@ -5,8 +5,6 @@
 use crate::DType;
 use crate::graph::{Primitive, TensorType};
 
-
-
 /// Rows of the output a matmul block covers at most (`dot_general::tpu::caps`' M cap).
 const BLOCK_M: usize = 2048;
 

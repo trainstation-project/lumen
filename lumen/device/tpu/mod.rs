@@ -1,11 +1,7 @@
-//! The TPU device type and layout helpers. The importer selects its linked or unavailable backend implementation.
-
 use super::DeviceBackend;
 
 pub mod chip;
 pub mod layout;
-
-/// Only the tests of the modules the TPU runtime links take the lock it holds.
 
 /// The TPU device backend.
 pub struct Tpu;
