@@ -281,7 +281,6 @@ impl<D> CompilerPass<DeviceModule<'_, D>> for ChunkedCrossEntropy {
         "chunked_cross_entropy"
     }
 
-    /// Rewrites each matched cross entropy whose logits are also computed in row chunks, until none is left.
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
         loop {
             let graph = m.graph();

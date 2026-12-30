@@ -601,14 +601,11 @@ fn constant(out: &Graph, producer: &HashMap<Var, usize>, v: Var) -> Option<f64> 
     }
 }
 
-/// Compiler pass simplifying the module's graph.
 pub(crate) struct Simplify {
-    /// Pattern-matching passes have run, so structural rewrites are allowed.
     pub(crate) matched: bool,
 }
 
 impl<M: Module> CompilerPass<M> for Simplify {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "simplify"
     }

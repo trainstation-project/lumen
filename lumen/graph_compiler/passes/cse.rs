@@ -5,10 +5,6 @@ use crate::graph_compiler::passes::{CompilerPass, Module};
 
 type Seen = HashMap<(&'static str, Vec<Var>), Vec<(Primitive, Var)>>;
 
-/// Rebuilds the module's graph with duplicate nodes (same primitive and inputs, commutative inputs in any
-/// order) merged into one. Custom calls are never merged since they have side effects, nor collectives: each
-/// is its own message, and two that are equal on one process (sharded values' blocks at the same offset) may
-/// differ on another, which would then issue one more.
 pub(crate) struct Cse;
 
 impl<M: Module> CompilerPass<M> for Cse {
