@@ -100,7 +100,7 @@ fn reports_cuda_devices() {
 #[cfg(lumen_tpu_linked)]
 #[test]
 fn reports_tpu_devices() {
-    let _one = super::tpu::ONE_AT_A_TIME
+    let _one = super::tpu::tests::ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let last = super::tpu::TPU.device_count() - 1;

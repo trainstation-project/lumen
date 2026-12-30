@@ -3,7 +3,7 @@ use crate::allocator::ALIGNMENT;
 
 fn each_device(test: impl Fn(Device)) {
     #[cfg(lumen_tpu_linked)]
-    let _one = crate::device::tpu::ONE_AT_A_TIME
+    let _one = crate::device::tpu::tests::ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|e| e.into_inner());
 

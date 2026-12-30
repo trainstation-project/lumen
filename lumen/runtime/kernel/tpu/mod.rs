@@ -1112,7 +1112,8 @@ mod tests {
     use std::ffi::c_void;
 
     use super::{lumen_tpu_compile, lumen_tpu_run};
-    use crate::device::tpu::{ONE_AT_A_TIME, error};
+    use crate::device::tpu::error;
+    use crate::device::tpu::tests::ONE_AT_A_TIME;
 
     unsafe extern "C" {
         fn lumen_tpu_alloc(index: i32, rows: usize, lanes: usize) -> *mut c_void;

@@ -5,9 +5,9 @@ use super::DeviceBackend;
 pub mod chip;
 pub mod layout;
 
-/// Serialises tests that need a whole TPU.
-#[cfg(test)]
-pub(crate) static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Only the tests of the modules the TPU runtime links take the lock it holds.
+#[cfg(all(test, lumen_tpu_linked))]
+pub(crate) mod tests;
 
 /// The TPU device backend.
 pub struct Tpu;

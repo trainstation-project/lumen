@@ -3,7 +3,8 @@ use std::sync::Arc;
 use super::TpuAllocator;
 use crate::Allocator;
 use crate::allocator::ALIGNMENT;
-use crate::device::tpu::{ONE_AT_A_TIME, memory};
+use crate::device::tpu::memory;
+use crate::device::tpu::tests::ONE_AT_A_TIME;
 
 /// Holds the TPU for one test at a time.
 fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {

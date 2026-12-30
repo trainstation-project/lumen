@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::allocator::tpu::buffer::Buffer;
 use crate::allocator::{ALIGNMENT, DataPtr};
-use crate::device::tpu::ONE_AT_A_TIME;
+use crate::device::tpu::tests::ONE_AT_A_TIME;
 use crate::runtime::event::Event as _;
 use crate::{DType, Device, Tensor, TensorOptions};
 
