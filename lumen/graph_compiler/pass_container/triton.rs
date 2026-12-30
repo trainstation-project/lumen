@@ -14,6 +14,7 @@ use crate::graph_compiler::passes::horizontal::HorizontalFusion;
 use crate::graph_compiler::passes::linear_cross_entropy::LinearCrossEntropy;
 use crate::graph_compiler::passes::linear_reordering::LinearReordering;
 use crate::graph_compiler::passes::merge_dots::{MergeDots, MergeDotsBackward, Target};
+use crate::graph_compiler::passes::neural_engine::NeuralEngine;
 use crate::graph_compiler::passes::place_concats::PlaceConcats;
 use crate::graph_compiler::passes::place_views::PlaceViews;
 use crate::graph_compiler::passes::preserve_precision::PreservePrecision;
@@ -72,6 +73,11 @@ impl Passes for Triton {
         passes.push(Box::new(Simplify { matched: true }));
         passes.push(Box::new(SwapPairs));
         passes.push(Box::new(DotStrength));
+
+        // Triton offloads nothing: its `Offloads` is the identity, and the pass runs only if asked for.
+        if config.neural_engine {
+            passes.push(Box::new(NeuralEngine));
+        }
 
         if config.linear_reordering {
             passes.push(Box::new(LinearReordering {
