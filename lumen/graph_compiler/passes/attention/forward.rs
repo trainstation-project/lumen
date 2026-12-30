@@ -797,17 +797,13 @@ pub(crate) trait Attentions: Module {
     }
 }
 
-/// Compiler pass running [`fuse`].
 pub(crate) struct FlashAttention;
 
 impl<M: Attentions> CompilerPass<M> for FlashAttention {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "flash_attention"
     }
 
-    /// Replaces each forward attention in the module's graph with a flash-attention fusion, dropping what no output
-    /// reads (the attention's own layout of an output whose epilogue took it, unread in inference).
     fn apply(&mut self, m: &mut M) -> Result<(), String> {
         let epilogues = m.contraction_epilogues().then(|| m.epilogues());
         let (graph, scalars) = (m.graph().clone(), m.scalars());
