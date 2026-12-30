@@ -46,6 +46,11 @@
 use std::collections::HashMap;
 
 use super::{Access, Dropout, Matcher, Score, Strides, body_of, fits32};
+
+#[cfg(lumen_mps_linked)]
+mod mps;
+mod tpu;
+mod triton;
 use crate::DType;
 use crate::graph::{Graph, Primitive, Var};
 use crate::graph_compiler::passes::{CompilerPass, Module};
@@ -549,3 +554,6 @@ impl<M: AttentionBackwards> CompilerPass<M> for FlashAttentionBackward {
         Ok(())
     }
 }
+
+/// Name of a backward flash-attention fusion.
+pub(crate) const BACKWARD: &str = "flash_attention_backward";
