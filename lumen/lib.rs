@@ -40,10 +40,4 @@ pub use tensor::storage::Storage;
 pub use tensor::tensor_options::TensorOptions;
 
 #[cfg(test)]
-mod library_name_tests {
-    #[test]
-    fn op_names_use_the_library_name() {
-        assert_eq!(super::LIBRARY_NAME, "lumen");
-        assert_eq!(op_name!("fill_"), op_name!("fill_"));
-    }
-}
+mod tests;
