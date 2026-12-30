@@ -107,7 +107,9 @@ fn prepare_combine(
     let mut combine_by_value: Vec<bool> = passes.combine.iter().map(|&i| by_value[i]).collect();
 
     combine_by_value.resize(
-        combine_by_value.len() + tiled.len() + usize::from(!matches!(cut, codegen::row::Cut::Nothing)),
+        combine_by_value.len()
+            + tiled.len()
+            + usize::from(!matches!(cut, codegen::row::Cut::Nothing)),
         false,
     );
 

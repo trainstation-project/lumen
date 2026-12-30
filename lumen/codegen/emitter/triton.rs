@@ -803,7 +803,11 @@ fn unsigned(bits: usize) -> &'static str {
 fn constant_index(expr: &str) -> Option<i64> {
     let c: Vec<char> = expr.chars().filter(|c| !c.is_whitespace()).collect();
 
-    if c.is_empty() || !c.iter().all(|c| c.is_ascii_digit() || "+-*/%()".contains(*c)) {
+    if c.is_empty()
+        || !c
+            .iter()
+            .all(|c| c.is_ascii_digit() || "+-*/%()".contains(*c))
+    {
         return None;
     }
 

@@ -53,12 +53,7 @@ impl<M: Lone> CompilerPass<M> for Alone {
             None => Vec::new(),
         };
 
-        *m.graph_mut() = wrapped(
-            &graph,
-            &scalars,
-            |n| M::alone(&graph, n),
-            M::kernel,
-        );
+        *m.graph_mut() = wrapped(&graph, &scalars, |n| M::alone(&graph, n), M::kernel);
 
         Ok(())
     }

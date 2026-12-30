@@ -10,11 +10,11 @@ use crate::graph_compiler::passes::attention::{FlashAttention, FlashAttentionBac
 use crate::graph_compiler::passes::chunked_cross_entropy::ChunkedCrossEntropy;
 use crate::graph_compiler::passes::cse::Cse;
 use crate::graph_compiler::passes::diamonds::Diamonds;
-use crate::graph_compiler::passes::horizontal::HorizontalFusion;
 use crate::graph_compiler::passes::dot::{
     canonicalize::CanonicalizeDots, split_k::SplitK, strength::DotStrength,
 };
 use crate::graph_compiler::passes::fusion::Fusion;
+use crate::graph_compiler::passes::horizontal::HorizontalFusion;
 use crate::graph_compiler::passes::linear_cross_entropy::LinearCrossEntropy;
 use crate::graph_compiler::passes::linear_reordering::LinearReordering;
 use crate::graph_compiler::passes::merge_dots::{MergeDots, MergeDotsBackward, Target};

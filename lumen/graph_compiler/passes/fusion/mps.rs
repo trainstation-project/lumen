@@ -89,4 +89,3 @@ impl super::Fuses for Mps {
         Ok(())
     }
 }
-
