@@ -510,9 +510,7 @@ pub(crate) fn scratch_bytes(p: &Primitive, output: &TensorType) -> usize {
         Primitive::Fusion { name, .. } if name == ROW => {
             row_groups(body).unwrap_or_else(|| row_count(body))
         }
-        _ if transpose_tiling(body).is_some() => {
-            transpose_tiling(body).map_or(0, |t| t.tiles())
-        }
+        _ if transpose_tiling(body).is_some() => transpose_tiling(body).map_or(0, |t| t.tiles()),
         _ => output.numel(),
     };
 

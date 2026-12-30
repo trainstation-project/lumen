@@ -45,7 +45,9 @@ impl HeldMemory {
             return false;
         };
 
-        device.blocks.push((ptr.as_ptr() as usize, nbytes, alignment));
+        device
+            .blocks
+            .push((ptr.as_ptr() as usize, nbytes, alignment));
         true
     }
 

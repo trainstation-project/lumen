@@ -35,8 +35,18 @@ pub(crate) struct LinearCrossEntropy {
 /// node's result.
 fn linear(name: &str, at: &[usize]) -> bool {
     match name {
-        "add" | "sub" | "neg" | "reduce_sum" | "reshape" | "broadcast_in_dim" | "transpose"
-        | "swap_pairs" | "slice" | "concatenate" | "cast" | "dynamic_update_slice" => true,
+        "add"
+        | "sub"
+        | "neg"
+        | "reduce_sum"
+        | "reshape"
+        | "broadcast_in_dim"
+        | "transpose"
+        | "swap_pairs"
+        | "slice"
+        | "concatenate"
+        | "cast"
+        | "dynamic_update_slice" => true,
         // A product is linear in one operand only while the other is none of the losses'.
         "mul" => at.len() == 1,
         // A quotient only in its numerator.
