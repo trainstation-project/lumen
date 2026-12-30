@@ -5,6 +5,7 @@ use crate::graph_compiler::passes::alone::Alone;
 use crate::graph_compiler::passes::attention::{FlashAttention, FlashAttentionBackward};
 use crate::graph_compiler::passes::chunked_cross_entropy::ChunkedCrossEntropy;
 use crate::graph_compiler::passes::cse::Cse;
+use crate::graph_compiler::passes::dot::canonicalize::CanonicalizeDots;
 use crate::graph_compiler::passes::diamonds::Diamonds;
 use crate::graph_compiler::passes::dot::{
     split_k::SplitK, strength::DotStrength, wide_rows::WideRows,
@@ -88,6 +89,8 @@ impl Passes for Triton {
         if config.split_k {
             passes.push(Box::new(SplitK));
         }
+
+        passes.push(Box::new(CanonicalizeDots::of::<Self>()));
 
         if fuse {
             passes.push(Box::new(updates));

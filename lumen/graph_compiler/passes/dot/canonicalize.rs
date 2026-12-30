@@ -100,13 +100,18 @@ impl<D: DotLayouts> CompilerPass<DeviceModule<'_, D>> for CanonicalizeDots {
     }
 
     /// Rebuilds `graph` with explicit transposes in front of dot operands the backend's kernels can't read as laid
-    /// out (`readable`), rewriting the dimension numbers to match the transposed layout.
+    /// out (`readable`), rewriting the dimension numbers to match the transposed layout. A graph needing none is
+    /// left as it is, rather than replaced by its own copy.
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
         let graph = m.graph();
         let readable = self.readable;
 
         let mut out = Graph::new();
         let mut map: Vec<Var> = vec![0; graph.types.len()];
+
+        // Whether any operand needed moving. None did on a backend whose kernels read every layout, and the
+        // rebuilt graph is then the one it started from, so it is left alone.
+        let mut transposes = false;
 
         for &v in graph.inputs() {
             map[v] = out.input(graph.type_of(v).clone());
@@ -142,6 +147,7 @@ impl<D: DotLayouts> CompilerPass<DeviceModule<'_, D>> for CanonicalizeDots {
 
                     // A transposed lhs is laid out as batch, free, contracting dims in `order.lhs`.
                     if !readable(p, [lhs, rhs], 0) {
+                        transposes = true;
                         transposed(&mut inputs[0], &order.lhs);
                         let (i, j) = order.lhs_split;
                         (lb, lc) = ((0..i).collect(), (j..order.lhs.len()).collect());
@@ -149,6 +155,7 @@ impl<D: DotLayouts> CompilerPass<DeviceModule<'_, D>> for CanonicalizeDots {
 
                     // A transposed rhs is laid out as batch, contracting, free dims in `order.rhs`.
                     if !readable(p, [lhs, rhs], 1) {
+                        transposes = true;
                         transposed(&mut inputs[1], &order.rhs);
                         let (i, j) = order.rhs_split;
                         (rb, rc) = ((0..i).collect(), (i..j).collect());
@@ -171,6 +178,10 @@ impl<D: DotLayouts> CompilerPass<DeviceModule<'_, D>> for CanonicalizeDots {
                 .expect("a rewrite keeps the node's type");
 
             out.set_label(map[node.output], node.label);
+        }
+
+        if !transposes {
+            return Ok(());
         }
 
         let outputs: Vec<Var> = graph.outputs().iter().map(|&v| map[v]).collect();
