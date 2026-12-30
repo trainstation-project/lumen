@@ -10,7 +10,7 @@ use crate::codegen::reduction::tpu::reducible;
 use crate::device::tpu::layout::same;
 use crate::graph::{Graph, Primitive, Var};
 use crate::graph_compiler::device::{DeviceModule, Tpu};
-use crate::graph_compiler::passes::elementwise::{body, fused, members};
+use crate::graph_compiler::utils::elementwise::{body, fused, members};
 
 /// How a node may join the fusion group of its readers.
 #[derive(Clone, Copy, PartialEq)]

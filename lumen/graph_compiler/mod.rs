@@ -9,6 +9,7 @@ pub(crate) mod python;
 pub(crate) mod remat;
 pub(crate) mod schedule;
 mod stages;
+pub(crate) mod utils;
 
 use crate::Device;
 use crate::graph::{FUSION_SEPARATOR, Graph, Primitive, Var, intern};

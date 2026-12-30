@@ -17,7 +17,7 @@ impl super::Lone for DeviceModule<'_, Tpu> {
                 .position(|n| std::ptr::eq(n, node))
                 .expect("a node of the graph");
 
-            let (body, _) = crate::graph_compiler::passes::elementwise::body(graph, &[i], i, &[]);
+            let (body, _) = crate::graph_compiler::utils::elementwise::body(graph, &[i], i, &[]);
             crate::codegen::elementwise::tpu::grid::plan(&body, 0).is_ok()
         };
 

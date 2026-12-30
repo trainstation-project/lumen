@@ -5,7 +5,7 @@ use super::dot_epilogues::DotEpilogues;
 use super::reduction_epilogues::ReductionEpilogues;
 use super::{Backend, expensive, is_reduction};
 use crate::graph_compiler::passes::diamonds::Row;
-use crate::graph_compiler::passes::multi_output::Readers;
+use crate::graph_compiler::utils::multi_output::Readers;
 
 /// Whether each node ends a fusion and must be materialized: unfusible nodes, reductions outside
 /// epilogues, epilogue ends, row roots, outputs, values read by unfusible nodes and shared expensive ops.

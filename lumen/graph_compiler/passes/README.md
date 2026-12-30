@@ -45,7 +45,7 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 19. `neural_engine` - offload float16 GEMM regions over fixed weights to the Apple Neural Engine [mps].
 20. `linear_reordering` - move a per-row or per-column factor of a matmul operand to its output [mps, triton].
 21. `split_k` - split long-K, few-tile matmuls into partial products over K chunks [mps, triton].
-22. `canonicalize_dots` - transpose dot operands into the layout the matmul kernels read [mps, tpu].
+22. `canonicalize_dots` - transpose dot operands into the layout the matmul kernels read [mps, triton, tpu].
 23. `normalization_diamonds` (`FusedDiamonds`) - replace normalization rows with `row` fusions [tpu].
 24. `dot_rows` - fuse a matmul into the `row` fusion that reads its whole rows [tpu].
 25. `gather_rows` - join a row gather (an embedding lookup) with the `row` fusion reading its rows, whose kernel
@@ -59,17 +59,13 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
     write and read through, dropping the copies between them [tpu].
 32. `place_views` - slices read only by GEMMs become strided views [mps, triton, tpu].
 33. `alone` - wrap leftover nodes that only a generated kernel can compute into one-node fusions [cuda, mps, triton, tpu].
-34. `concats` - copy the concatenations fusion could not place in place [mps, tpu].
+34. `concats` - copy the concatenations fusion could not place in place [mps, triton, tpu].
 35. `horizontal_fusion` - merge independent small kernels of the same kind into one launch [triton, tpu].
 
 ## Other files
 
 - `mod.rs` - the `Module` and `CompilerPass` traits.
-- `elementwise.rs` - building elementwise fusion bodies from node groups (used by fusion).
-- `multi_output.rs` - `Readers`: a fusion also writes a value other fusions read as an extra output.
 - `gather_rows.rs` - the `gather_rows` pass (a single file: its code is the same wherever it runs).
-- `rms_norm.rs` - `rms_norms` detects RMS norms written as primitives, so autograd can differentiate
-  them from saved `1 / rms` (called from `graph/ir/python.rs`, not a pipeline pass).
 - `dot/` - the dot passes (`canonicalize`, `fold_reshapes`, `fuse`, `rows`, `split_k`, `strength`) and
   each device's answers to them (`mps.rs`, `triton.rs`, `tpu.rs`).
 - Folders with each device's answers beside the pass: `alone/`, `attention/`, `diamonds/`, `fusion/`,

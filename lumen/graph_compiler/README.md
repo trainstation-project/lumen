@@ -19,8 +19,8 @@ and execution: graph -> the device's pass list -> codegen (`Device::lower`) -> p
 
 ## Files
 
-- `mod.rs` - `compile`, `compile_with`, `Options`, `plan_options`, plus helpers backends share:
-  `elementwise` (which primitives elementwise fusion merges), `combined`, `constant`, `label`, `positions`.
+- `mod.rs` - `compile`, `compile_with`, `Options`, `plan_options`, plus graph helpers such as `elementwise`
+  (which primitives elementwise fusion merges), `combined`, `constant`, `label` and `positions`.
 - `device.rs` - the `Device` trait (`NAME`, `lower`), `DeviceModule<D>` (the graph plus state passes hand
   to later passes), the `compile!` macro and the CPU device.
 - `pass_container/` - each device's pass list (`Passes`), which also runs it in order (`Passes::run`).
@@ -36,6 +36,7 @@ and execution: graph -> the device's pass list -> codegen (`Device::lower`) -> p
 - `__init__.py`, `_C.pyi` - Python shim and stubs for `lumen.graph_compiler.Plan`.
 - `config/` - `CompilerConfig`, the flags every pass reads.
 - `passes/` - every graph pass; see its README for the pipeline order.
+- `utils/` - graph analysis and rewrite helpers used by passes and compiler entry points.
 - `tests/` - Rust unit tests of the shared passes and of the MPS and TPU passes.
 
 ## Invariants
