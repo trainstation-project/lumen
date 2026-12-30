@@ -40,8 +40,6 @@ pub struct Epilogue<'a> {
     pub flags: codegen::EpilogueFlags,
 }
 
-/// Name of a fusion of a matmul and the normalization row reading its product.
-
 /// A tensor's shape and strides.
 fn layout(t: &Tensor) -> (&[usize], &[usize]) {
     (t.shape(), t.strides())
