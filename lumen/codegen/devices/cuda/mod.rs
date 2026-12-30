@@ -1,8 +1,3 @@
-//! What the CUDA (CuTe DSL) code generators share: the backend type, element types and constants.
-//!
-//! CUDA (CuTe DSL) codegen: each planned step's kernel, generated when the plan compiles for the layouts it
-//! gives the step's tensors and kept in the step's memo; tensors laid out otherwise get theirs at launch.
-
 use crate::autotune::Autotuner;
 use crate::codegen::attention::cuda::FlashAttention;
 use crate::codegen::devices::triton::bits;
@@ -22,10 +17,8 @@ use crate::plan::{CpuPlan, CudaPlan, CudaStep, Plan, Step as _};
 use crate::{DType, Scalar};
 use std::sync::Arc;
 
-/// The CUDA code generator: kernels in NVIDIA's CuTe DSL (`cutlass.cute`), compiled at launch.
 pub(crate) struct Cuda;
 
-/// The CuTe numeric type of `dtype`, or `None` for one it has no kernels for.
 pub(crate) fn cute_type(dtype: DType) -> Option<&'static str> {
     use DType::*;
 
@@ -47,7 +40,6 @@ pub(crate) fn cute_type(dtype: DType) -> Option<&'static str> {
     })
 }
 
-/// The unsigned CuTe type of `bits` bits.
 pub(crate) fn unsigned(bits: usize) -> &'static str {
     match bits {
         8 => "cutlass.Uint8",
@@ -57,7 +49,6 @@ pub(crate) fn unsigned(bits: usize) -> &'static str {
     }
 }
 
-/// `value` as a CuTe constant of `dtype`, written as its bits so every dtype's value is exact.
 pub(crate) fn constant(dtype: DType, value: Scalar) -> String {
     let bits = bits(dtype, value);
     let t = cute_type(dtype).expect("a CuTe dtype");
@@ -69,7 +60,6 @@ pub(crate) fn constant(dtype: DType, value: Scalar) -> String {
     }
 }
 
-/// The integer `dtype` holds as `bits`, written as a Python literal.
 fn signed_bits(dtype: DType, bits: u64) -> String {
     let width = dtype.bits();
 
@@ -82,15 +72,10 @@ fn signed_bits(dtype: DType, bits: u64) -> String {
     }
 }
 
-/// The CUDA backend's plan of `plan`: each step's kernel generated for the layouts the plan gives its tensors,
-/// kept in the step's memo by layout so its launches find it; tensors laid out otherwise when it runs get theirs
-/// then. Fails on a step no CUDA kernel takes.
 pub(crate) fn codegen(plan: CpuPlan, _: &Options) -> Result<CudaPlan, String> {
     for step in plan.steps() {
         let outputs = std::iter::once(&step.output).chain(&step.extra_outputs);
 
-        // A matmul runs on the GEMM and a flash attention on the attention forward, each compiled at its first
-        // launch for its operands' layouts.
         let attention =
             matches!(&step.primitive, Primitive::Fusion { name, .. } if name == FORWARD);
 
@@ -121,8 +106,6 @@ pub(crate) fn codegen(plan: CpuPlan, _: &Options) -> Result<CudaPlan, String> {
     plan.map(|step| {
         let base = step.into_base();
 
-        // Each step's kernel: the GEMM for a matmul or a GEMM fusion, the attention forward for a flash attention,
-        // else the kernel generated for its elementwise body (or its copy).
         let kernel: Arc<dyn Runner<CudaStep, Tensors>> = match &base.primitive {
             Primitive::DotGeneral { .. } => Arc::new(Gemm),
             Primitive::Fusion { name, .. } if name == FORWARD => Arc::new(FlashAttention),
@@ -134,12 +117,9 @@ pub(crate) fn codegen(plan: CpuPlan, _: &Options) -> Result<CudaPlan, String> {
     })
 }
 
-/// The CUDA backend plans its fused graph, every runtime scalar a 0-d device input, and autotunes its GEMM tiles
-/// and attention configs when enabled; it errors on an op it has no kernel for.
 impl Device for Cuda {
     const NAME: &'static str = "cuda";
 
-    /// Plans `module`'s graph, generates its kernels and autotunes them.
     fn lower(
         module: DeviceModule<'_, Self>,
         device: crate::Device,

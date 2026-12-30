@@ -63,19 +63,17 @@ __all__ = [
     "set_tpu_launch_env",
 ]
 
-# chip count on one host -> LUMEN_TPU_TOPOLOGY host bounds
 TPU_TOPOLOGIES = {1: "1,1,1", 4: "2,2,1", 8: "2,4,1"}
 
 
 def _free_port():
-    """Returns a TCP port the OS currently reports as free."""
     with socket.socket() as s:
         s.bind(("", 0))
         return s.getsockname()[1]
 
 
 def _tpu_chips():
-    """Counts TPU chips from a fresh interpreter so this process never opens the TPU itself."""
+    # Probe in a subprocess so this process never opens the TPU itself.
     probe = "import lumen; print(lumen.tpu.device_count())"
     out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True).stdout
     return int(out.split()[-1])
@@ -129,8 +127,6 @@ def _leave():
 
 
 def _ranks(group):
-    """The global ranks a collective spans: every process for ``None``, a mesh's ranks for a ``DeviceMesh`` (one
-    slice, ``mesh["tp"]``, spans this process's peers along it), or the given ranks."""
     if group is None:
         return list(range(get_world_size()))
     if isinstance(group, DeviceMesh):
@@ -146,8 +142,6 @@ def _ranks(group):
 
 
 def _split(tensor, dim, n, op):
-    """``tensor`` with ``dim`` split into ``n`` equal blocks along a new leading axis, block ``r`` its row ``r``;
-    ``op`` names the collective in the error when ``dim`` doesn't split."""
     from lumen.graph.tracing import prims
 
     if tensor.shape[dim] % n:
@@ -158,12 +152,9 @@ def _split(tensor, dim, n, op):
 
 
 def _merge(rows, dim):
-    """``rows``' leading axis (one row per process) concatenated along ``dim`` of a row: row ``r`` comes
-    ``r``-th."""
     from lumen.graph.tracing import prims
 
     n, shape = rows.shape[0], rows.shape[1:]
-    # The leading axis goes just before `dim`, then merges with it.
     order = [*range(1, dim + 1), 0, *range(dim + 1, len(shape) + 1)]
     moved = prims.transpose(rows, order) if dim else rows
     return prims.reshape(moved, [*shape[:dim], n * shape[dim], *shape[dim + 1 :]])

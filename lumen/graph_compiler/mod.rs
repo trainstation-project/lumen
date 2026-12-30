@@ -1,6 +1,3 @@
-//! Graph compiler entry points: runs a traced graph through the target device's passes and lowers it to a
-//! [`Plan`], plus helpers shared by the device backends.
-
 pub mod config;
 pub(crate) mod device;
 pub(crate) mod pass_container;
@@ -19,18 +16,12 @@ use passes::merge_dots::Packs;
 pub use crate::plan::{Plan, PlanOptions};
 pub use config::CompilerConfig;
 
-/// Per-compilation options: compiler configs and how the graph's inputs may be used.
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// Inputs whose buffers may be reused for any output of the same type.
     pub config: CompilerConfig,
-    /// `(input, output)` pairs: the input's buffer may hold only that output.
     pub donate: Vec<usize>,
-    /// Per-input mask of parameters; `Some` compiles an owned plan that keeps its outputs.
     pub donate_into: Vec<(usize, usize)>,
-    /// Per-input mask of parameters that may be packed together into one block (e.g. merged dot weights).
     pub parameters: Option<Vec<bool>>,
-    /// Per-input mask of inputs passed as host scalars instead of device buffers.
     pub packable: Vec<bool>,
     pub scalars: Vec<bool>,
 }
@@ -48,19 +39,15 @@ impl Default for Options {
     }
 }
 
-/// Compiles `graph` for `device` with default options.
 pub fn compile(graph: &Graph, device: Device) -> Result<Box<dyn Plan>, String> {
     compile_with(graph, device, &Options::default())
 }
 
-/// Compiles `graph` for `device` (its pass list, then codegen), splitting it into per-device stages when it moves
-/// values between devices.
 pub fn compile_with(
     graph: &Graph,
     device: Device,
     options: &Options,
 ) -> Result<Box<dyn Plan>, String> {
-    // Graphs with transfers or host-only parts are compiled as stages; otherwise one device plan.
     if device != Device::Cpu(0)
         && let Some(plan) = stages::compile(graph, device, options)?
     {
@@ -70,7 +57,6 @@ pub fn compile_with(
     device_compile(&stages::without_transfers(graph), device, options)
 }
 
-/// Dispatches a single-device graph to its backend; anything without one runs on the CPU backend.
 fn device_compile(
     graph: &Graph,
     device: Device,
@@ -79,7 +65,6 @@ fn device_compile(
     use device::{Cpu, Cuda, Tpu, Triton, compile};
 
     match device {
-        // CUDA runs on the Triton backend when asked, else on the CUDA (CuTe DSL) one.
         Device::Cuda(_) if options.config.use_triton_backend => {
             compile!(Triton, graph, device, options)
         }
@@ -91,14 +76,10 @@ fn device_compile(
     }
 }
 
-/// Indices of the `true` entries of `mask`.
 pub(crate) fn positions(mask: &[bool]) -> Vec<usize> {
     (0..mask.len()).filter(|&i| mask[i]).collect()
 }
 
-/// Options planning `graph`, compiled under `options` and `config`, with `scalars` passed by value:
-/// the `packed` weight blocks dot merging appended as its last inputs count as parameters, and a
-/// member is kept while its block is read. No scratch, dense row-major layout.
 pub(crate) fn plan_options(
     graph: &Graph,
     options: &Options,
@@ -129,7 +110,6 @@ pub(crate) fn plan_options(
     }
 }
 
-/// Whether `p` is an elementwise primitive that fusion can merge into an elementwise fusion.
 pub(crate) fn elementwise(p: &Primitive) -> bool {
     use Primitive::*;
 
@@ -154,11 +134,9 @@ pub(crate) fn elementwise(p: &Primitive) -> bool {
     )
 }
 
-/// Groups `sources` that are joined by chains of elementwise nodes: returns, per source, a
-/// representative index shared by every source in its group.
+/// Per source, a union-find representative shared by sources joined through elementwise nodes.
 #[cfg_attr(not(lumen_mps_linked), allow(dead_code))]
 pub(crate) fn combined(graph: &Graph, sources: &[Var]) -> Vec<usize> {
-    // Union-find root with path halving.
     fn root(parent: &mut [usize], mut i: usize) -> usize {
         while parent[i] != i {
             parent[i] = parent[parent[i]];
@@ -177,7 +155,6 @@ pub(crate) fn combined(graph: &Graph, sources: &[Var]) -> Vec<usize> {
         source[v] = true;
     }
 
-    // of[v] lists the sources that reach v through elementwise nodes only; a node merges the groups of its inputs.
     for node in graph.nodes() {
         if source[node.output] || !elementwise(&node.primitive) {
             continue;
@@ -198,7 +175,6 @@ pub(crate) fn combined(graph: &Graph, sources: &[Var]) -> Vec<usize> {
     (0..sources.len()).map(|k| root(&mut parent, k)).collect()
 }
 
-/// Whether `v` is computed only from `Full` constants through views and elementwise ops.
 pub(crate) fn constant(graph: &Graph, producer: &[Option<usize>], v: Var) -> bool {
     use Primitive::*;
 
@@ -218,8 +194,7 @@ pub(crate) fn constant(graph: &Graph, producer: &[Option<usize>], v: Var) -> boo
     }
 }
 
-/// Interned label of a fusion of `members`: their labels joined by the fusion separator, leaving
-/// out constant members unless every member is constant.
+/// Omits constant members unless every member is constant.
 pub(crate) fn label(graph: &Graph, producer: &[Option<usize>], members: &[usize]) -> &'static str {
     let nodes = graph.nodes();
 

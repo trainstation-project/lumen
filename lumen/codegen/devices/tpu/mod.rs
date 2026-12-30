@@ -14,11 +14,9 @@ use crate::plan::StepBase;
 #[cfg(lumen_tpu_linked)]
 pub(crate) use kernel::*;
 
-/// The TPU code generator.
 pub(crate) struct Tpu;
 
-/// Whether `p` can run inside a plain elementwise TPU kernel (only scalar broadcasts among layout ops; a pair swap
-/// within each block's last axis, its blocks a multiple of twice the distance, `swap_block`).
+/// Only scalar broadcasts and pair swaps (block width multiple of `2 * distance`) fuse into elementwise kernels.
 pub(crate) fn fusible(p: &Primitive) -> bool {
     use Primitive::*;
 
@@ -52,8 +50,6 @@ pub(crate) fn fusible(p: &Primitive) -> bool {
     )
 }
 
-/// The width every last-axis block of a kernel computing `body` must be a multiple of: twice its widest pair swap's
-/// distance (1 without one), so each element's partner is in its block.
 pub(crate) fn swap_block(body: &crate::graph::Graph) -> usize {
     body.nodes()
         .iter()
@@ -65,7 +61,6 @@ pub(crate) fn swap_block(body: &crate::graph::Graph) -> usize {
         .unwrap_or(1)
 }
 
-/// The JSON node `{"name", "params", "args"}` the Python kernels rebuild `p` from, with `args` indexing earlier values.
 pub(crate) fn node(p: &Primitive, args: &[usize]) -> String {
     let params = match p {
         Primitive::Full {
@@ -103,25 +98,20 @@ pub(crate) fn node(p: &Primitive, args: &[usize]) -> String {
     )
 }
 
-/// The `(row stride, column offset)` of output `k` when it is written into a window of a wider matrix.
 #[cfg(lumen_tpu_linked)]
 pub(crate) fn window(step: &StepBase, k: usize) -> Option<(usize, usize)> {
     let view = step.output_views.get(k)?.as_ref()?;
     window_at(view.offset, &view.strides)
 }
 
-/// The `(row stride, column offset)` of an output written at `offset` and `strides`, when that is a
-/// window of a wider matrix (rank 2 or more).
 #[cfg(lumen_tpu_linked)]
 pub(crate) fn window_at(offset: usize, strides: &[usize]) -> Option<(usize, usize)> {
     let rank = strides.len();
     (rank >= 2).then(|| (strides[rank - 2], offset % strides[rank - 2]))
 }
 
-/// Buffer layout of TPU tensors, which are stored TPU-tiled in the shared region.
 const LAYOUT: DeviceLayout = DeviceLayout {
     bytes: |t| {
-        // Shapes the tiled layout can't describe fall back to their dense size.
         crate::device::tpu::layout::bytes(t.dtype, &t.shape)
             .unwrap_or(t.numel() * t.dtype.size_of())
     },
@@ -129,12 +119,9 @@ const LAYOUT: DeviceLayout = DeviceLayout {
     align: |t| crate::device::tpu::layout::alignment(t.dtype, &t.shape),
 };
 
-/// TPU plans its passed graph's buffers with the TPU tiled layout and generates each step's kernel; without a TPU
-/// linked, the plan stays the CPU's.
 impl Device for Tpu {
     const NAME: &'static str = "tpu";
 
-    /// Plans `module`'s graph with its packed blocks in the tiled layout, generating its kernels.
     fn lower(module: DeviceModule<'_, Self>, _: crate::Device) -> Result<Box<dyn Plan>, String> {
         let DeviceModule {
             graph,
@@ -161,7 +148,6 @@ impl Device for Tpu {
         plan.packed = packed;
         plan.interleaved = interleaved;
 
-        // Each step's kernel is generated now, so running the plan only launches them.
         #[cfg(lumen_tpu_linked)]
         return Ok(Box::new(crate::codegen::devices::tpu::codegen(
             plan, options,

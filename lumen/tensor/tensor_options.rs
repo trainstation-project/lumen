@@ -10,7 +10,6 @@ pub struct TensorOptions {
 }
 
 impl TensorOptions {
-    /// Options with neither dtype nor device set.
     pub const fn new() -> Self {
         TensorOptions {
             dtype: None,
@@ -18,7 +17,6 @@ impl TensorOptions {
         }
     }
 
-    /// These options with `dtype` set.
     pub const fn dtype(self, dtype: DType) -> Self {
         TensorOptions {
             dtype: Some(dtype),
@@ -26,7 +24,6 @@ impl TensorOptions {
         }
     }
 
-    /// These options with `device` set.
     pub const fn device(self, device: Device) -> Self {
         TensorOptions {
             device: Some(device),
@@ -34,12 +31,10 @@ impl TensorOptions {
         }
     }
 
-    /// The dtype, if set.
     pub const fn dtype_opt(&self) -> Option<DType> {
         self.dtype
     }
 
-    /// The device, if set.
     pub const fn device_opt(&self) -> Option<Device> {
         self.device
     }

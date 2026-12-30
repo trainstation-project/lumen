@@ -1,5 +1,3 @@
-//! TPU `dot_general` (with a fused elementwise epilogue): block sizes, and launching the Pallas program.
-
 #[cfg(lumen_tpu_linked)]
 use crate::DType;
 #[cfg(lumen_tpu_linked)]
@@ -18,7 +16,6 @@ use crate::graph::Primitive;
 #[cfg(lumen_tpu_linked)]
 use crate::plan::StepBase;
 
-/// The largest block dividing `n` that is a multiple of `unit` and at most `cap`; `n` itself when it fits.
 #[cfg(lumen_tpu_linked)]
 pub(crate) fn block(n: usize, unit: usize, cap: usize) -> Option<usize> {
     if n <= cap {
@@ -31,7 +28,6 @@ pub(crate) fn block(n: usize, unit: usize, cap: usize) -> Option<usize> {
         .find(|&b| n.is_multiple_of(b))
 }
 
-/// Starting `(m, n, k)` block caps for `dtype` operands with contraction length `k`.
 #[cfg(lumen_tpu_linked)]
 pub(crate) fn caps(dtype: DType, k: usize) -> (usize, usize, usize) {
     match dtype {
@@ -41,7 +37,6 @@ pub(crate) fn caps(dtype: DType, k: usize) -> (usize, usize, usize) {
     }
 }
 
-/// The kernel of a plan step's dot (or dot-plus-epilogue fusion); `None` when its output is empty.
 #[cfg(lumen_tpu_linked)]
 pub(crate) fn kernel(step: &StepBase) -> Result<Option<Kernel>, String> {
     let out = &step.output.1;
@@ -82,24 +77,14 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Option<Kernel>, String> {
     Ok(Some(kernel))
 }
 
-/// How the TPU GEMM reads an operand that is a slice of a value: the `[slabs, rows, columns]` view of the value its
-/// blocks step through, from row `row` and column `column`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct SliceView {
-    /// Rows of each slab of the view: the value's, or for a matrix the ones up to the slice's end.
     pub(crate) rows: usize,
-    /// Columns of the value.
     pub(crate) columns: usize,
-    /// The slice's first row.
     pub(crate) row: usize,
-    /// The slice's first column.
     pub(crate) column: usize,
 }
 
-/// How the TPU GEMM reads `operand`, the slice from `starts` of a value laid out with contiguous `strides`, in
-/// place: when its leading dims are the value's (but for fewer of the first), its columns are the value's or
-/// start, span and lie in whole 128-lane tiles, and its rows are the value's or start and span whole tiles of rows
-/// (a matrix's may also be its first rows); else `None`.
 pub(crate) fn slice_view(
     operand: &crate::graph::TensorType,
     strides: &[usize],

@@ -1,5 +1,3 @@
-//! Matmul through Metal Performance Primitives tensor ops.
-
 mod config;
 
 pub(crate) use config::*;
@@ -8,8 +6,6 @@ use super::plan_matmul;
 use crate::graph::{Primitive, TensorType};
 use crate::tensor::contiguous_strides;
 
-/// Whether MPP reads each operand transposed `(lhs, rhs)`, or `None` when an operand has
-/// neither dimension contiguous or a size exceeds `i32`.
 pub(crate) fn mpp_transposes(
     dot: &Primitive,
     lhs: &TensorType,
@@ -24,7 +20,6 @@ pub(crate) fn mpp_transposes(
     mpp_transposes_at(dot, lhs, rhs, out, &ls, &rs)
 }
 
-/// [`mpp_transposes`] for operands read at strides `ls` and `rs` (views of larger buffers).
 pub(crate) fn mpp_transposes_at(
     dot: &Primitive,
     lhs: &TensorType,

@@ -1,51 +1,3 @@
-//! The forward flash-attention pass (`FlashAttention`, named `flash_attention`). It finds each live attention
-//! `softmax(scores(Q K^T)) V` in the graph and replaces it with one `flash_attention` fusion. It is the first
-//! attention pass in the device pipeline and runs right before `flash_attention_backward`.
-//!
-//! ## Pattern
-//!
-//! The match starts from the second dot (`P V`) and walks back:
-//! - `P` is `exp(s - max) / sum`, optionally rounded by a cast and multiplied by a dropout mask.
-//! - `s` is `Q K^T` followed by `Score` ops (casts and constant scales).
-//! - An optional causal mask keeps key `k` for query `q` when `k <= q + causal`, plus an optional runtime
-//!   offset read from a rank-0 integer input.
-//! - `max + log(sum)` becomes an extra output (`lse`) when the graph also reads the logsumexp. The backward
-//!   pass reads it.
-//! - The softmax input is float32, and both dots and the sum accumulate in float32; other dtypes do not match.
-//! - Q, K, V and the output are recorded as strided `Access`es, with head dims up to `MAX_HEAD` (256).
-//!
-//! `Attention` holds the match: accesses, batch dims, sizes, scores, causal diagonal and offset, the two dot
-//! nodes, dtypes and dropout.
-//!
-//! ## Rewrite
-//!
-//! `fuse` replaces each match the backend `supports` with a `Fusion` whose body is the subgraph from the
-//! operands to the output. Extra outputs (the raw attention when also read, the lse) leave through
-//! `FusionOutput` nodes. When the backend allows it, the elementwise epilogue chain after the attention
-//! is fused too; the epilogue is dropped if the raw attention or the lse is read before the chain ends.
-//! A runtime causal offset must be a buffer, so a match whose offset is a by-value scalar is skipped.
-//!
-//! ## Backend answers (`Attentions` trait, in each backend's codegen)
-//!
-//! It runs, with `flash_attention`, on each device whose module implements `Attentions` (in `<device>.rs`), with
-//! `fuse` too on every device but TPU.
-//!
-//! - MPS - epilogues when `contraction_epilogues` is on; by-value scalars from the module; kernel
-//!   names requested as `Kernel::Attention`; runtime causal offsets allowed.
-//! - Triton - epilogues when `contraction_epilogues` is on, reading any leaf; by-value scalars from
-//!   `Options::scalars`; kernel name `flash_attention`; runtime offsets allowed (decode).
-//! - CUDA - no epilogues, no by-value scalars, static causal diagonal only, and only the attentions
-//!   `codegen::attention::cuda::supports` accepts. The rest stay unfused.
-//! - TPU - epilogues when `contraction_epilogues` is on, reading only scalar leaves, through reshapes
-//!   but not transposes; no by-value scalars; static causal diagonal; without `fuse` too.
-//!
-//! ## Other entry points
-//!
-//! - `attentions(graph, runtime_offsets)` lists every live match.
-//! - `traced(graph)` (Python feature) reports each attention found while tracing, with its output and the
-//!   values between operands and output.
-//! - `of_body` and `of_body_strided` re-match an attention inside a fusion body for codegen.
-
 use super::{Access, Dropout, Matcher, Score, Strides, body_of, fits32};
 
 mod cuda;
@@ -58,58 +10,38 @@ use crate::graph::{FUSION_SEPARATOR, Graph, Primitive, Var};
 use crate::graph_compiler::passes::simplify::rounds;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
-/// A matched `softmax(scores(Q K^T)) V` attention.
 #[derive(Debug, Clone)]
 pub(crate) struct Attention {
-    /// Node whose output is the attention as written (the second dot or its trailing transposes).
     pub root: usize,
     pub q: Access,
     pub k: Access,
     pub v: Access,
-    /// Where the attention output is written.
     pub out: Access,
-    /// Batch extents (leading dims of the scores).
     pub batch: Vec<usize>,
-    /// Query count.
     pub sq: usize,
-    /// Key count.
     pub sk: usize,
-    /// Head dim of Q and K.
     pub h: usize,
-    /// Head dim of V.
     pub hv: usize,
-    /// Ops applied to the raw `Q K^T` before softmax, in order.
     pub scores: Vec<Score>,
-    /// Causal diagonal: key `k` is kept for query `q` when `k <= q + causal (+ offset)`.
+    /// Kept when `k <= q + causal (+ offset)`.
     pub causal: Option<i64>,
-    /// Runtime scalar added to the causal diagonal.
     pub offset: Option<Var>,
-    /// Node computing `max + log(sum)` when the graph also reads the logsumexp.
     pub lse: Option<usize>,
-    /// The `Q K^T` dot node.
     pub dot1: usize,
-    /// The `P V` dot node.
     pub dot2: usize,
-    /// Row max of the scores.
     pub max: Var,
-    /// Row sum of the exponentials.
     pub sum: Var,
-    /// Dtype of Q, K and V.
     pub dtype: DType,
-    /// Dtype of the written output.
     pub out_dtype: DType,
     pub dropout: Option<Dropout>,
 }
 
-/// Largest head dim the forward kernel supports.
 pub(crate) const MAX_HEAD: usize = 256;
 
-/// Every live forward attention in `graph`; `runtime_offsets` allows a runtime causal offset.
 pub(crate) fn attentions(graph: &Graph, runtime_offsets: bool) -> Vec<Attention> {
     attentions_in(Matcher::new(graph), runtime_offsets)
 }
 
-/// Every live forward attention `m`'s graph holds.
 fn attentions_in(m: Matcher<'_>, runtime_offsets: bool) -> Vec<Attention> {
     let graph = m.graph;
 
@@ -131,8 +63,6 @@ fn attentions_in(m: Matcher<'_>, runtime_offsets: bool) -> Vec<Attention> {
     found
 }
 
-/// Each attention traced in `graph` with its output (the second dot's, or its rounding cast's) and the
-/// values computed between its operands and output.
 pub(crate) fn traced(graph: &Graph) -> Vec<(Attention, Var, Vec<Var>)> {
     let nodes = graph.nodes();
     let mut producer = vec![None; graph.types.len()];
@@ -168,42 +98,31 @@ pub(crate) fn traced(graph: &Graph) -> Vec<(Attention, Var, Vec<Var>)> {
         .collect()
 }
 
-/// The attention in a fusion body, allowing a runtime causal offset.
 pub(crate) fn of_body(body: &Graph) -> Option<Attention> {
     attentions(body, true).into_iter().next()
 }
 
-/// The attention in a fusion body whose operands are laid out as `strides` gives them.
 pub(crate) fn of_body_strided(body: &Graph, strides: &Strides) -> Option<Attention> {
     attentions_in(Matcher::new(body).laid_out(strides), true)
         .into_iter()
         .next()
 }
 
-/// An attention to fuse: the match, its epilogue chain, the node the fusion replaces, the epilogue's
-/// extra inputs, and whether the raw attention value is also kept as an output.
 type Fused = (Attention, Vec<usize>, usize, Vec<Var>, bool);
 
-/// Whether the kernel can read an epilogue input.
 pub(crate) type Leaves = fn(&Graph, Var) -> bool;
 
-/// Which elementwise epilogues may be fused into the attention kernel.
 #[derive(Clone, Copy)]
 pub(crate) struct Epilogues {
     pub(crate) leaves: Leaves,
-    /// Only fuse chains that do more than reshape, keeping the value before the trailing reshapes.
+    /// Skip reshape-only chains; keep the value before trailing reshapes.
     pub(crate) reshaped: bool,
-    /// Write the attention through its one transpose though others read it too (they read it transposed
-    /// back): a backend whose kernels load and store strided.
+    /// Write through the dot's transpose even with other readers (they read it transposed back).
     pub(crate) transposed: bool,
 }
 
-/// Whether a backend's kernel runs an attention matched in a graph.
 pub(crate) type Supports = fn(&Graph, &Attention) -> bool;
 
-/// Replaces each forward attention the backend `supports`, with its elementwise epilogue when `epilogues`
-/// allows, by a fusion kernel named by `kernel`. `scalars` are values passed by value, which the fusion can't
-/// read.
 pub(crate) fn fuse(
     graph: &Graph,
     epilogues: Option<Epilogues>,
@@ -246,8 +165,6 @@ pub(crate) fn fuse(
                 (a, chain, end, leaves, kept)
             };
 
-            // Written through the dot's one transpose, its other readers read it transposed back: they
-            // must come after the fusion, and the chain must leave the written value to transpose.
             let nodes = graph.nodes();
             let start = m.rounding(a.dot2).unwrap_or(a.dot2);
             let dot = nodes[start].output;
@@ -379,7 +296,6 @@ pub(crate) fn fuse(
                 .expect("the fusion's output");
         }
 
-        // Restore the attention value in its original shape for its other readers.
         if let Some(r) = raw.filter(|&r| r != root) {
             let new_sizes = graph.type_of(root).shape.clone();
 
@@ -388,7 +304,6 @@ pub(crate) fn fuse(
                 .expect("the attention's value");
         }
 
-        // Written through its transpose, the attention's other readers read it transposed back.
         let start = m.rounding(a.dot2).unwrap_or(a.dot2);
 
         if a.root != start {
@@ -427,8 +342,6 @@ pub(crate) fn fuse(
 }
 
 impl<'a> Matcher<'a> {
-    /// Follows the single-reader elementwise/reshape chain after `root` whose other operands are
-    /// readable leaves. Returns the chain's nodes, its leaves, and whether `root` has other readers.
     fn epilogue(
         &self,
         root: usize,
@@ -445,7 +358,6 @@ impl<'a> Matcher<'a> {
             let v = nodes[end].output;
 
             let u = match (&self.readers[v][..], end == root) {
-                // The root may have other readers: then the raw value is kept as a fusion output.
                 ([u], _) if !self.output[v] => *u,
                 ([u, ..], true) => {
                     kept = true;
@@ -496,8 +408,6 @@ impl<'a> Matcher<'a> {
         (chain, leaves, kept)
     }
 
-    /// Collects the values `v` reads, looking through constants, broadcasts, reshapes and casts; false
-    /// when one is a by-value scalar input.
     fn leaves(&self, v: Var, scalars: &[Var], leaves: &mut Vec<Var>) -> bool {
         use Primitive::*;
 
@@ -518,7 +428,6 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    /// `v` with a single-use cast removed.
     fn uncast(&self, v: Var) -> Var {
         match self.node(v) {
             Some(n) if matches!(n.primitive, Primitive::Cast { .. }) && self.single(v) => {
@@ -528,8 +437,6 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    /// Dot `i`'s sole reader when it is the dot's rounding cast ([`rounds`]), which the kernel does as it
-    /// stores; `None` when the dot writes its accumulator.
     fn rounding(&self, i: usize) -> Option<usize> {
         let (nodes, dot) = (self.graph.nodes(), &self.graph.nodes()[i]);
 
@@ -544,7 +451,6 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    /// `v` with single-use broadcasts and reshapes removed; `shared` may have several readers.
     fn unbroadcast(&self, mut v: Var, shared: Option<Var>) -> Var {
         while let Some(n) = self.node(v) {
             match n.primitive {
@@ -560,7 +466,6 @@ impl<'a> Matcher<'a> {
         v
     }
 
-    /// Node computing the logsumexp `m + log(l)`, when the max and sum feed only it and the softmax.
     fn lse(&self, m: Var, l: Var) -> Option<usize> {
         let nodes = self.graph.nodes();
         let two = |v: Var| self.readers[v].len() == 2 && !self.output[v];
@@ -583,7 +488,6 @@ impl<'a> Matcher<'a> {
         (is_log && f32 && nodes[add].inputs.contains(&m)).then_some(add)
     }
 
-    /// Operand of `v` when `v` is a last-axis reduction accepted by `is`.
     fn reduced(&self, v: Var, is: fn(&Primitive) -> bool, shared: Option<Var>) -> Option<Var> {
         let n = self.node(v)?;
         let x = *n.inputs.first()?;
@@ -598,7 +502,6 @@ impl<'a> Matcher<'a> {
         (is(&n.primitive) && axes.as_slice() == [last] && read).then_some(x)
     }
 
-    /// Matches `softmax(scores) V` at dot node `i`, with optional dropout on the probabilities.
     fn attention(&self, i: usize) -> Option<Attention> {
         use Primitive::*;
         let nodes = self.graph.nodes();
@@ -776,13 +679,11 @@ impl<'a> Matcher<'a> {
     }
 }
 
-/// A module whose backend can generate flash-attention kernels.
 pub(crate) trait Attentions: Module {
     fn contraction_epilogues(&self) -> bool {
         self.config().contraction_epilogues
     }
 
-    /// Which epilogues the backend accepts: by default any leaf, without reshapes.
     fn epilogues(&self) -> Epilogues {
         Epilogues {
             leaves: |_, _| true,
@@ -790,15 +691,11 @@ pub(crate) trait Attentions: Module {
             transposed: true,
         }
     }
-    /// Values passed to kernels by value rather than as buffers.
     fn scalars(&self) -> Vec<Var>;
-    /// Requests a kernel for the next fusion and returns its name.
     fn kernel(&mut self) -> String;
-    /// Whether the causal diagonal may include a runtime offset: by default the kernel reads it at run time.
     fn runtime_offsets(&self) -> bool {
         true
     }
-    /// Which matched attentions the backend's kernel runs: by default every one.
     fn supports(&self) -> Supports {
         |_, _| true
     }

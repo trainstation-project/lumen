@@ -1,6 +1,3 @@
-"""The cost of moving a value between placements (DTensor's ``redistribute_cost``) and the moves that take it there
-(``moves``), which ``sharding`` compares strategies by and ``redistribute`` records."""
-
 from __future__ import annotations
 
 import math
@@ -16,7 +13,6 @@ LATENCY = 1024
 
 
 def _itemsize(dtype: str) -> int:
-    """Bytes per element of ``dtype`` in memory (a sub-byte dtype takes a byte)."""
     if dtype == "bool":
         return 1
     return max(1, int("".join(c for c in dtype.split("_")[0] if c.isdigit())) // 8)
@@ -30,7 +26,6 @@ def valid(spec: Sharding, shape: Sequence[int], even: bool = False) -> bool:
 
 
 def _nested(spec: Sharding) -> bool:
-    """Whether ``spec`` shards one tensor dimension over several mesh dimensions."""
     dims = [p.dim for p in spec.placements if isinstance(p, Shard)]
     return len(set(dims)) != len(dims)
 
@@ -47,7 +42,6 @@ def moves(src: Sharding, dst: Sharding) -> list[tuple[int, Any, Any]]:
     steps = []
 
     def free(p):
-        """Whether ``p`` shards a tensor dimension no mesh dimension shards now."""
         return isinstance(p, Shard) and all(not (isinstance(c, Shard) and c.dim == p.dim) for c in current)
 
     # Each pass sees the placements the passes before it left: a value replicated by one is moved on by the last.
@@ -68,7 +62,6 @@ def _nested_steps(src: Sharding, dst: Sharding) -> list[tuple[int, Any, Any]]:
     partial values reduced, then replicated ones sliced (the outermost split first) or partitioned."""
 
     def sharded_by(placements, d):
-        """The mesh dimensions sharding tensor dimension ``d``."""
         return [i for i, p in enumerate(placements) if p == Shard(d)]
 
     current = list(src.placements)

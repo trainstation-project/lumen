@@ -13,8 +13,7 @@ class Linear:
     def __contains__(self, var: int | None) -> bool:
         """Whether ``var`` depends on the seeds."""
 
-    def __len__(self) -> int:
-        """The number of linear nodes."""
+    def __len__(self) -> int: ...
 
 
 def jvp(graph: Graph, tape: list[tuple[Any, ...]], tangents: dict[int, int]) -> dict[int, int]:

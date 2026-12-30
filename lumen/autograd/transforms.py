@@ -1,6 +1,5 @@
 import functools
 
-# ``_C`` holds every primitive's rules, the fused patterns' tape rewrites and the transforms' loops.
 from lumen.autograd import _C
 from lumen.autograd.core import _full, _is_float, _value
 from lumen.graph.propagation import gradients
@@ -9,7 +8,6 @@ from lumen.graph.tracing.tracer import TracedTensor
 
 
 def _record(fn, *args):
-    """``fn(*args)``, and the nodes it bound."""
     tape = []
     tracer._tracing.push_tape(tape)
 
@@ -20,7 +18,6 @@ def _record(fn, *args):
 
 
 def _check(fn_name, args):
-    """Raises unless tracing and ``args`` hold tensors; returns their leaves."""
     if tracer._tracing.current_trace() is None:
         raise RuntimeError(f"lumen.{fn_name} runs while tracing: call it inside a function passed to lumen.compile")
 
@@ -59,7 +56,6 @@ def jvp(fn, primals, tangents):
     tangent = _C.jvp(tracer.current_graph(), tape, tangent)
 
     def tangent_of(o):
-        """Output ``o``'s tangent, zeros if it has none, named and placed as ``o``."""
         t = _value(tangent[o.var]) if o.var in tangent else _full(o, 0)
         return tracer._renamed(gradients.placed_like(t, o), o.names)
 
@@ -123,7 +119,6 @@ def vjp(fn, *primals):
     out, (seeds, linear, linear_vars, tangents) = linearize(fn, *primals)
 
     def vjp_fn(ct):
-        """Cotangents of ``primals`` given ``ct``, a cotangent of ``fn``'s output tree."""
         cts = {}
         for o, c in zip(tracer._tree_leaves(out), tracer._tree_leaves(ct)):
             c = tracer._like(c, o, "vjp")
@@ -138,7 +133,6 @@ def vjp(fn, *primals):
         cts = backward_pass(linear, linear_vars, cts)
 
         def cotangent(p):
-            """``p``'s cotangent, zeros if nothing reached its seed, named and placed as ``p``."""
             seed = seeds.get(p.var)
             if seed in cts:
                 return tracer._renamed(gradients.gradient(_value(cts[seed]), p), p.names)
@@ -157,11 +151,9 @@ def value_and_grad(fn, argnums=0):
     Like every op, it runs while tracing (inside ``lumen.compile``)."""
 
     def value_and_grad_fn(*args):
-        """Returns ``fn(*args)`` and its gradient with respect to the ``argnums`` arguments."""
         nums = (argnums,) if isinstance(argnums, int) else tuple(argnums)
 
         def f(*diff):
-            """``fn`` with the differentiated arguments replaced by ``diff``."""
             full = list(args)
             for i, d in zip(nums, diff):
                 full[i] = d
@@ -183,7 +175,6 @@ def grad(fn, argnums=0):
 
     @functools.wraps(fn)
     def grad_fn(*args):
-        """Returns only the gradient part of ``value_and_grad_fn``."""
         return value_and_grad_fn(*args)[1]
 
     return grad_fn

@@ -10,17 +10,14 @@ use crate::graph::tracing::trace::ops::lift;
 use crate::graph::tracing::trace::tensor::{TracedTensor, var_of};
 use crate::graph::tracing::trace::{current, current_graph, record};
 
-/// Attribute `name` of `x`, None when `x` lacks it or it is None (Python's `getattr(x, name, None)`).
 fn attr<'py>(x: &Bound<'py, PyAny>, name: &str) -> PyResult<Option<Bound<'py, PyAny>>> {
     Ok(x.getattr_opt(name)?.filter(|v| !v.is_none()))
 }
 
-/// `x` as a tuple (Python's `tuple(x)`).
 fn tuple<'py>(x: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTuple>> {
     PyTuple::new(x.py(), x.try_iter()?.collect::<PyResult<Vec<_>>>()?)
 }
 
-/// The two items of `x` (Python's `a, b = x`).
 fn pair<'py>(x: &Bound<'py, PyAny>) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
     let items = x.try_iter()?.collect::<PyResult<Vec<_>>>()?;
 
@@ -33,14 +30,12 @@ fn pair<'py>(x: &Bound<'py, PyAny>) -> PyResult<(Bound<'py, PyAny>, Bound<'py, P
     }
 }
 
-/// A primitive to bind: as Python names it (a name and its params) or already parsed.
 pub(crate) enum Op<'a, 'py> {
     Raw(&'a str, &'a Bound<'py, PyDict>),
     Parsed(Primitive),
 }
 
 impl<'py> Op<'_, 'py> {
-    /// The primitive's name.
     fn name(&self) -> &str {
         match self {
             Op::Raw(name, _) => name,
@@ -48,7 +43,6 @@ impl<'py> Op<'_, 'py> {
         }
     }
 
-    /// The primitive's params as `prims` passes them (tuples, not lists).
     fn params(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         match self {
             Op::Raw(_, params) => Ok((*params).clone()),
@@ -66,7 +60,6 @@ impl<'py> Op<'_, 'py> {
         }
     }
 
-    /// The primitive.
     fn primitive(&self) -> PyResult<Primitive> {
         match self {
             Op::Raw(name, params) => primitive(name, params),
@@ -75,7 +68,6 @@ impl<'py> Op<'_, 'py> {
     }
 }
 
-/// `out`, `op`'s result on `operands`, named by the primitive's rule (`Primitive::names`) when an operand has names.
 fn named<'py>(
     out: Bound<'py, PyAny>,
     op: &Op<'_, 'py>,
@@ -118,13 +110,10 @@ fn named<'py>(
     Ok(out)
 }
 
-/// Whether device `d` (a string, a `lumen.device` or None) is a CPU.
 fn on_cpu(d: &Bound<'_, PyAny>) -> PyResult<bool> {
     Ok(!d.is_none() && d.str()?.to_str()?.split(':').next() == Some("cpu"))
 }
 
-/// `op` of `operands` recorded in the graph being traced (`bind`); its result named from the operands' names, placed
-/// on sharded operands, and run on the host graph when it is scalar work.
 pub(crate) fn bound<'py>(
     py: Python<'py>,
     op: Op<'_, 'py>,
@@ -196,7 +185,6 @@ pub(crate) fn bound<'py>(
 
     let inputs = traced.iter().map(var_of).collect::<PyResult<Vec<Var>>>()?;
 
-    // The trace's graph is a `Graph`, or a graph-like (a pallas kernel) applying nodes itself.
     let var: Var = match graph.cast::<PyGraph>() {
         Ok(g) => g
             .borrow_mut()
@@ -211,7 +199,7 @@ pub(crate) fn bound<'py>(
     record(py, &name, &inputs, || op.params(py), var)?;
     let out = TracedTensor::create(&graph, var, None)?;
 
-    // A unary op keeps a weak (Python-scalar) operand weak only when its type is unchanged.
+    // Keep weak only when type and shape are unchanged.
     let weak = traced.len() == 1 && traced[0].borrow().weak && {
         let (o, x) = (out.borrow(), traced[0].borrow());
         o.dtype == x.dtype && o.shape == x.shape
@@ -225,7 +213,6 @@ pub(crate) fn bound<'py>(
         out.borrow_mut().recipe = recipe.into_pyobject(py)?.into_any().unbind();
     }
 
-    // Results computed from any CPU operand, or copied to the host, live on the CPU.
     let mut cpu = name == "to_host";
 
     if name != "to_device" {
@@ -282,7 +269,6 @@ macro_rules! operands_only {
             }
         )*
 
-        /// Adds the primitives taking only operands to `m`.
         fn register_operands_only(m: &Bound<'_, PyModule>) -> PyResult<()> {
             $(m.add_function(wrap_pyfunction!($f, m)?)?;)*
             Ok(())
@@ -654,8 +640,6 @@ pub(crate) fn slice<'py>(
     )
 }
 
-/// Start indices as the primitives take them: a scalar each, Python ints as constants of the traced ones' dtype
-/// (int32 if none).
 fn start_indices<'py>(start_indices: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyAny>>> {
     let py = start_indices.py();
 
@@ -806,7 +790,6 @@ pub(crate) fn concatenate<'py>(
     call(py, "concatenate", operands, &[("dimension", dimension)])
 }
 
-/// `full(shape, fill_value, dtype)`.
 fn full_of<'py>(
     py: Python<'py>,
     shape: Bound<'py, PyAny>,

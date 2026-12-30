@@ -1,15 +1,9 @@
-//! `Primitive::strategies`: how each primitive runs on local shards of operands placed over a device mesh (PyTorch
-//! DTensor's single-dim strategies), which `sharding.py` chooses from.
-
 use super::rules::{Linear, elementwise, groups, reduce, unique};
 use super::{Op, Placement, Strategy};
 use crate::graph::{BinaryOp, Primitive};
 
 impl Primitive {
-    /// Ways to run this primitive on local shards along one mesh dimension, its operands placed there as
-    /// `placements` with global shapes `shapes`, its result of global `shape`: each the operands' placements it
-    /// takes and its result's. The all-replicated one is always possible and goes unlisted; a primitive with
-    /// none runs on replicated operands. Every primitive is classified here.
+    /// All-replicated is implicit and omitted; empty means replicated operands only.
     pub fn strategies(
         &self,
         placements: &[Placement],
@@ -19,7 +13,6 @@ impl Primitive {
         use Placement::*;
         use Primitive::*;
 
-        // The strategy keeping the single operand's placement, when `ok`.
         let keep = |ok: bool| match ok {
             true => vec![(vec![placements[0]], placements[0])],
             false => Vec::new(),
@@ -50,21 +43,18 @@ impl Primitive {
             ReduceSum { axes, .. } => reduce(placements[0], axes, Op::Sum),
             ReduceMax { axes } => reduce(placements[0], axes, Op::Max),
 
-            // A swap of adjacent last-axis pairs: sharded along another axis (a shard of the last could split a
-            // pair), or partial by any reduction (each commutes with a permutation).
+            // Sharding the last axis could split a swapped pair.
             SwapPairs { .. } => {
                 let p = placements[0];
                 let last = shapes[0].len() - 1;
                 keep(matches!(p, Shard(d) if d != last) || matches!(p, Partial(_)))
             }
 
-            // A cumulative sum: sharded along another axis, or a partial sum.
             Cumsum { axis, .. } => {
                 let p = placements[0];
                 keep(matches!(p, Shard(d) if d != *axis) || p.summed())
             }
 
-            // A slice: sharded along an axis it keeps whole, or partial (it is linear).
             Slice {
                 start_indices,
                 limit_indices,
@@ -75,7 +65,6 @@ impl Primitive {
                 Replicate => false,
             }),
 
-            // A transpose: a shard moves with its axis; a partial value stays partial.
             Transpose { permutation } => match placements[0] {
                 p @ Shard(d) => {
                     let to = permutation
@@ -87,9 +76,7 @@ impl Primitive {
                 p => keep(matches!(p, Partial(_))),
             },
 
-            // A reshape: a shard along the outermost (not size-1) dim of a run of dims merged or split into
-            // others stays a shard along the outermost of those (each process's block is one contiguous part of
-            // the run's elements either way); a partial value stays partial.
+            // Only the outermost non-1 dim of a run stays contiguous across a reshape.
             Reshape { .. } => match placements[0] {
                 Partial(_) => keep(true),
                 p @ Shard(d) if shape.iter().product::<usize>() != 0 => {
@@ -108,8 +95,6 @@ impl Primitive {
                 _ => Vec::new(),
             },
 
-            // A broadcast: a shard of an axis it keeps (not stretched from size 1) stays a shard of the axis it
-            // becomes; a partial value stays partial (each reduction commutes with copying).
             BroadcastInDim {
                 broadcast_dimensions,
                 ..
@@ -126,9 +111,6 @@ impl Primitive {
                 Replicate => Vec::new(),
             },
 
-            // DTensor's einsum strategies: a batch axis sharded in both operands and the result; a contracted
-            // axis sharded in both, the result a partial sum; a free axis of one sharded there and in the result,
-            // the other replicated; a partial sum with the other replicated (it is bilinear).
             DotGeneral {
                 lhs_contracting,
                 rhs_contracting,
@@ -176,8 +158,6 @@ impl Primitive {
                 out
             }
 
-            // A dynamic slice: sharded along an axis it takes whole (so starts at 0), or partial (it is linear);
-            // its start indices replicated.
             DynamicSlice { slice_sizes } => {
                 let indices = vec![Replicate; placements.len() - 1];
 
@@ -193,8 +173,6 @@ impl Primitive {
                 }
             }
 
-            // A dynamic update: the operand and the update sharded alike along an axis the update covers whole,
-            // or both partial sums (it is linear in the two together); its start indices replicated.
             DynamicUpdateSlice => {
                 let indices = vec![Replicate; placements.len() - 2];
 
@@ -208,11 +186,7 @@ impl Primitive {
                     .collect()
             }
 
-            // A gather along `axis` (the indices' axes replace it): the operand sharded along another axis, the
-            // indices replicated; the operand sharded along `axis`, the indices replicated, each process looking
-            // up the indices in its block and zeroing the rest, so the result is a partial sum (DTensor's
-            // `MaskPartial`; `sharding.py` records the masked lookup); the indices sharded, the operand
-            // replicated; a partial sum of the operand, the indices replicated (it is linear in the operand).
+            // Sharding the gathered axis uses masked local lookup (DTensor MaskPartial in `sharding.py`).
             Gather { axis } => {
                 let ids = shapes[1].len();
                 let mut out = Vec::new();
@@ -237,9 +211,6 @@ impl Primitive {
                 out
             }
 
-            // `take_along_axis` (the indices pick along `axis`, each other axis matched): the operand and the
-            // indices sharded alike along another axis both have whole; a partial sum of the operand, the indices
-            // replicated.
             TakeAlongAxis { axis } => {
                 let mut out = Vec::new();
 
@@ -256,10 +227,6 @@ impl Primitive {
                 out
             }
 
-            // `scatter_add` along `axis` (the transpose of a gather: the updates have the indices' axes in place
-            // of it): the operand sharded along another axis and the updates along that axis' place in them,
-            // the indices replicated; the operand and the updates partial sums, the indices replicated (it is
-            // linear in the two together).
             ScatterAdd { axis } => {
                 let ids = shapes[1].len();
                 let mut out = Vec::new();
@@ -278,8 +245,6 @@ impl Primitive {
                 out
             }
 
-            // A concatenation: every operand sharded alike along another axis, or partial alike (each reduction
-            // commutes with concatenating).
             Concatenate { dimension, .. } => unique(placements)
                 .into_iter()
                 .filter(|&p| match p {
@@ -290,8 +255,6 @@ impl Primitive {
                 .map(|p| (vec![p; placements.len()], p))
                 .collect(),
 
-            // Data-moving collectives, transfers, factories, fused and custom kernels: no strategy, so
-            // replicated operands.
             AllGather { .. }
             | ReduceScatter { .. }
             | AllToAll { .. }

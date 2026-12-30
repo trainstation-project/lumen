@@ -1,8 +1,3 @@
-//! Launching Metal kernels: each dispatched on the MPS stream through its cached pipeline, or recorded inside
-//! `capture` so a plan can replay it against new buffer addresses; the argument packing and grids kernels launch
-//! with; and the event markers streams record. Also compiling generated Metal sources into the shared library, and
-//! the encoder that launches each fused MPS step with the right grid.
-
 use crate::codegen::attention::AttentionCodegen;
 use crate::codegen::attention::mps::decodes;
 use crate::codegen::devices::mps::Mps;
@@ -34,10 +29,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 unsafe extern "C" {
-    /// Compiles `source` and adds its kernels to the shared library; returns nonzero on failure.
     fn lumen_mps_compile_kernels(source: *const c_char) -> i32;
 
-    /// Looks up kernel `name` and dispatches it once; returns nonzero on failure.
     fn lumen_mps_launch_kernel(
         name: *const c_char,
         buffers: *const *const u8,
@@ -52,10 +45,9 @@ unsafe extern "C" {
         context: *mut c_void,
     ) -> i32;
 
-    /// Returns the compute pipeline for kernel `name`, or null if no such kernel exists.
     fn lumen_mps_pipeline(name: *const c_char) -> *mut c_void;
 
-    /// Dispatches an already-built pipeline; `groups` says whether `grid` counts threadgroups, `group` is the threadgroup size (0 for the default).
+    /// `group` is the threadgroup size (0 for default).
     pub(crate) fn lumen_mps_launch_pipeline(
         pipeline: *mut c_void,
         buffers: *const *const u8,
@@ -72,7 +64,6 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-/// A kernel launch recorded by `capture` instead of dispatched, with its raw buffer addresses.
 pub(crate) struct Captured {
     pub(crate) buffers: Vec<*const u8>,
     pub(crate) args: Vec<Vec<u8>>,
@@ -81,18 +72,14 @@ pub(crate) struct Captured {
     pub(crate) label: &'static str,
 }
 
-/// Where a captured buffer pointer lives, as a byte offset into one of the plan's allocations.
 #[derive(Debug, Clone, Copy)]
 enum Slot {
-    /// A null buffer pointer.
     Null,
     Workspace(usize),
-    /// Operand index and byte offset into it.
     Operand(usize, usize),
     Output(usize),
 }
 
-/// A captured launch with its buffers rewritten as `Slot`s so it can run against other allocations.
 #[derive(Debug, Clone)]
 struct Replay {
     buffers: Vec<Slot>,
@@ -102,11 +89,9 @@ struct Replay {
     label: &'static str,
 }
 
-/// A plan's captured launches, ready to replay.
 #[derive(Debug, Clone)]
 pub(crate) struct Prepared(Vec<Replay>);
 
-/// Base address and byte length of each allocation a plan's kernels may touch.
 pub(crate) struct Pointers<'a> {
     pub(crate) workspace: (*const u8, usize),
     pub(crate) operands: &'a [(*const u8, usize)],
@@ -114,7 +99,6 @@ pub(crate) struct Pointers<'a> {
 }
 
 impl Pointers<'_> {
-    /// Finds the allocation containing `p`; errors when none or more than one operand/output does.
     fn slot(&self, p: *const u8) -> Result<Slot, Unprepared> {
         let within = |(base, len): (*const u8, usize)| {
             let at = (p as usize).wrapping_sub(base as usize);
@@ -143,7 +127,6 @@ impl Pointers<'_> {
         }
     }
 
-    /// Rebuilds a pointer from `slot` against these allocations.
     fn pointer(&self, slot: Slot) -> *const u8 {
         match slot {
             Slot::Null => std::ptr::null(),
@@ -154,15 +137,11 @@ impl Pointers<'_> {
     }
 }
 
-/// Why captured launches could not be turned into a `Prepared` replay.
 pub(crate) enum Unprepared {
-    /// A buffer pointer falls inside more than one operand or output.
     Ambiguous,
-    /// A buffer pointer falls inside no known allocation.
     Unplaced,
 }
 
-/// Rewrites captured launches' buffer pointers as slots relative to the allocations in `at`.
 pub(crate) fn prepare(captured: Vec<Captured>, at: &Pointers) -> Result<Prepared, Unprepared> {
     let launches = captured.into_iter().map(|c| {
         let buffers = c
@@ -183,7 +162,7 @@ pub(crate) fn prepare(captured: Vec<Captured>, at: &Pointers) -> Result<Prepared
     launches.collect::<Result<_, _>>().map(Prepared)
 }
 
-/// Dispatches prepared launches against the allocations in `at`; only the last launch holds `keep`.
+/// Only the last launch holds `keep`.
 pub(crate) fn replay(prepared: &Prepared, at: &Pointers, keep: Vec<Tensor>) -> Result<(), String> {
     let Some((last, first)) = prepared.0.split_last() else {
         return Ok(());
@@ -212,7 +191,6 @@ thread_local! {
     pub(crate) static CAPTURED: RefCell<Option<Vec<Captured>>> = const { RefCell::new(None) };
 }
 
-/// Runs `encode` with launches recorded rather than dispatched, returning what it launched.
 pub(crate) fn capture(
     encode: impl FnOnce() -> Result<(), String>,
 ) -> Result<Vec<Captured>, String> {
@@ -222,10 +200,8 @@ pub(crate) fn capture(
     encoded.map(|()| captured)
 }
 
-/// Most argument buffers a kernel launch can carry.
 pub(crate) const MAX_ARGS: usize = 31;
 
-/// Returns the cached compute pipeline for `kernel`, building it on first use.
 pub(crate) fn pipeline(kernel: &str) -> Result<*mut c_void, String> {
     static PIPELINES: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
     let mut pipelines = PIPELINES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -247,7 +223,6 @@ pub(crate) fn pipeline(kernel: &str) -> Result<*mut c_void, String> {
     Ok(pipeline)
 }
 
-/// Dispatches an empty `event_marker` kernel whose completion signals `recorded`, fenced on both sides.
 pub(crate) fn mark_event(
     recorded: std::sync::Arc<crate::runtime::event::Recorded>,
 ) -> Result<(), String> {
@@ -281,8 +256,6 @@ pub(crate) fn mark_event(
     Ok(())
 }
 
-/// One Metal launch: a kernel by name, its buffers and by-value arguments, its grid, the tensors its command
-/// buffer keeps alive, and the step label it is profiled under.
 pub(crate) struct MpsLaunch<'a> {
     pub(crate) kernel: &'a str,
     pub(crate) buffers: &'a [*const u8],
@@ -292,11 +265,9 @@ pub(crate) struct MpsLaunch<'a> {
     pub(crate) name: &'static str,
 }
 
-/// MPS dispatches a kernel's pipeline on the MPS stream, or records it inside `capture`.
 impl super::Launch for Mps {
     type Args<'a> = MpsLaunch<'a>;
 
-    /// Launches `kernel`, or records it when inside `capture`; a grid with a zero dimension is skipped.
     fn launch(args: MpsLaunch<'_>) -> Result<(), String> {
         let MpsLaunch {
             kernel,
@@ -379,17 +350,15 @@ impl super::Launch for Mps {
     }
 }
 
-/// Packs a `u32` kernel argument.
 pub(crate) fn u32_arg(v: u32) -> Vec<u8> {
     v.to_ne_bytes().to_vec()
 }
 
-/// Packs a `usize` as a `u64` kernel argument.
 pub(crate) fn u64_arg(v: usize) -> Vec<u8> {
     (v as u64).to_ne_bytes().to_vec()
 }
 
-/// Packs dimensions as a `u64` array argument; empty becomes `[0]` so the buffer is never zero-sized.
+/// Empty becomes `[0]` so the Metal buffer is never zero-sized.
 pub(crate) fn dims_arg(v: impl IntoIterator<Item = usize>) -> Vec<u8> {
     let mut v: Vec<u64> = v.into_iter().map(|d| d as u64).collect();
 
@@ -400,7 +369,7 @@ pub(crate) fn dims_arg(v: impl IntoIterator<Item = usize>) -> Vec<u8> {
     as_bytes(&v).to_vec()
 }
 
-/// Packs dimensions as a `u32` array argument; empty becomes `[0]` so the buffer is never zero-sized.
+/// Empty becomes `[0]` so the Metal buffer is never zero-sized.
 pub(crate) fn dims32_arg(v: impl IntoIterator<Item = usize>) -> Vec<u8> {
     let mut v: Vec<u32> = v.into_iter().map(|d| d as u32).collect();
 
@@ -411,23 +380,19 @@ pub(crate) fn dims32_arg(v: impl IntoIterator<Item = usize>) -> Vec<u8> {
     as_bytes(&v).to_vec()
 }
 
-/// Packs `value` converted to `dtype` as a single-element argument.
 pub(crate) fn element_arg(dtype: DType, value: Scalar) -> Vec<u8> {
     dispatch_dtype!(dtype, T => as_bytes(std::slice::from_ref(&T::from_scalar(value))).to_vec())
 }
 
-/// Bytes each elementwise thread handles; matches `BYTES_PER_THREAD` in `kernels.metal`.
+/// Matches `BYTES_PER_THREAD` in `kernels.metal`.
 pub(crate) const BYTES_PER_THREAD: usize = 16;
-/// Thread count above which elementwise grids start giving threads several elements.
 const GRID_THREADS: usize = 32 << 10;
 
-/// One-dimensional grid for an elementwise kernel over `n` elements, giving each thread up to 16 bytes once `n` is large.
 pub(crate) fn elementwise_grid(n: usize, dtype: DType) -> Grid {
     let most = (BYTES_PER_THREAD / dtype.size_of()).max(1);
     Grid::Threads([n.div_ceil((n / GRID_THREADS).clamp(1, most)), 1, 1])
 }
 
-/// Kernel templates and helpers every generated Metal source is compiled against.
 const PRELUDE: &str = concat!(
     include_str!("../../../codegen/devices/mps/prelude.metal"),
     include_str!("../../../codegen/random/mps/philox.metal"),
@@ -449,14 +414,11 @@ const PRELUDE: &str = concat!(
     include_str!("../../../codegen/attention/mps/backward_kernel.metal"),
 );
 
-/// Metal Performance Primitives matmul and attention templates, compiled only into MPP kernels.
 const MPP: &str = concat!(
     include_str!("../../../codegen/dot_general/mps/mpp/kernel.metal"),
     include_str!("../../../codegen/attention/mps/forward_mpp_kernel.metal"),
 );
 
-/// Compiles `sources`, attention kernels on Metal Performance Primitives against their templates and the rest
-/// against the standard prelude.
 pub(crate) fn compile_routed(sources: BTreeMap<String, String>) -> Result<(), String> {
     let (mpp, sources): (BTreeMap<_, _>, BTreeMap<_, _>) = sources
         .into_iter()
@@ -466,17 +428,14 @@ pub(crate) fn compile_routed(sources: BTreeMap<String, String>) -> Result<(), St
     compile_mpp_kernels(mpp)
 }
 
-/// Compiles `sources` against the standard prelude.
 pub(crate) fn compile_kernels(sources: BTreeMap<String, String>) -> Result<(), String> {
     compile_with(PRELUDE, sources)
 }
 
-/// Compiles `sources` against the prelude plus the MPP templates.
 pub(crate) fn compile_mpp_kernels(sources: BTreeMap<String, String>) -> Result<(), String> {
     compile_with(&format!("{PRELUDE}\n{MPP}"), sources)
 }
 
-/// Compiles `sources` as one Metal library after `prelude` and records them as compiled.
 fn compile_with(prelude: &str, sources: BTreeMap<String, String>) -> Result<(), String> {
     if sources.is_empty() {
         return Ok(());
@@ -499,10 +458,8 @@ fn compile_with(prelude: &str, sources: BTreeMap<String, String>) -> Result<(), 
     Ok(())
 }
 
-/// Every compiled kernel source by name.
 pub(crate) static SOURCES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
-/// Takes `sources`, keeping only kernels not already compiled.
 pub(crate) fn uncompiled(sources: &mut BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut sources = std::mem::take(sources);
     let compiled = SOURCES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -510,8 +467,6 @@ pub(crate) fn uncompiled(sources: &mut BTreeMap<String, String>) -> BTreeMap<Str
     sources
 }
 
-/// Names of `step`'s kernel variants for `configs`: each generated by `generate` (its name and source) on its first
-/// use and kept in the step's memo, the new ones compiled together by `compile` (skipping kernels already compiled).
 pub(crate) fn variants<C: std::fmt::Debug>(
     step: &StepBase,
     configs: &[C],
@@ -540,8 +495,7 @@ pub(crate) fn variants<C: std::fmt::Debug>(
     Ok(names)
 }
 
-/// Whether this Metal toolchain supports Metal Performance Primitives, probed once: a kernel defined only
-/// under `LUMEN_MPP`, compiling (and logging) no error either way.
+/// Probed via `#ifdef LUMEN_MPP` so unsupported toolchains log no compile error.
 pub(crate) fn mpp_available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
 
@@ -554,31 +508,20 @@ pub(crate) fn mpp_available() -> bool {
     })
 }
 
-/// How a fused kernel is launched.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Launch {
-    /// Flash attention forward.
     Attention,
-    /// Flash attention backward.
     AttentionBackward,
-    /// GEMM with a fused epilogue.
     Gemm,
-    /// Row-wise reductions in one threadgroup per row group.
     Rows,
-    /// Standalone reduction kernel.
     Reduction,
-    /// Tiled transpose.
     Transpose,
-    /// Plain elementwise fusion.
     Elementwise,
-    /// A chain of constant-start updates written into its operand.
     Updates,
 }
 
-/// Launch kind and tuning of each compiled kernel by name.
 static LAUNCHES: Mutex<BTreeMap<String, (Launch, Option<Tuning>)>> = Mutex::new(BTreeMap::new());
 
-/// Classifies a fusion body by the launch its kernel needs.
 pub(crate) fn launch_of(body: &Graph) -> Launch {
     let update = |n: &crate::graph::Node| {
         matches!(
@@ -611,14 +554,12 @@ pub(crate) fn launch_of(body: &Graph) -> Launch {
     }
 }
 
-/// Records how kernel `name` for `body` launches under `tuning`.
 pub(crate) fn record_launch(name: &str, body: &Graph, tuning: Option<Tuning>) {
     let launch = (launch_of(body), tuning);
     let mut launches = LAUNCHES.lock().unwrap_or_else(PoisonError::into_inner);
     launches.insert(name.to_owned(), launch);
 }
 
-/// Launch kind and tuning of kernel `name`, deriving and caching them from `body` if unrecorded.
 fn launch_kind(name: &str, body: &Graph) -> (Launch, Option<Tuning>) {
     let mut launches = LAUNCHES.lock().unwrap_or_else(PoisonError::into_inner);
 
@@ -632,16 +573,14 @@ fn launch_kind(name: &str, body: &Graph) -> (Launch, Option<Tuning>) {
     (launch, tuning)
 }
 
-/// Generated Metal source of fusion kernel `name`, if compiled.
 pub(crate) fn fusion_source(name: &str) -> Option<String> {
     let sources = SOURCES.lock().unwrap_or_else(PoisonError::into_inner);
     sources.get(name).cloned()
 }
 
-/// Strided-load kernel variants by base kernel name and input strides.
 static VARIANTS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
-/// Type of `t` with its dtype swapped for the same-width unsigned integer, so copies move bits.
+/// Same-width unsigned integer type so copies/fills move raw bits.
 fn carried(t: &Tensor) -> TensorType {
     let carrier = match t.dtype().size_of() {
         1 => DType::U8,
@@ -653,7 +592,6 @@ fn carried(t: &Tensor) -> TensorType {
     TensorType::new(carrier, t.shape())
 }
 
-/// Copies `src` into `dst` bit for bit with an elementwise kernel, honoring both tensors' strides.
 pub(crate) fn copy(dst: &Tensor, src: &Tensor) -> Result<(), String> {
     let mut body = Graph::new();
     let x = body.input(carried(dst));
@@ -661,7 +599,6 @@ pub(crate) fn copy(dst: &Tensor, src: &Tensor) -> Result<(), String> {
     run_loop(body, "copy_", dst, src, false)
 }
 
-/// Fills `dst` with `value` by broadcasting its bits from a by-value scalar.
 pub(crate) fn fill(dst: &Tensor, value: Scalar) -> Result<(), String> {
     let ty = carried(dst);
     let mut body = Graph::new();
@@ -686,8 +623,6 @@ pub(crate) fn fill(dst: &Tensor, value: Scalar) -> Result<(), String> {
     run_loop(body, "fill_", dst, &scalar, true)
 }
 
-/// Compiles (once) and runs the one-input elementwise `body` from `src` into `dst`.
-/// `by_value` passes `src` as a scalar argument instead of a buffer.
 fn run_loop(
     body: Graph,
     label: &'static str,
@@ -751,8 +686,6 @@ fn run_loop(
     encode(&step, &inputs, dst.data_ptr(), std::ptr::null_mut(), keep)
 }
 
-/// Name of a kernel variant of `name` that loads the step's strided input views directly, compiling it on
-/// first use; `None` when no view needs it.
 fn strided_variant(step: &StepBase, name: &str, body: &Graph) -> Result<Option<String>, String> {
     if step.views.iter().all(Option::is_none) {
         return Ok(None);
@@ -823,7 +756,6 @@ fn strided_variant(step: &StepBase, name: &str, body: &Graph) -> Result<Option<S
     Ok(Some(variant))
 }
 
-/// The strides attention step `step` (of fused `body`) reads its operands and writes its outputs at.
 pub(crate) fn attention_strides(step: &StepBase, body: &Graph) -> attention::Strides {
     let outputs: Vec<(usize, Vec<usize>)> = std::iter::once(&step.output)
         .chain(&step.extra_outputs)
@@ -837,8 +769,6 @@ pub(crate) fn attention_strides(step: &StepBase, body: &Graph) -> attention::Str
     attention::Strides::of(body, &step.input_strides(), &outputs)
 }
 
-/// Name of attention kernel `name` generated for the step's operand layouts (any strides but a
-/// contiguous last dim), compiling it on first use.
 fn attention_variant(
     step: &StepBase,
     name: &str,
@@ -902,7 +832,6 @@ fn attention_variant(
     Ok(variant)
 }
 
-/// Encodes fused step `step` reading `inputs` into `output`, using `scratch` and keeping `keep` alive.
 pub(crate) fn encode(
     step: &StepBase,
     inputs: &[*const u8],
@@ -917,8 +846,7 @@ pub(crate) fn encode(
     encode_with(step, name, None, None, inputs, output, scratch, keep)
 }
 
-/// Encodes a fused step, launching the tuned GEMM variant `gemm` or attention variant `attention_tuned`
-/// (its kernel and tuning) when given. `inputs` holds the body inputs followed by extra output pointers.
+/// `inputs` holds body inputs followed by extra output pointers.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_with(
     step: &StepBase,
@@ -942,7 +870,6 @@ pub(crate) fn encode_with(
     }
 
     let (inputs, extra) = inputs.split_at(body.inputs().len());
-    // By-value inputs become kernel arguments; the rest are bound as buffers.
     let (mut device, mut scalars) = (Vec::new(), Vec::new());
 
     for (&p, (b, ty)) in inputs.iter().zip(&step.inputs) {
@@ -957,7 +884,7 @@ pub(crate) fn encode_with(
     let inputs = device.as_slice();
     let (kind, tuning) = launch_kind(name, body);
 
-    // Attention buffers: inputs, outputs, then the dropout random state, which must be bound as buffers.
+    // Dropout random state must be bound as buffers.
     let attention_buffers = |dropout: bool| -> Result<Vec<*const u8>, String> {
         let state = match (dropout, scalars.len()) {
             (false, _) | (true, 2) => 0,
@@ -973,8 +900,6 @@ pub(crate) fn encode_with(
     };
 
     if kind == Launch::Updates {
-        // An out-of-place chain starts from a copy of its operand; each thread writes one element of
-        // every update.
         if output.cast_const() != inputs[0] {
             let x = &step.inputs[0].1;
 
@@ -1360,7 +1285,6 @@ pub(crate) fn encode_with(
     })
 }
 
-/// Scratch bytes a fusion kernel needs: tile buffers for row-tile GEMMs or partials for reductions.
 pub(crate) fn fusion_scratch_bytes(body: &Graph) -> usize {
     if let Some(layout) = gemm::tile_scratch(body) {
         return layout.bytes;
@@ -1387,7 +1311,6 @@ pub(crate) fn fusion_scratch_bytes(body: &Graph) -> usize {
     }
 }
 
-/// The Metal kernel of an untuned fusion (elementwise, row, reduction, transpose, updates, attention backward, a GEMM the tiled kernels don't take, or the Neural Engine), launched by its kind.
 pub(crate) struct Fusion;
 
 impl crate::codegen::kernel::Kernel for Fusion {
@@ -1395,7 +1318,6 @@ impl crate::codegen::kernel::Kernel for Fusion {
     type Buffers = crate::plan::step::mps::Encoding;
     type Config = ();
 
-    /// Encodes the fusion's kernel.
     fn run(
         &self,
         step: &crate::plan::MpsStep,

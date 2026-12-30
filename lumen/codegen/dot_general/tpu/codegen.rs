@@ -1,6 +1,3 @@
-//! TPU GEMMs: a dot's form and VMEM-sized blocks, and a fused GEMM's epilogue (the dot's output pieces and
-//! the elementwise nodes after it), encoded as a spec for `lumen.codegen.dot_general.tpu.gemm_kernel`.
-
 use std::collections::HashMap;
 
 use crate::DType;
@@ -11,46 +8,30 @@ use crate::device::tpu::layout::Layout;
 use crate::graph::{Graph, Node, Primitive, TensorType, Var};
 use crate::plan::StepBase;
 
-/// A fused GEMM's structure: a concatenated lhs, the dot output's slices and the nodes applied to them.
 pub(crate) struct Epilogue {
-    /// Sizes of the concatenated lhs pieces along `lhs_axis`; empty when the lhs is not a concatenation.
     pub(crate) lhs: Vec<usize>,
     pub(crate) lhs_axis: usize,
-    /// Whether a node or extra input mixes values of different output pieces.
+    /// Whether any node or extra input mixes values of different output pieces.
     pub(crate) together: bool,
-    /// Whether the pieces split the dot output along its rows rather than its last axis.
     pub(crate) rows: bool,
-    /// The width of each output piece along the split axis.
     pub(crate) widths: Vec<usize>,
-    /// Each extra input's dtype, whether it is a scalar, and the piece that reads it.
+    /// `(dtype, is_scalar, piece)`.
     pub(crate) inputs: Vec<(DType, bool, usize)>,
-    /// The epilogue nodes as JSON, indexing pieces, then extra inputs, then earlier nodes.
     pub(crate) nodes: Vec<String>,
-    /// Each body output's value index, piece and dtype.
+    /// `(value_index, piece, dtype)`.
     pub(crate) outputs: Vec<(usize, usize, DType)>,
-    /// Per body output written by heads rather than streamed: a cache its piece's heads are written into (a
-    /// `dynamic_update_slice` of one), or its own heads-major value (`fuse::Heads`).
     pub(crate) updates: Vec<Option<Update>>,
 }
 
-/// A body output its piece's heads are written into, each head's columns as rows of their own: a cache, `[b, heads,
-/// rows, width]`, written from a runtime row (`dynamic_update_slice(cache, heads, 0, 0, pos, 0)`), the heads-major
-/// value itself (`[.., heads, s, width]`), written from row 0, or, for one row, the heads as one matrix's rows
-/// (`[.., heads, width]`, `matrix`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Update {
-    /// The extra input holding the cache, if it is one.
     pub(crate) cache: Option<usize>,
-    /// The extra input holding the scalar row the heads' rows start at, if they don't start at 0.
     pub(crate) pos: Option<usize>,
-    /// The cache's batch, heads, rows and head width.
     pub(crate) shape: [usize; 4],
-    /// Whether the heads are the rows of one matrix (one row of the piece).
     pub(crate) matrix: bool,
 }
 
 impl Epilogue {
-    /// Reads the epilogue of the GEMM fusion `body`, returning it with the body's dot node.
     pub(crate) fn of(body: &Graph) -> (Epilogue, &Node) {
         let all = body.nodes();
 
@@ -250,7 +231,6 @@ impl Epilogue {
         (epilogue, dot)
     }
 
-    /// An epilogue that writes the `n`-wide dot output unchanged as `output`.
     pub(crate) fn plain(n: usize, output: DType) -> Epilogue {
         Epilogue {
             lhs: Vec::new(),
@@ -266,23 +246,18 @@ impl Epilogue {
     }
 }
 
-/// A dot's operands viewed as `[batch, lead.., m, k] x [batch, k, n]`.
 #[derive(Debug, PartialEq)]
 struct Form {
-    /// Product of the shared batch dimensions.
     batch: usize,
-    /// Product of the lhs's extra free dimensions before `m`, which share one rhs batch.
+    /// Product of extra lhs free dims before `m`, sharing one rhs batch.
     lead: usize,
     m: usize,
     n: usize,
     k: usize,
-    /// Whether the rhs is stored `[n, k]`.
     transposed: bool,
-    /// Whether the lhs is stored `[k, m]`.
     lhs_transposed: bool,
 }
 
-/// The [`Form`] of a dot with operand shapes `lhs` and `rhs`, or why the TPU kernel can't run it.
 fn form(p: &Primitive, lhs: &[usize], rhs: &[usize]) -> Result<Form, String> {
     let Primitive::DotGeneral {
         lhs_contracting,
@@ -336,7 +311,6 @@ fn form(p: &Primitive, lhs: &[usize], rhs: &[usize]) -> Result<Form, String> {
     })
 }
 
-/// Greatest common divisor.
 fn gcd(a: usize, b: usize) -> usize {
     match b {
         0 => a,
@@ -344,8 +318,6 @@ fn gcd(a: usize, b: usize) -> usize {
     }
 }
 
-/// VMEM bytes a block choice needs: double-buffered operand and streamed blocks, float32
-/// accumulators when K is split, and float32 operand copies.
 fn footprint(
     bm: usize,
     bn: usize,
@@ -369,7 +341,6 @@ fn footprint(
     bytes
 }
 
-/// Sublane rows of one TPU tile of `dtype`; only float32 and bfloat16 are supported.
 fn tile_rows(dtype: DType, what: &str) -> Result<usize, String> {
     match dtype {
         DType::F32 => Ok(8),
@@ -380,8 +351,6 @@ fn tile_rows(dtype: DType, what: &str) -> Result<usize, String> {
     }
 }
 
-/// How the GEMM reads `operand`, step input `k` when it is one, through the input's view: the slice of the value
-/// the view's offset starts (`slice_view`); `None` when it reads the input's own buffer.
 fn viewed(
     step: &StepBase,
     k: Option<usize>,
@@ -408,10 +377,6 @@ fn viewed(
         })
 }
 
-/// The Pallas kernel's name and spec for the dot `dot` of `lhs` and `rhs` (step inputs `operands`, when they are
-/// ones; stored as `stored`, each block cast to its operand's dtype when that differs: a prologue cast), computing
-/// `value`s, of the plan step `step`, followed by `epilogue` (writing the dot output unchanged when `None`); and the
-/// rhs's first block a kernel before it may start (`Prefetch`), when the rhs is a step input read as its buffer.
 pub(crate) fn spec(
     step: &StepBase,
     dot: &Primitive,
@@ -742,15 +707,10 @@ pub(crate) fn spec(
     ))
 }
 
-/// TPU GEMMs: the fixed Pallas GEMM kernel, specialized by a spec of the dot's form, its blocks and the
-/// fusion's epilogue.
 impl GemmCodegen for Tpu {
-    /// The kernel's name and spec, and the rhs's first block a kernel before it may start.
     type Code = (String, String, Option<Prefetch>);
-    /// The plan step the fusion runs as: where its outputs are written.
     type Options = StepBase;
 
-    /// The spec of the GEMM fusion `body` with dot `dot`. Inputs are read as their buffers.
     fn gemm(
         body: &Graph,
         dot: &Node,

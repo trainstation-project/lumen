@@ -7,14 +7,10 @@ use crate::tensor::dtype::dispatch_dtype;
 use crate::{DType, Element, Scalar};
 
 enum Rewrite {
-    /// The node is replaced by an existing value.
     Value(Var),
-    /// The node is replaced by this primitive on these operands.
     Node(Primitive, Vec<Var>),
 }
 
-/// Local rewrite of `primitive` on `inputs`: identities (`x * 1`, `x + 0`, double negation, no-op casts,
-/// reshapes and transposes, updates of a whole operand) and composition of consecutive layout ops.
 fn rewrite(
     out: &Graph,
     producer: &HashMap<Var, usize>,
@@ -64,8 +60,7 @@ fn rewrite(
                 inputs: x,
                 output,
                 ..
-            // The late fold: a dot's sole reader, a cast narrowing it to an operand's dtype, becomes
-            // the dot's rounding, so its kernel writes the narrow result and no wide one.
+            // Late fold: narrowing sole-reader cast becomes the dot's `output_dtype`.
             }) if matched && once.get(output) == Some(&true) && rounds(out, dot, x, *new_dtype) =>
             {
                 let dot = DotGeneral {
@@ -86,7 +81,6 @@ fn rewrite(
                 return Some(Rewrite::Value(inputs[0]));
             }
 
-            // Two reshapes compose into one, or none when it gives back the inner one's operand.
             match node(inputs[0]) {
                 Some(Node {
                     primitive: Reshape { .. },
@@ -124,7 +118,6 @@ fn rewrite(
                     inputs: x,
                     output,
                     ..
-                // Transposing a dot's result to (batch, rhs free, lhs free) is the dot with swapped operands.
                 }) if matched && once.get(output) == Some(&true) => {
                     swapped(out, dot, x, permutation)
                 }
@@ -162,9 +155,7 @@ fn rewrite(
     }
 }
 
-/// Whether a cast to `dtype` of `dot` (on `operands` of `graph`), its sole reader, is the dot's rounding:
-/// the dot writes its accumulator and the cast narrows it to an operand's dtype, which the late fold
-/// makes the dot's output.
+/// Whether a sole-reader cast narrows `dot` from its accumulator to an operand's dtype.
 pub(crate) fn rounds(graph: &Graph, dot: &Primitive, operands: &[Var], dtype: DType) -> bool {
     let Primitive::DotGeneral {
         accum_dtype,
@@ -180,8 +171,7 @@ pub(crate) fn rounds(graph: &Graph, dot: &Primitive, operands: &[Var], dtype: DT
         && operands.iter().any(|&v| graph.type_of(v).dtype == dtype)
 }
 
-/// Per node of `graph`, for a dot whose sole reader is its rounding cast ([`rounds`]): that cast's
-/// index. Passes before the late fold read such a dot and its cast as one rounded product.
+/// Per dot node, its sole-reader rounding cast index if any.
 pub(crate) fn roundings(graph: &Graph) -> Vec<Option<usize>> {
     let nodes = graph.nodes();
     let mut reads = vec![0usize; graph.types.len()];
@@ -216,13 +206,11 @@ pub(crate) fn roundings(graph: &Graph) -> Vec<Option<usize>> {
     roundings
 }
 
-/// Node in `out` producing `v`.
 fn node_of<'a>(out: &'a Graph, producer: &HashMap<Var, usize>, v: Var) -> Option<&'a Node> {
     producer.get(&v).map(|&i| &out.nodes()[i])
 }
 
-/// Moves ops so they run on the cheaper side: an elementwise op of reshaped/transposed operands runs
-/// before the rearrangement; a widening cast moves after layout ops; a narrowing cast moves before them.
+/// Moves elementwise ops before reshapes/transposes, widening casts after layout ops, and narrowing casts before.
 fn moved(
     out: &mut Graph,
     producer: &HashMap<Var, usize>,
@@ -355,8 +343,6 @@ fn moved(
     Some(out.apply(then, &[x]).expect("the primitive moved past"))
 }
 
-/// `v` cast to `dtype`, pushing the cast through single-use layout ops to their operands (and into a dot
-/// it rounds).
 fn cast_up(
     out: &mut Graph,
     producer: &HashMap<Var, usize>,
@@ -389,7 +375,6 @@ fn cast_up(
         None => {
             let cast = Cast { new_dtype: dtype };
 
-            // A dot's rounding pushed up to it folds into it, as the cast's own rewrite would.
             match rewrite(out, producer, once, true, &cast, &[v]) {
                 Some(Rewrite::Node(p, ins)) => out.apply(p, &ins).expect("the dot, rounded"),
                 Some(Rewrite::Value(x)) => x,
@@ -399,7 +384,6 @@ fn cast_up(
     }
 }
 
-/// The constant operand `n` restated in the shape before `rearrange`, or `None` when it isn't a constant.
 fn unrearranged(n: &Node, rearrange: &Primitive, shape: &[usize]) -> Option<Primitive> {
     use Primitive::*;
     let shape = shape.to_vec();
@@ -446,12 +430,10 @@ fn unrearranged(n: &Node, rearrange: &Primitive, shape: &[usize]) -> Option<Prim
     }
 }
 
-/// `value` rounded through `dtype`.
 fn round(dtype: DType, value: Scalar) -> Scalar {
     dispatch_dtype!(dtype, T => T::from_scalar(value).to_scalar())
 }
 
-/// `transpose(dot(x0, x1))` as `dot(x1, x0)` when the permutation swaps the two operands' free dims.
 fn swapped(out: &Graph, dot: &Primitive, x: &[Var], permutation: &[usize]) -> Option<Rewrite> {
     let Primitive::DotGeneral {
         lhs_contracting,
@@ -489,8 +471,6 @@ fn swapped(out: &Graph, dot: &Primitive, x: &[Var], permutation: &[usize]) -> Op
     })
 }
 
-/// The dot with operand transposes (possibly under a cast) folded into its dimension numbers, when the
-/// free dims keep their order; `None` when nothing folds.
 fn folded(
     out: &mut Graph,
     producer: &HashMap<Var, usize>,
@@ -584,7 +564,6 @@ fn folded(
     })
 }
 
-/// The constant `v` holds when it is a broadcast, reshape or cast of a `full`.
 fn constant(out: &Graph, producer: &HashMap<Var, usize>, v: Var) -> Option<f64> {
     let mut v = v;
 
@@ -602,6 +581,7 @@ fn constant(out: &Graph, producer: &HashMap<Var, usize>, v: Var) -> Option<f64> 
 }
 
 pub(crate) struct Simplify {
+    /// Enables structural rewrites and non-input transpose folding.
     pub(crate) matched: bool,
 }
 
@@ -610,14 +590,10 @@ impl<M: Module> CompilerPass<M> for Simplify {
         "simplify"
     }
 
-    /// Simplifies the module's graph node by node, then prunes and deduplicates it. `matched` says
-    /// pattern-matching passes have run, enabling the rewrites that restructure (cast-into-dot, moved casts
-    /// and layouts, transposed dots); otherwise only transposes of graph inputs fold into dots.
     fn apply(&mut self, m: &mut M) -> Result<(), String> {
         let graph = m.graph();
         let matched = self.matched;
         let nodes = graph.nodes();
-        // Distinct readers of each value, counting graph outputs.
         let mut reads = vec![0usize; graph.types.len()];
 
         for n in nodes {
@@ -632,8 +608,8 @@ impl<M: Module> CompilerPass<M> for Simplify {
 
         let mut out = Graph::new();
         let mut map: Vec<Var> = vec![usize::MAX; graph.types.len()];
-        // Producer index (in `out`) of each rewritten value, and whether it is a fresh value read once.
         let mut producer: HashMap<Var, usize> = HashMap::new();
+        // Tracks fresh values with a single reader.
         let mut once: HashMap<Var, bool> = HashMap::new();
 
         for &v in graph.inputs() {

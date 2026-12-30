@@ -1,5 +1,3 @@
-"""Tests for running fixed-weight dots on Apple's Neural Engine through Core ML."""
-
 import json
 import platform
 
@@ -18,20 +16,16 @@ M, K, H = 256, 512, 1024
 
 
 class MLP(lumen.nn.Module):
-    """A two-layer float16 MLP: ``relu(x @ w1 + b1) @ w2``."""
-
     w1: lumen.Tensor
     b1: lumen.Tensor
     w2: lumen.Tensor
 
     def __call__(self, x):
-        """Returns the MLP of ``x`` in float16, its dots accumulated in float32."""
         h = F.relu(F.matmul(x, self.w1, "float32", "float16") + self.b1)
         return F.matmul(h, self.w2, "float32", "float16")
 
 
 def _values(seed=0):
-    """Returns seeded float16 MLP weights ``(w1, b1, w2)``."""
     rng = np.random.default_rng(seed)
     w1 = (rng.standard_normal((K, H)) / np.sqrt(K)).astype(np.float16)
     b1 = rng.standard_normal(H).astype(np.float16)
@@ -40,14 +34,12 @@ def _values(seed=0):
 
 
 def _want(x, w1, b1, w2):
-    """The MLP in float32 (each dot's result rounded to float16)."""
     f32 = lambda a: a.astype(np.float32)  # noqa: E731
     h = np.maximum(f32((f32(x) @ f32(w1)).astype(np.float16)) + f32(b1), 0).astype(np.float16)
     return f32((f32(h) @ f32(w2)).astype(np.float16))
 
 
 def _compiled(fn, model, x):
-    """``fn`` compiled for MPS (placing ``model``'s weights), and its plan."""
     try:
         f = lumen.compile(fn, device="mps")
         f(model, lumen.empty(list(x.shape), "float16", device="meta"))
@@ -59,18 +51,15 @@ def _compiled(fn, model, x):
 
 
 def _model():
-    """Returns an MLP of meta weights with the shapes of ``_values``."""
     return MLP(*(lumen.empty(list(a.shape), "float16", device="meta") for a in _values()))
 
 
 def _load(model, values):
-    """Copies numpy ``values`` into ``model``'s parameters in order."""
     for t, a in zip(model.parameters(), values):
         t.copy_(lumen.from_numpy(a))
 
 
 def test_neural_engine_off_by_default():
-    """The flag is off: no Core ML step, every dot on lumen's kernels."""
     assert lumen.config.compiler.neural_engine is False
     x = np.ones((M, K), np.float16)
     _, plan = _compiled(lambda m, x: m(x), _model(), x)
@@ -80,9 +69,6 @@ def test_neural_engine_off_by_default():
 
 @lumen.config.compiler.patch(neural_engine=True)
 def test_neural_engine_runs_fixed_weights_dots():
-    """An inference MLP (dot, bias, ReLU, dot) of fixed weights: one Core ML
-    step (Core ML placing all of it on the Neural Engine, as compiling
-    checked), its results float32's to float16's precision."""
     x = np.random.default_rng(1).standard_normal((M, K)).astype(np.float16)
     model = _model()
     f, plan = _compiled(lambda m, x: m(x), model, x)
@@ -98,8 +84,6 @@ def test_neural_engine_runs_fixed_weights_dots():
 
 @lumen.config.compiler.patch(neural_engine=True)
 def test_neural_engine_bakes_written_weights_in_again():
-    """The weights are constants of the Core ML program: written
-    (``copy_``), it is compiled again from their new values."""
     x = np.random.default_rng(1).standard_normal((M, K)).astype(np.float16)
     model = _model()
     f, _ = _compiled(lambda m, x: m(x), model, x)
@@ -112,7 +96,6 @@ def test_neural_engine_bakes_written_weights_in_again():
 
 
 def _ops(f, model, x):
-    """The ops a call of ``f`` runs (its plan's steps), profiled."""
     from lumen.profiler import ProfilerActivity, profile
 
     with profile(activities=[ProfilerActivity.CPU]) as p:
@@ -122,18 +105,11 @@ def _ops(f, model, x):
 
 @lumen.config.compiler.patch(neural_engine=True)
 def test_neural_engine_leaves_written_weights_on_mps():
-    """A training step's weight (written by the function) stays on lumen's
-    kernels; frozen ones' dots (read, not written) run on the Neural
-    Engine; small dots stay on MPS too."""
-
     class Frozen(lumen.nn.Module):
-        """Wraps a frozen MLP and a weight the step trains."""
-
         mlp: MLP
         trained: lumen.Tensor
 
     def step(m, x):
-        """Applies the MLP and the trained weight, then halves the trained weight in place."""
         y = F.matmul(m.mlp(x), m.trained, "float32", "float16")
         m.trained.copy_(m.trained * 0.5)
         return y
@@ -155,8 +131,6 @@ def test_neural_engine_leaves_written_weights_on_mps():
 
 @lumen.config.compiler.patch(neural_engine=True)
 def test_neural_engine_steps_are_profiled(tmp_path):
-    """Each Core ML step's run is on the trace's ``Neural Engine``
-    timeline."""
     from lumen.profiler import ProfilerActivity, profile
 
     x = np.ones((M, K), np.float16)

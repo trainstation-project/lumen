@@ -1,5 +1,3 @@
-"""Functional tensor operations traced into lumen primitives (``lumen.functional``)."""
-
 from __future__ import annotations
 
 import builtins
@@ -247,9 +245,6 @@ def dropout(input, p=0.5, training=True):
 
 
 def _dropped(shape, p):
-    """Which elements of ``shape`` dropout with probability ``p`` (below 1)
-    drops: those whose random bits (the generator's next ``numel``) are
-    below ``p * 2**32``."""
     from lumen import random
 
     bits = random._bits(shape)
@@ -257,8 +252,6 @@ def _dropped(shape, p):
 
 
 def _keep(input, out, dims, keepdim):
-    """Reduction ``out`` of ``input`` over ``dims``, with them kept (as
-    size 1) if ``keepdim``."""
     if not keepdim:
         return out
     return out.reshape(tuple(1 if d in dims else n for d, n in enumerate(input.shape)))
@@ -360,7 +353,6 @@ class _RMSNorm(Function):
         # Times ``1 / rms``: a written-out norm's substitute (``lumen/autograd/fused/rms_norm.rs``) may save each
         # row's rms instead, divided by (no separate kernel inverting it).
         def scaled(t):
-            """``t * i``."""
             return t / inv if getattr(ctx, "reciprocal", False) else t * inv
 
         h = x.to(acc)
@@ -388,7 +380,6 @@ def rms_norm(input, normalized_shape: int | Sequence[int] | str | Sequence[str],
     x = _require_float(_lift(input), "rms_norm")
     shape = [normalized_shape] if isinstance(normalized_shape, (int, str)) else list(normalized_shape)
 
-    # Named axes: the trailing ones, of their sizes.
     if builtins.any(isinstance(n, str) for n in shape):
         if x.names is None or x.names[-len(shape) :] != tuple(shape):
             raise NotImplementedError(
@@ -423,7 +414,6 @@ def matmul(input, other, accum_dtype, output_dtype):
     if input.ndim == 0 or other.ndim == 0:
         raise RuntimeError("both arguments to matmul need to be at least 1D")
 
-    # Batched input times a matrix: fold the leading dimensions into rows for a single 2-d matmul.
     if input.ndim > 2 and other.ndim == 2:
         k = input.shape[-1]
         rows = input.reshape(math.prod(input.shape[:-1]), k)
@@ -436,7 +426,6 @@ def matmul(input, other, accum_dtype, output_dtype):
     batch = _broadcast_shapes(x.shape[:-2], y.shape[:-2])
     x, y = _broadcast_to(x, batch + x.shape[-2:]), _broadcast_to(y, batch + y.shape[-2:])
 
-    # Contract x's last dimension with y's second-to-last, batching over the broadcast leading dimensions.
     b = tuple(range(len(batch)))
     dims = (((len(b) + 1,), (len(b),)), (b, b))
 
@@ -451,8 +440,6 @@ def matmul(input, other, accum_dtype, output_dtype):
 
 
 def _float_fn(prim, name):
-    """Elementwise function of a floating-point tensor that applies ``prim``, named ``name``."""
-
     def f(input):
         return prim(_require_float(_lift(input), name))
 
@@ -475,8 +462,6 @@ atanh = _float_fn(prims.atanh, "atanh")
 
 
 def _integral_fn(prim, name):
-    """``prim`` of a float; an integer as it is (already integral)."""
-
     def f(input):
         input = _lift(input)
         return input if not _is_float(input.dtype) else prim(input)
@@ -547,7 +532,6 @@ def isnan(input):
 
 
 def _truth(input):
-    """``input`` as bools: nonzero (a Python scalar's truth)."""
     input = _lift(input)
     if not isinstance(input, TracedTensor):
         return bool(input)
@@ -581,8 +565,6 @@ def clamp(input, min=None, max=None):
 
 
 def _flip(input):
-    """An order-reversing bijection of ``input``'s values: its negation, or
-    its bitwise not (unsigned integers, bools)."""
     if input.dtype == "bool" or input.dtype.startswith("uint"):
         return prims.not_(input)
     return prims.neg(input)
@@ -613,8 +595,6 @@ def all(input, dim: Axes | None = None, keepdim=False):
 
 
 def _arg(input, dim: AxisType | None, keepdim, best):
-    """First index along ``dim`` (a position or an axis name) where ``input`` attains ``best`` (``amax`` or
-    ``amin``), as int32; flattened if ``dim`` is None."""
     input = _lift(input)
     if dim is None:
         flat = input.reshape((-1,))
@@ -641,7 +621,6 @@ def argmin(input, dim: AxisType | None = None, keepdim=False):
 
 
 def _aligned(tensors, op):
-    """``tensors``, each aligned by name to the first's order when all are named (their names must match)."""
     first = tensors[0]
     if not builtins.all(t.names is not None for t in tensors):
         return tensors
@@ -754,7 +733,6 @@ def einsum(equation, *operands, accum_dtype, output_dtype):
     inputs, output = equation.replace(" ", "").split("->")
     a, b = inputs.split(",")
     x, y = (_lift(t) for t in operands)
-    # Indices shared by both operands are batch if kept in the output, else contracted.
     contracting = [c for c in a if c in b and c not in output]
     batch = [c for c in a if c in b and c in output]
     numbers = (

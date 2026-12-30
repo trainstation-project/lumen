@@ -1,5 +1,3 @@
-"""Tests of cross entropy: one row kernel, its gradient, and linear and chunked cross entropy of a matmul's logits."""
-
 import re
 
 import numpy as np
@@ -13,23 +11,12 @@ import lumen.functional as F
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("n, vocab", [(64, 16), (16, 16), (300, 1000), (128, 32000)])
 def test_cross_entropy_is_one_row_kernel(device, n, vocab):
-    """``F.cross_entropy`` (``reduction="none"``): each row's ``logsumexp -
-    logit[label]``. On MPS one row kernel reads the logits once (an online
-    max and sum, and the label's logit picked by a one-hot sum, all one
-    loop over the row: none reads another's value), writing a loss a row.
-    Trained (``g`` not read from the losses), its gradient ``(exp(x - lse)
-    - one_hot) · g`` is the same kernel's second pass over the row (XMA's
-    forward-backward kernel), the losses its other output: one kernel,
-    nothing of the logits' shape but the gradient written (its one-hot's
-    classes along the row, as many as the rows or not). Losses and
-    gradients NumPy's."""
     rng = np.random.default_rng(0)
     x = (rng.standard_normal((n, vocab)) * 3).astype(np.float32)
     t = rng.integers(0, vocab, n).astype(np.int64)
     c = rng.standard_normal(n).astype(np.float32)
 
     def step(x, t, c):
-        """Per-row losses and the logits' gradient of their weighted sum."""
         loss = F.cross_entropy(x, t)
         F.sum(loss * c).backward()
         return loss, x.grad
@@ -59,21 +46,12 @@ def test_cross_entropy_is_one_row_kernel(device, n, vocab):
 @pytest.mark.parametrize("rows_read", ["its own", "every row's"])
 @pytest.mark.parametrize("n, vocab", [(64, 16), (128, 32000)])
 def test_cross_entropy_gradient_reading_the_losses(device, n, vocab, rows_read):
-    """A cross entropy whose gradient's ``g`` reads the losses. Each row's
-    its own (``Σ loss²``, ``g = 2·loss``): computed once a row in its row
-    kernel after the reductions, the gradient its second pass (one
-    kernel). Every row's (``mean(loss)²``, ``g = 2·mean(loss)/n``): not
-    known until every row's loss is, so the gradient is a pass after the
-    row kernel (and the mean) reading ``lse``, which the row kernel writes
-    beside the losses; never ``softmax - one_hot`` written to be scaled
-    later. The gradients NumPy's."""
     rng = np.random.default_rng(0)
     x = (rng.standard_normal((n, vocab)) * 3).astype(np.float32)
     t = rng.integers(0, vocab, n).astype(np.int64)
     of = {"its own": lambda loss: F.sum(loss * loss), "every row's": lambda loss: F.mean(loss) * F.mean(loss)}
 
     def step(x, t):
-        """The losses and the logits' gradient of the case's loss reduction."""
         loss = F.cross_entropy(x, t)
         of[rows_read](loss).backward()
         return loss, x.grad
@@ -106,12 +84,6 @@ def test_cross_entropy_gradient_reading_the_losses(device, n, vocab, rows_read):
     "n, d, vocab, dtype", [(5, 16, 7, "float32"), (300, 64, 1000, "float32"), (128, 256, 32000, "bfloat16")]
 )
 def test_linear_cross_entropy(device, n, d, vocab, dtype):
-    """``F.cross_entropy(F.matmul(h, w.t()), t)``, the MPS compiler's linear
-    cross entropy where nothing else reads the logits (not trained): one
-    step of two kernels: the matmul writing each row's
-    max and sum of exps a tile of 64 classes (and the label's logit), then
-    a kernel combining a row's tiles into its ``logsumexp``. Its losses and
-    gradients NumPy's (of the operands as rounded to ``dtype``)."""
     if device == "cpu" and vocab > 1000:
         pytest.skip("slow on the CPU")
     rng = np.random.default_rng(0)
@@ -121,11 +93,9 @@ def test_linear_cross_entropy(device, n, d, vocab, dtype):
     c = rng.standard_normal(n).astype(np.float32)
 
     def loss(h, w, t):
-        """Per-row cross entropy of the logits `h @ w.t()`."""
         return F.cross_entropy(F.matmul(h, w.t(), "float32", "float32"), t)
 
     def step(h, w, t, c):
-        """The losses and the gradients of `h` and `w` for their weighted sum."""
         losses = loss(h, w, t)
         F.sum(losses * c).backward()
         return losses, h.grad, w.grad
@@ -155,22 +125,15 @@ def test_linear_cross_entropy(device, n, d, vocab, dtype):
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("n, d, vocab", [(64, 32, 16), (256, 128, 32000)])
 def test_cross_entropy_of_a_matmul_is_linear_cross_entropy(device, n, d, vocab):
-    """``F.cross_entropy`` of a matmul's float32 logits (an LM head's, its
-    weight transposed and cast), nothing else reading them: the MPS
-    compiler matches it as ``linear_cross_entropy`` (its pass, as flash
-    attention's), no step writing the logits. With the logits read too
-    (returned), not matched. The losses NumPy's either way."""
     rng = np.random.default_rng(0)
     h = (rng.standard_normal((n, d)) / np.sqrt(d)).astype(np.float32)
     w = rng.standard_normal((vocab, d)).astype(np.float32)
     t = rng.integers(0, vocab, n).astype(np.int64)
 
     def loss(h, w, t):
-        """Per-row cross entropy of float32 logits from a bfloat16 head."""
         return F.cross_entropy(F.matmul(h, w.t().bfloat16(), "float32", "float32"), t)
 
     def both(h, w, t):
-        """The losses and the logits too."""
         logits = F.matmul(h, w.t().bfloat16(), "float32", "float32")
         return F.cross_entropy(logits, t), logits
 
@@ -206,25 +169,6 @@ def test_cross_entropy_of_a_matmul_is_linear_cross_entropy(device, n, d, vocab):
     ],
 )
 def test_chunked_linear_cross_entropy(device, n, d, vocab, chunks, reduce, head):
-    """A cross entropy of a matmul's logits trained with
-    ``fused_linear_cross_entropy_num_chunks`` (MPS's or CUDA's)
-    (``lumen/autograd/fused/cross_entropy.rs``): its backward a chunk of rows at
-    a time (4 of 16 rows of 64; 8 of 128 rows of 1000, the last one
-    short; 32 of 32 rows of 1024, more than a kernel binds, its losses
-    joined a few chunks' at a time; or one chunk, all 64 rows: its logits
-    the forward's, the program unchunked). Its weight bfloat16, or float32
-    cast to bfloat16 in the step (an LM head's master weight, its gradient
-    float32). On MPS and Triton each chunk's logits computed once (XMA's fused linear
-    cross entropy): a matmul writing them, then one row kernel writing
-    the chunk's losses and ``(softmax - one_hot) · g`` (any ``g``: a
-    mean's, a weighted sum's) from them, then its rows' gradients; the
-    forward's losses those chunks', the whole logits never computed. Not
-    where ``g`` reads every row's loss (``mean(loss)²``): no chunk's
-    cotangent is known until every chunk's loss is, so the losses are kept
-    whole and the logits computed once, as the unchunked program does. The
-    logits of a chunk at a time in memory: of a large vocabulary, less
-    than the unfused program's. Its losses the unfused program's, its
-    gradients too but where a bfloat16 rounds apart."""
     rng = np.random.default_rng(0)
     h = (rng.standard_normal((n, d)) / np.sqrt(d)).astype(np.float32)
     w = rng.standard_normal((vocab, d)).astype(np.float32)
@@ -232,10 +176,7 @@ def test_chunked_linear_cross_entropy(device, n, d, vocab, chunks, reduce, head)
     c = (rng.random(n) / n).astype(np.float32)
 
     def trained(f):
-        """A training step reducing the losses of `f` as the case says."""
-
         def step(h, w, t, c):
-            """The reduced loss and the gradients of `h` and `w`."""
             losses = f(h, w, t)
             of = {
                 "mean": lambda: F.mean(losses),
@@ -249,7 +190,6 @@ def test_chunked_linear_cross_entropy(device, n, d, vocab, chunks, reduce, head)
         return step
 
     def unfused(h, w, t):
-        """The cross entropy of the matmul's logits, written without the fused path."""
         w = w.bfloat16() if head == "float32" else w
         return F.cross_entropy(F.matmul(h, w.t(), "float32", "float32"), t)
 
@@ -276,7 +216,6 @@ def test_chunked_linear_cross_entropy(device, n, d, vocab, chunks, reduce, head)
     if len(sizes) == 1:
 
         def kernels(labels):
-            """The kernels of `labels`, a horizontal fusion's each, but the chunks' fills and copies."""
             parts = [p for label in labels for p in label.split(" | ")]
             return sorted(p for p in parts if not re.fullmatch(r"(\d+x )?(full|dynamic_update_slice)", p))
 
@@ -308,11 +247,6 @@ def test_chunked_linear_cross_entropy(device, n, d, vocab, chunks, reduce, head)
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 def test_chunked_gradients_alone_keep_no_logits(device):
-    """The gradients alone of a chunked cross entropy (its loss not
-    returned, as the dashboard's backward): the forward's per-row
-    log-sum-exp, all the chunks read, is one linear cross entropy (its
-    class-0 losses unused), the whole logits never written; the
-    gradients the unchunked program's."""
     rng = np.random.default_rng(0)
     n, d, vocab, chunks = 256, 64, 1024, 4
     h = (rng.standard_normal((n, d)) / np.sqrt(d)).astype(np.float32)
@@ -339,9 +273,6 @@ def test_chunked_gradients_alone_keep_no_logits(device):
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("n, vocab", [(6, 5), (64, 1000)])
 def test_cross_entropy_ignores_rows(device, n, vocab):
-    """``F.cross_entropy(..., ignore_index=-100)``: a row whose class is
-    ignored has no loss and no gradient, and its class is never read (it
-    is out of range); every other row's are the unmasked program's."""
     rng = np.random.default_rng(0)
     ignore = -100
     x = (rng.standard_normal((n, vocab)) * 3).astype(np.float32)
@@ -375,12 +306,6 @@ def test_cross_entropy_ignores_rows(device, n, vocab):
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("chunks", [1, 4, 8])
 def test_chunked_cross_entropy_ignores_rows(device, chunks):
-    """The chunked backward of a cross entropy with ignored rows
-    (``autograd/fused/cross_entropy.rs``): it reads the mask and scales the
-    cotangent by it once, before the chunks, so an ignored row adds nothing
-    to either gradient however the rows are split. The gradients NumPy's,
-    and on MPS and Triton no step writes the whole logits, except in one
-    chunk, which is every row."""
     rng = np.random.default_rng(0)
     n, d, vocab, ignore = 64, 32, 50, -100
     h = (rng.standard_normal((n, d)) / np.sqrt(d)).astype(np.float32)
@@ -390,7 +315,6 @@ def test_chunked_cross_entropy_ignores_rows(device, chunks):
     c = rng.standard_normal(n).astype(np.float32)
 
     def trained(h, w, t, c):
-        """The weighted sum of the losses of the logits `h @ w.t()`, rows ignored."""
         losses = F.cross_entropy(F.matmul(h, w.t(), "float32", "float32"), t, ignore_index=ignore)
         return F.sum(losses * c)
 
@@ -425,14 +349,6 @@ def test_chunked_cross_entropy_ignores_rows(device, chunks):
     [("scaled", True), ("shifted", True), ("squared", False), ("sum_of_squares", False)],
 )
 def test_chunked_cross_entropy_keeps_the_losses_whole(device, reduce, chunked):
-    """Whether a cross entropy chunks follows its cotangent
-    (``autograd/fused/cross_entropy.rs``): the losses scaled by a constant or
-    shifted reach it linearly, so ``g`` does not read them and each chunk's
-    cotangent is known from its own rows. Squared, or summed against
-    themselves, ``g`` reads every row's loss, no chunk's is known until all
-    of them are, and chunking would recompute logits the forward computed:
-    the losses are kept whole instead. Either way the loss and the gradients
-    are the unchunked program's."""
     rng = np.random.default_rng(0)
     n, d, vocab, chunks = 128, 32, 512, 4
     h = (rng.standard_normal((n, d)) / np.sqrt(d)).astype(np.float32)
@@ -440,7 +356,6 @@ def test_chunked_cross_entropy_keeps_the_losses_whole(device, reduce, chunked):
     t = rng.integers(0, vocab, n).astype(np.int32)
 
     def step(h, w, t):
-        """The reduced loss and the gradients of `h` and `w`."""
         losses = F.cross_entropy(F.matmul(h, w.t(), "float32", "float32"), t)
         loss = {
             "scaled": lambda: F.mean(losses) * 3.0,

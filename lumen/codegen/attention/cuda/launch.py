@@ -1,9 +1,3 @@
-"""Compiles lumen's flash-attention forward fusions on CUDA through the Ampere kernel
-(`ampere.forward.AmpereAttentionForward`) for Rust to launch, as the CUDA GEMM compiles
-(`lumen.codegen.dot_general.cuda.launch`): once per operand layout, score ops, causal diagonal and config, against
-fake tensors of those exact shapes and strides, so each tensor parameter is its address alone and every launch is a
-plain ``cuLaunchKernel`` from Rust (`cuda_attention`)."""
-
 import struct
 
 import cuda.bindings.driver as cuda
@@ -14,7 +8,6 @@ from lumen.codegen.attention.cuda.ampere.forward import AmpereAttentionForward
 from lumen.codegen.devices.cuda import check, compiled_cubin, modules
 
 
-# The CuTe type of each dtype the kernel reads or writes, by lumen's name for it.
 DTYPES = {
     "float16": cutlass.Float16,
     "bfloat16": cutlass.BFloat16,
@@ -23,7 +16,6 @@ DTYPES = {
 
 
 def rounded(c, dtype):
-    """Float `c` rounded to nearest even in lumen dtype `dtype` (float16, bfloat16 or float32), as a Python float."""
     if dtype == "float16":
         return struct.unpack("<e", struct.pack("<e", c))[0]
 
@@ -39,14 +31,6 @@ def rounded(c, dtype):
 
 
 def compile(dtype, layouts, heads_per_kv, causal, scores, config):
-    """The forward for float16 or bfloat16 `dtype` Q, K, V and O, and a float32 LSE when `layouts` has five entries,
-    loaded into the current context. `layouts` gives each operand's (shape, strides) in the kernel's order: Q, K, V
-    and O as (batch, rows, heads, head dim), the LSE as (batch, heads, rows), every head dim contiguous; `heads_per_kv`
-    query heads share each K/V head. `causal` is the causal diagonal's shift (key `k` seen by query `q` when
-    `k <= q + causal`) or None; `scores` the traced score ops, `("round", _, dtype)` or `("mul", c, dtype)` with
-    lumen dtype names; `config` (tile_m, tile_n, stages, warps, q_in_regs) from `codegen/attention/cuda/mod.rs`.
-    Returns its launch info as `lumen.codegen.devices.cuda.compile` does: its ``CUfunction``, warps per block, dynamic
-    shared bytes, that a plain ``cuLaunchKernel`` runs it, and its parameters' types (each an address)."""
     if dtype not in ("float16", "bfloat16"):
         raise RuntimeError(f"flash_attention: the CUDA kernel reads float16 or bfloat16, got {dtype}")
 

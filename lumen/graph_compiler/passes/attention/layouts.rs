@@ -1,19 +1,7 @@
-//! Adapting attention fusions (both directions) to kernels that read and write whole tiles (TPU's): the
-//! `attention_layouts` pass, right after the attention passes. It merges the last two axes of outputs written with
-//! rows narrower than their last axis, folds reshape, sum and cast chains that read attention outputs into the
-//! fusion bodies (a decode attention's only when its kernel writes the result, `takes`), moves the backward's `delta` dot into the backward fusion (`delta_inside`), gives a fusion the
-//! backend's kernels can't take its operands heads-major (`heads_major`), and checks the backend's attention kernels
-//! take every attention fusion.
-//!
-//! Devices: it runs, with `flash_attention`, on each device implementing `TiledAttentions` (its attention-kernel
-//! check, in `attention/<device>.rs`): TPU.
-
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, attention};
 
-/// Indices of the attention fusion's outputs written with rows narrower than their last axis (a forward attention of one
-/// query a head writes a matrix of its heads, its row stride no layout).
 fn unreadable(body: &Graph, forward: bool) -> Vec<usize> {
     if forward && attention::of_body(body).is_some_and(|a| a.sq == 1) {
         return Vec::new();
@@ -38,9 +26,6 @@ fn unreadable(body: &Graph, forward: bool) -> Vec<usize> {
         .collect()
 }
 
-/// Round-trips each such attention output through a reshape merging its last two axes.
-///
-/// Outputs already read by a reshape or sum are left for `reshaped_outputs` to fold instead.
 fn merged_outputs(graph: &Graph) -> Graph {
     let nodes = graph.nodes();
     let mut readers: Vec<Vec<usize>> = vec![Vec::new(); graph.types.len()];
@@ -49,6 +34,7 @@ fn merged_outputs(graph: &Graph) -> Graph {
         node.inputs.iter().for_each(|&v| readers[v].push(i));
     }
 
+    // Leave reshape/sum readers for `reshaped_outputs` to fold instead.
     let laid_out = |v: Var| {
         readers[v].iter().any(|&r| {
             matches!(
@@ -121,8 +107,6 @@ fn merged_outputs(graph: &Graph) -> Graph {
         out.set_label(v, node.label);
         (map[node.output], own[node.output]) = (v, v);
 
-        // Readers take the value through the merged shape, which matches how the kernel writes
-        // these rows.
         if merged[node.output] {
             let shape = &graph.type_of(node.output).shape;
             let r = shape.len();
@@ -149,8 +133,6 @@ fn merged_outputs(graph: &Graph) -> Graph {
     out
 }
 
-/// Folds reshape, sum and cast chains reading attention outputs into the fusion bodies. A forward fusion of one query a
-/// head writes its heads' matrix as laid out unless the backend's kernels (`takes`) write its chain's result instead.
 fn reshaped_outputs(graph: &Graph, takes: impl Fn(&str, &Graph) -> bool) -> Graph {
     let nodes = graph.nodes();
     let mut readers: Vec<Vec<usize>> = vec![Vec::new(); graph.types.len()];
@@ -170,15 +152,11 @@ fn reshaped_outputs(graph: &Graph, takes: impl Fn(&str, &Graph) -> bool) -> Grap
     let reduce = |r: usize| matches!(nodes[r].primitive, Primitive::ReduceSum { .. });
     let cast = |r: usize| matches!(nodes[r].primitive, Primitive::Cast { .. });
 
-    // A value read by exactly one node and not a graph output.
     let alone = |v: Var| match readers[v].as_slice() {
         [r] if !graph.outputs().contains(&v) => Some(*r),
         _ => None,
     };
 
-    // A sole reshape or sum reader starts the chain; otherwise take the first reshape among many
-    // readers. Further sole sums, casts and reshapes after them extend it only when the output has
-    // one reader.
     let chain = |v: Var| {
         let first = readers[v].iter().copied().find(|&r| reshape(r));
 
@@ -210,8 +188,6 @@ fn reshaped_outputs(graph: &Graph, takes: impl Fn(&str, &Graph) -> bool) -> Grap
             continue;
         }
 
-        // Forward fusions fold only their primary output; one of one query a head only a chain its kernel writes (its
-        // heads in one row), else none (it writes its heads' matrix).
         let forward =
             matches!(&node.primitive, Primitive::Fusion { name, .. } if name == attention::FORWARD);
 
@@ -268,10 +244,8 @@ fn reshaped_outputs(graph: &Graph, takes: impl Fn(&str, &Graph) -> bool) -> Grap
         map[v] = out.input(graph.type_of(v).clone());
     }
 
-    // The rebuilt fusion behind each original fusion value, for its `FusionOutput` readers.
     let mut fused_as: Vec<Option<Var>> = vec![None; graph.types.len()];
 
-    // The chain folded onto output `index` of fusion node `f`, if any.
     let folded = |f: usize, index: usize| {
         by_fusion[f]
             .iter()
@@ -295,7 +269,6 @@ fn reshaped_outputs(graph: &Graph, takes: impl Fn(&str, &Graph) -> bool) -> Grap
             })
             .collect();
 
-        // Where this node's value comes from: output `index` of fusion node `f`.
         let at = match node.primitive {
             Primitive::FusionOutput { index, .. } => {
                 Some((graph_producer(graph, node.inputs[0]), index))
@@ -306,7 +279,6 @@ fn reshaped_outputs(graph: &Graph, takes: impl Fn(&str, &Graph) -> bool) -> Grap
 
         let chain = at.and_then(|(f, index)| folded(f, index));
 
-        // Append each folded chain to its output in the body; `FusionOutput`s take the chain's final type.
         let primitive = match &node.primitive {
             Primitive::Fusion { name, label, body } if !by_fusion[i].is_empty() => {
                 let mut body = body.clone();
@@ -361,7 +333,6 @@ fn reshaped_outputs(graph: &Graph, takes: impl Fn(&str, &Graph) -> bool) -> Grap
     out
 }
 
-/// Index of the node producing `v`.
 fn graph_producer(graph: &Graph, v: Var) -> usize {
     graph
         .nodes()
@@ -370,8 +341,6 @@ fn graph_producer(graph: &Graph, v: Var) -> usize {
         .expect("a node's value")
 }
 
-/// Whether the backend's kernels (`D::check`) take the attention fusion `name` of `body` once `heads_major` has laid out
-/// its inputs.
 fn takes<D: TiledAttentions>(name: &str, body: &Graph) -> bool {
     let mut graph = Graph::new();
 
@@ -399,7 +368,6 @@ fn takes<D: TiledAttentions>(name: &str, body: &Graph) -> bool {
         })
 }
 
-/// Checks that the backend's attention kernels (`D::check`) take every attention fusion left in `graph`.
 fn attentions<D: TiledAttentions>(graph: &Graph) -> Result<(), String> {
     for node in graph.nodes() {
         if let Primitive::Fusion { name, body, .. } = &node.primitive
@@ -412,24 +380,17 @@ fn attentions<D: TiledAttentions>(graph: &Graph) -> Result<(), String> {
     Ok(())
 }
 
-/// A backend whose attention kernels read and write whole tiles (TPU's): the `attention_layouts`
-/// pass adapts its attention fusions to them.
 pub(crate) trait TiledAttentions {
-    /// Whether the attention kernels take fusion `body` named `name`: the error when not.
     fn check(name: &str, body: &crate::graph::Graph) -> Result<(), String>;
 }
 
-/// Folds the flash-attention fusions' output layout chains and the backward's `delta` dot into the fusions, and
-/// checks the TPU codegen takes each.
 pub(crate) struct AttentionLayouts;
 
 impl<D: TiledAttentions> CompilerPass<DeviceModule<'_, D>> for AttentionLayouts {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "attention_layouts"
     }
 
-    /// Rewrites the graph's attention fusions for the backend's kernels and checks each.
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
         let reshaped = reshaped_outputs(&merged_outputs(&m.graph), takes::<D>);
         m.graph = heads_major::<D>(&delta_inside(&reshaped));
@@ -437,7 +398,6 @@ impl<D: TiledAttentions> CompilerPass<DeviceModule<'_, D>> for AttentionLayouts 
     }
 }
 
-/// How a forward fusion `body` writes its output.
 fn forward_outputs(body: &Graph) -> Vec<attention::Access> {
     attention::of_body(body)
         .map(|a| a.out)
@@ -445,7 +405,6 @@ fn forward_outputs(body: &Graph) -> Vec<attention::Access> {
         .collect()
 }
 
-/// How a backward fusion `body` writes its dQ, dK and dV outputs.
 fn backward_outputs(body: &Graph) -> Vec<attention::Access> {
     attention::backward_of_body(body)
         .map(|b| {
@@ -458,14 +417,10 @@ fn backward_outputs(body: &Graph) -> Vec<attention::Access> {
         .unwrap_or_default()
 }
 
-/// Moves the dot computing a backward fusion's `delta` input inside the fusion body.
-///
-/// The fusion then reads the dot's operands, through any reshape/transpose chains, instead of `delta`.
 fn delta_inside(graph: &Graph) -> Graph {
     let nodes = graph.nodes();
     let producer = |v: Var| nodes.iter().find(|n| n.output == v);
 
-    // Walk back through reshapes and transposes to the value they were applied to.
     let unshaped = |mut v: Var| {
         let mut chain = Vec::new();
 
@@ -511,7 +466,6 @@ fn delta_inside(graph: &Graph) -> Graph {
             let mut reads = Vec::new();
             let mut outer: Vec<(Var, Var)> = Vec::new();
 
-            // Keep every body input except `delta`, which is now computed inside.
             for (j, &v) in body.inputs().iter().enumerate() {
                 if j != k {
                     within[v] = inner.input(body.type_of(v).clone());
@@ -522,7 +476,6 @@ fn delta_inside(graph: &Graph) -> Graph {
 
             let mut sides = Vec::new();
 
-            // Reuse an existing read when the dot's operand is already a fusion input.
             for (base, chain) in &operands {
                 let base = *base;
 
@@ -583,10 +536,6 @@ fn delta_inside(graph: &Graph) -> Graph {
     out
 }
 
-/// How operand `shape`, read through `acc` with `batch` extents, `seq` rows and `width` columns a head, is made
-/// heads-major: the shape its buffer factors into by the access's strides (largest first), and the permutation
-/// putting those factors in batch, row, column order; `None` when the strides don't factor the buffer (an offset, a
-/// gap, a repeat) or it already is heads-major, its buffer's last two dims its last two factors.
 fn heads_layout(
     shape: &[usize],
     acc: &attention::Access,
@@ -597,7 +546,6 @@ fn heads_layout(
         return None;
     }
 
-    // Each factor's (stride, size, order in heads-major), dropping those of one element.
     let mut factors: Vec<(usize, usize, usize)> = acc
         .batch
         .iter()
@@ -632,27 +580,17 @@ fn heads_layout(
     let mut perm: Vec<usize> = (0..factors.len()).collect();
     perm.sort_by_key(|&d| factors[d].2);
 
-    // Moved when the factors aren't heads-major, or are but the buffer's last two dims (the tiles the kernels read)
-    // aren't its last two factors (a decode query read from a projection's flat row).
+    // Move when not heads-major, or when the buffer's last two dims aren't the last two factors.
     let tail = |dims: &[usize]| dims[dims.len().saturating_sub(2)..].to_vec();
     let moves = perm.iter().enumerate().any(|(d, &p)| d != p) || tail(shape) != tail(&sizes);
 
     moves.then_some((sizes, perm))
 }
 
-/// An operand's factors (its buffer's shape by the access's strides) and the permutation making them heads-major.
 type Layout = (Vec<usize>, Vec<usize>);
 
-/// Gives each attention fusion the backend's kernels (`D::check`) can't take its q, k, v (and the backward's dO)
-/// heads-major: a reshape and transpose before the fusion write each such body input heads-major (`heads_layout`),
-/// and the body transposes and reshapes it back, so the kernel reads each head as one contiguous slab. A forward
-/// attention's output stays written through its layout chain when the kernels take that once the inputs are moved;
-/// else the chain runs after the fusion.
 fn heads_major<D: TiledAttentions>(graph: &Graph) -> Graph {
     let nodes = graph.nodes();
-
-    // Per attention fusion node: its body inputs to lay out heads-major, each's factors and their permutation, and
-    // the body nodes of its first output's trailing layout chain to run after it instead.
     let mut moved: Vec<Vec<(usize, Layout)>> = vec![Vec::new(); nodes.len()];
     let mut trailing: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
 
@@ -661,7 +599,6 @@ fn heads_major<D: TiledAttentions>(graph: &Graph) -> Graph {
             continue;
         };
 
-        // Each operand's access, with the batch extents and its rows and columns a head.
         let accesses = match name.as_str() {
             attention::FORWARD => attention::of_body(body).map(|a| {
                 let at = |acc, seq, width| (acc, a.batch.clone(), (seq, width));
@@ -696,8 +633,7 @@ fn heads_major<D: TiledAttentions>(graph: &Graph) -> Graph {
             }
         }
 
-        // The output's layout chain runs after the fusion only if the kernel can't write through it once the inputs
-        // are heads-major; one query a head writes its heads' matrix as laid out (`unreadable`): its chain stays.
+        // Keep the output layout chain inside the fusion for decode (sq == 1) or when the kernel accepts it.
         let inputs_only = transposed_back(body, &moved[i], &[]);
 
         if name == attention::FORWARD
@@ -771,7 +707,6 @@ fn heads_major<D: TiledAttentions>(graph: &Graph) -> Graph {
         out.set_label(v, node.label);
         (map[node.output], own[node.output]) = (v, v);
 
-        // The first output's layout chain, now after the fusion.
         if let Primitive::Fusion { body, .. } = &node.primitive {
             for &n in &trailing[i] {
                 map[node.output] = out
@@ -786,8 +721,6 @@ fn heads_major<D: TiledAttentions>(graph: &Graph) -> Graph {
     out
 }
 
-/// The body nodes of the transposes and reshapes ending in `body`'s first output, in order, when they hold a transpose
-/// and no other node or output reads their values: the attention written before them is heads-major.
 fn layout_chain(body: &Graph) -> Vec<usize> {
     let nodes = body.nodes();
     let mut chain = Vec::new();
@@ -822,8 +755,6 @@ fn layout_chain(body: &Graph) -> Vec<usize> {
     }
 }
 
-/// `body` with each input `k` of `moved` taken heads-major (its factors permuted) and turned back into its shape, and
-/// its first output the value before its `trailing` layout chain, which no longer runs in it.
 fn transposed_back(body: &Graph, moved: &[(usize, Layout)], trailing: &[usize]) -> Graph {
     let mut out = Graph::new();
     let mut map: Vec<Var> = vec![0; body.types.len()];
@@ -840,8 +771,7 @@ fn transposed_back(body: &Graph, moved: &[(usize, Layout)], trailing: &[usize]) 
         };
     }
 
-    // Each moved input transposed back to its factors, after every input; a reshape reads the factors (a strided view
-    // the attention's accesses follow), any other node the factors reshaped to the input's shape.
+    // Reshapes read the factored layout directly so access analysis can follow them; other ops read the traced shape.
     let mut factors: Vec<Option<Var>> = vec![None; body.types.len()];
 
     for (k, (_, perm)) in moved {

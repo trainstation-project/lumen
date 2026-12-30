@@ -1,11 +1,8 @@
-//! Metal fills and iotas: `kernel.metal`'s kernels and their launches.
-
 use crate::codegen::devices::mps::Mps;
 use crate::graph::Primitive::{Full, Iota};
 use crate::runtime::kernel::Launch as _;
 use crate::runtime::kernel::mps::{Grid, MpsLaunch, element_arg, elementwise_grid, u32_arg};
 
-/// The Metal fill and iota kernels of a lone `full` or `iota`.
 pub(crate) struct Factory;
 
 impl crate::codegen::kernel::Kernel for Factory {
@@ -13,7 +10,6 @@ impl crate::codegen::kernel::Kernel for Factory {
     type Buffers = crate::plan::step::mps::Encoding;
     type Config = ();
 
-    /// Launches the fill or iota over the output.
     fn run(
         &self,
         step: &crate::plan::MpsStep,
@@ -26,7 +22,6 @@ impl crate::codegen::kernel::Kernel for Factory {
 
         let out = &step.output.1;
 
-        // The kernel binds the step's inputs, then its output.
         let mut buffers = inputs.to_vec();
         buffers.push(output.cast_const());
 

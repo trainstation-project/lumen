@@ -1,5 +1,3 @@
-"""Pallas-style TPU kernel language: refs, control flow, DMAs and ops traced into a Mosaic kernel."""
-
 from lumen.graph.tracing import prims, tracer
 from lumen.graph.tracing.tracer import TracedTensor
 from lumen.kernels.pallas._C import Kernel
@@ -73,7 +71,6 @@ __all__ = [
 
 
 def _kernel():
-    """The kernel being traced."""
     k = tracer.current_graph()
     if not isinstance(k, Kernel):
         raise RuntimeError("lumen.kernels.pallas ops run inside a kernel (lumen.kernels.pallas.kernel)")
@@ -81,14 +78,12 @@ def _kernel():
 
 
 def _i32(x):
-    """``x`` (an int, or a traced int32 scalar) as a traced int32 scalar."""
     if isinstance(x, TracedTensor):
         return x
     return prims.full((), int(x), "int32")
 
 
 def _like(x, v):
-    """``v`` (a Python scalar, or a value) as a value of ``x``'s type."""
     if isinstance(v, TracedTensor):
         return v
     return prims.full(x.shape, v, x.dtype)
@@ -119,7 +114,6 @@ class VMEM:
     as a ``BlockSpec``'s ``memory_space``, an operand staged in VMEM."""
 
     def __init__(self, shape, dtype):
-        """Records the buffer's shape and dtype."""
         self.shape, self.dtype = tuple(shape), dtype
 
 
@@ -127,7 +121,6 @@ class VMEM_SHARED:
     """A VMEM buffer of ``shape`` and ``dtype`` shared by a SparseCore's subcores."""
 
     def __init__(self, shape, dtype):
-        """Records the buffer's shape and dtype."""
         self.shape, self.dtype = tuple(shape), dtype
 
 
@@ -137,19 +130,14 @@ class SMEM:
     staged in SMEM, its elements read and written one at a time."""
 
     def __init__(self, shape, dtype):
-        """Records the buffer's shape and dtype."""
         self.shape, self.dtype = tuple(shape), dtype
 
 
 class _Semaphores:
-    """DMA semaphores of ``shape`` (one when ``()``), callable to make an array of them."""
-
     def __init__(self, shape=()):
-        """Records the semaphore array's shape."""
         self.shape = tuple(shape)
 
     def __call__(self, shape):
-        """DMA semaphores of ``shape``."""
         return _Semaphores(shape)
 
 
@@ -161,24 +149,17 @@ class SemaphoreType:
 
 
 class _At:
-    """``ref.at``: indexing it gives a window of the ref, or with a ref of offsets, an indexed (gathered) ref."""
-
     def __init__(self, ref):
-        """Wraps ``ref``."""
         self.ref = ref
 
     def __getitem__(self, index):
-        """A window of the ref, or ``_Indexed`` rows when ``index`` is a ref of offsets."""
         if isinstance(index, Ref):
             return _Indexed(self.ref, index)
         return self.ref._window(index)
 
 
 class _Indexed:
-    """Rows of ``ref`` picked by the offsets in ref ``offsets``, for an indirect DMA."""
-
     def __init__(self, ref, offsets):
-        """Records the ref, its offsets ref and their kernel."""
         self.ref, self.offsets, self.kernel = ref, offsets, ref.kernel
 
 
@@ -198,11 +179,9 @@ class Ref:
         self._scalar = self.shape == () and tuple(physical) == (1,)
 
     def __repr__(self):
-        """``Ref(%var, dtype[shape], space)``."""
         return f"Ref(%{self.var}, {self.dtype}{list(self.shape)}, {self.space})"
 
     def _not_an_operand(self, primitive):
-        """Why it is not an operand of ``primitive`` (JAX's message)."""
         shape = ",".join(map(str, self.shape))
         return (
             f"Attempting to pass a Ref <{self.dtype}[{shape}]> to a primitive: {primitive} "
@@ -211,12 +190,10 @@ class Ref:
 
     @property
     def ndim(self):
-        """Number of dimensions."""
         return len(self.shape)
 
     @property
     def at(self):
-        """Windows of the ref: ``ref.at[index]``."""
         return _At(self)
 
     def _window(self, index):
@@ -414,8 +391,6 @@ def sparse_core_kernel(body, *, refs, mesh, scratch=(), name="kernel"):
 
 
 def _alloc(k, s):
-    """A ref of scratch ``s`` (``VMEM``, ``SMEM``, ``SemaphoreType``) of kernel
-    ``k``."""
     if isinstance(s, VMEM):
         return Ref(k, k.vmem(s.dtype, list(s.shape)))
     if isinstance(s, SMEM):
@@ -437,7 +412,6 @@ def when(cond):
     a traced bool scalar) holds (``pl.when``)."""
 
     def decorate(f):
-        """Traces ``f`` under ``cond``: inline when it is a Python bool, else in an ``if`` region."""
         if not isinstance(cond, TracedTensor):
             if cond:
                 f()
@@ -458,7 +432,6 @@ def _flatten(tree):
         leaves = [leaf for ls, _ in parts for leaf in ls]
 
         def rebuild(values):
-            """``tree`` rebuilt from its flattened ``values``."""
             out, at = [], 0
             for ls, r in parts:
                 out.append(r(values[at : at + len(ls)]))
@@ -534,7 +507,6 @@ def scan(f, init, xs=None, length=None):
         length = xs_leaves[0].shape[0]
 
     def body(_, carry):
-        """One iteration: ``f`` on the carry and zero placeholders for ``xs``, which must be empty."""
         x = rebuild([prims.full(v.shape[1:], 0, v.dtype) for v in xs_leaves])
         carry, ys = f(carry, x)
         ys_leaves, _ = _flatten(ys)
@@ -555,7 +527,6 @@ def loop(lower, upper, *, step=1, init_carry=None, unroll=None):
     trip with ``i`` a Python int."""
 
     def decorate(body):
-        """Traces ``body`` in a loop of ``ceil((upper - lower) / step)`` trips, or once each trip unrolled."""
         if unroll is True and all(isinstance(b, int) for b in (lower, upper, step)):
             carry = init_carry
             for i in range(lower, upper, step):
@@ -573,14 +544,10 @@ def loop(lower, upper, *, step=1, init_carry=None, unroll=None):
 
 
 class _Copy:
-    """A DMA from ``src`` to ``dst`` signalling ``sem``, direct or indirect (one side ``_Indexed``)."""
-
     def __init__(self, src, dst, sem):
-        """Records the source, destination and semaphore."""
         self.src, self.dst, self.sem = src, dst, sem
 
     def _issue(self, wait):
-        """Emits the DMA start (or, with ``wait``, its wait)."""
         indexed = [r for r in (self.src, self.dst) if isinstance(r, _Indexed)]
         if not indexed:
             self.src.kernel.dma(self.src.var, self.dst.var, self.sem.var, wait)
@@ -590,11 +557,9 @@ class _Copy:
         self.src.kernel.indirect_dma(src.var, dst.var, rows.offsets.var, self.sem.var, wait)
 
     def start(self):
-        """Starts the copy."""
         self._issue(False)
 
     def wait(self):
-        """Waits for the copy to finish."""
         self._issue(True)
 
 
@@ -620,7 +585,6 @@ def bitcast(x, dtype):
 
 
 def _bits(name, x, y):
-    """Bit op ``name`` of ``x`` and ``y`` (a Python scalar becomes ``x``'s type)."""
     return TracedTensor(x.graph, x.graph.bits(name, [x.var, _like(x, y).var]))
 
 

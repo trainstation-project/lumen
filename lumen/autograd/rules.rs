@@ -2,8 +2,7 @@ use super::build::{Builder, Dims, Error, accum_dtype};
 use crate::graph::{Primitive, Reduction, Var};
 use crate::{DType, Scalar};
 
-/// An operand of a node being transposed: a value of the linear program, whose cotangent is wanted
-/// (JAX's `UndefinedPrimal`), or a known value.
+/// Linear (unknown cotangent, JAX's `UndefinedPrimal`) or known value.
 #[derive(Clone, Copy)]
 pub(crate) enum Operand {
     Linear(Var),
@@ -11,20 +10,17 @@ pub(crate) enum Operand {
 }
 
 impl Operand {
-    /// The operand's value in the graph.
     pub(crate) fn var(self) -> Var {
         match self {
             Operand::Linear(v) | Operand::Value(v) => v,
         }
     }
 
-    /// Whether the operand is linear.
     fn linear(self) -> bool {
         matches!(self, Operand::Linear(_))
     }
 }
 
-/// Whether `p` is linear in all its operands: its JVP is itself on the tangents (zeros for those without one).
 fn is_linear(p: &Primitive) -> bool {
     use Primitive::*;
 
@@ -53,8 +49,6 @@ fn is_linear(p: &Primitive) -> bool {
     )
 }
 
-/// The tangent of `p`'s output `out` given its operands `primals` and their `tangents` (`None` for none), or
-/// `None` when it has none.
 pub(crate) fn jvp(
     b: &mut Builder,
     p: &Primitive,
@@ -77,7 +71,6 @@ pub(crate) fn jvp(
         return b.apply(p.clone(), &filled).map(Some);
     }
 
-    // A sum of one term per operand with a tangent, `rule(t)` for each.
     let mut terms = Vec::new();
     let t = |k: usize| tangents.get(k).copied().flatten();
 
@@ -303,7 +296,7 @@ pub(crate) fn jvp(
     Ok(sum)
 }
 
-/// Where `x` is the max of `x` and `y`: 1; where tied, 0.5 (JAX's balanced share); else 0.
+/// 1 where `x` is the max, 0.5 on ties (JAX's balanced share), else 0.
 fn max_share(b: &mut Builder, x: Var, y: Var) -> Result<Var, Error> {
     let one = b.full_like(x, 1.0)?;
     let half = b.full_like(x, 0.5)?;
@@ -314,7 +307,6 @@ fn max_share(b: &mut Builder, x: Var, y: Var) -> Result<Var, Error> {
     b.select(below, one, tie)
 }
 
-/// Rejects differentiating a collective `name` that combines with `op` other than a sum.
 fn summed(name: &str, op: Reduction) -> Result<(), Error> {
     match op {
         Reduction::Sum => Ok(()),
@@ -325,7 +317,6 @@ fn summed(name: &str, op: Reduction) -> Result<(), Error> {
     }
 }
 
-/// The cotangents of `p`'s operands (`None` for a known one or none) given its output's cotangent `ct`.
 pub(crate) fn transpose(
     b: &mut Builder,
     p: &Primitive,
@@ -423,7 +414,6 @@ pub(crate) fn transpose(
             let x_shape = b.shape(x);
             let mut ct = ct;
 
-            // Zero-pads each dimension back to the operand's size.
             for (d, (&start, &limit)) in start_indices.iter().zip(limit_indices).enumerate() {
                 let mut operands = Vec::new();
 
@@ -645,11 +635,8 @@ pub(crate) fn transpose(
     })
 }
 
-/// A cast's transpose: `ct` cast back to the operand `x`'s dtype. A gradient's dots rounding their accumulator to
-/// the narrower dtype only for this (`x @ w.bfloat16()` with `w` float32: its gradient, its dot's), summed or
-/// transposed, write their accumulator, `x`'s dtype, instead (one rounding fewer, as Megatron-LM accumulates weight
-/// gradients in float32). Not for a dot's own rounding (`x` its tangent): the dot's transpose narrows the cotangent
-/// back as it reads it.
+/// Lets gradient dots keep their wider accumulator (Megatron-LM style) instead of rounding through `ct`,
+/// except on a dot's own tangent where transpose narrows the cotangent back.
 fn cast_transpose(b: &mut Builder, ct: Var, x: Var) -> Result<Var, Error> {
     let dtype = b.dtype(x);
 
@@ -664,7 +651,6 @@ fn cast_transpose(b: &mut Builder, ct: Var, x: Var) -> Result<Var, Error> {
     b.cast(ct, dtype)
 }
 
-/// Whether linear value `v` is a dot's tangent: a `dot_general`, or the sum of one per linear operand.
 fn dot_tangent(b: &Builder, v: Var) -> bool {
     let is_dot = |v: Var| {
         matches!(
@@ -683,8 +669,6 @@ fn dot_tangent(b: &Builder, v: Var) -> bool {
     }
 }
 
-/// `v`, a cast narrower of a `dtype` value (a gradient dot's accumulator), maybe transposed or summed, as that
-/// value instead; `None` if it is not one.
 fn widened(b: &mut Builder, v: Var, dtype: DType) -> Result<Option<Var>, Error> {
     let Some(node) = b.producer(v) else {
         return Ok(None);
@@ -711,8 +695,6 @@ fn widened(b: &mut Builder, v: Var, dtype: DType) -> Result<Option<Var>, Error> 
     })
 }
 
-/// `ct` in `dtype`: the value a widening cast made it from (a narrowing dot's cotangent cast back up), else `ct`
-/// cast to it.
 pub(crate) fn narrowed(b: &mut Builder, ct: Var, dtype: DType) -> Result<Var, Error> {
     if b.dtype(ct) == dtype {
         return Ok(ct);
@@ -728,8 +710,7 @@ pub(crate) fn narrowed(b: &mut Builder, ct: Var, dtype: DType) -> Result<Var, Er
     b.cast(ct, dtype)
 }
 
-/// The cotangent of dot operand `x` (the other `y`) from `ct`, a dot of `ct` and `y` transposed to `x`'s dimensions
-/// (JAX's `_dot_general_transpose_lhs`); `swap` when `x` is the rhs.
+/// JAX's `_dot_general_transpose_lhs`; `swap` when `x` is the rhs.
 pub(crate) fn dot_transpose_lhs(
     b: &mut Builder,
     ct: Var,
@@ -789,7 +770,6 @@ pub(crate) fn dot_transpose_lhs(
     }
 }
 
-/// `take_along_axis`'s transpose: `ct` scatter-added into a flattened `x` at each index's row-major offset.
 fn take_along_axis_transpose(
     b: &mut Builder,
     ct: Var,

@@ -1,10 +1,4 @@
-// Flash attention backward templates: a key-block kernel computing dK and dV (and optionally dQ atomically)
-// and a query-block kernel computing dQ.
-
-/// Computes dK and dV for key block `BLOCK_ID_N` of BLOCK_SIZE_N (ATTN_BQ) keys of head `BLOCK_ID_H` of batch
-/// `BLOCK_ID_B`, streaming BLOCK_SIZE_M queries at a time.
-/// Recomputes probabilities from `lse`; `delta` holds the per-query rowsum of dO * O.
-/// With `DQ`, also adds each block's dS * K into `dq` with float atomics, so `dq` must start zeroed.
+/// With `DQ`, adds `dS * K` atomically into `dq` (must start zeroed).
 template <typename T,
           uint D,
           uint DV,
@@ -46,7 +40,6 @@ inline void flash_attention_dkdv(device const T *q,
                                  Score score,
                                  Drop drop = Drop()) {
     constexpr uint BLOCK_SIZE_N = ATTN_BQ;
-    // The flat batch index, as dropout's stream and the log-sum-exp's row count it.
     const uint bh = BLOCK_ID_B * NUM_BLOCKS_H + BLOCK_ID_H;
     q += ix.q(BLOCK_ID_B, BLOCK_ID_H);
     k += ix.k(BLOCK_ID_B, BLOCK_ID_H);
@@ -59,9 +52,7 @@ inline void flash_attention_dkdv(device const T *q,
     const uint fr = frag_row(lane), fc = frag_col(lane);
     const uint row = BLOCK_ID_N * BLOCK_SIZE_N + sg * ATTN_ROWS + fr;
     const bool in_rows = row < sk;
-    // The padded row lengths of the query, output-gradient and key tiles.
     constexpr uint LQ = D + ATTN_PAD(T), LG = DV + ATTN_PAD(T), LK = D + ATTN_PAD(T);
-    // The dQ path keeps this block's keys in threadgroup memory for the dS * K product.
     if constexpr (DQ) {
         dq += ix.dq(BLOCK_ID_B, BLOCK_ID_H);
         load_tile<T, BLOCK_SIZE_N, D, LK, Ix::K_ROW, Ix::K_COL>(ks, k, BLOCK_ID_N * BLOCK_SIZE_N, sk, t);
@@ -170,9 +161,6 @@ inline void flash_attention_dkdv(device const T *q,
     }
 }
 
-/// Computes dQ for query block `BLOCK_ID_M` of BLOCK_SIZE_M (ATTN_BQ) queries of head `BLOCK_ID_H` of batch
-/// `BLOCK_ID_B`, streaming BLOCK_SIZE_N keys at a time.
-/// Recomputes probabilities from `lse`; `delta` holds the per-query rowsum of dO * O.
 template <typename T,
           uint D,
           uint DV,
@@ -206,7 +194,6 @@ inline void flash_attention_dq(device const T *q,
                                Score score,
                                Drop drop = Drop()) {
     constexpr uint BLOCK_SIZE_M = ATTN_BQ;
-    // The flat batch index, as dropout's stream and the log-sum-exp's row count it.
     const uint bh = BLOCK_ID_B * NUM_BLOCKS_H + BLOCK_ID_H;
     q += ix.q(BLOCK_ID_B, BLOCK_ID_H);
     k += ix.k(BLOCK_ID_B, BLOCK_ID_H);
@@ -238,7 +225,6 @@ inline void flash_attention_dq(device const T *q,
         long hi = long(min(BLOCK_ID_M * BLOCK_SIZE_M + BLOCK_SIZE_M, sq)) + long(offset);
         last = uint(clamp(hi, 0l, long(sk)));
     }
-    // The key and value tiles' padded row lengths.
     constexpr uint LK = D + ATTN_PAD(T), LV = DV + ATTN_PAD(T);
     for (uint k0 = 0; k0 < last; k0 += BLOCK_SIZE_N) {
         threadgroup_barrier(mem_flags::mem_threadgroup);

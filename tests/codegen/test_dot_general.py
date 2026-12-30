@@ -1,5 +1,3 @@
-"""Tests of matmul kernels: dots against numpy in every layout, vector dots, folded batches, tiles and tuning."""
-
 import numpy as np
 import pytest
 from helpers import CPU, MPS, TPU, TRITON_CUDA, floats, placed
@@ -28,9 +26,6 @@ from lumen.profiler import ProfilerActivity, profile
     ],
 )
 def test_dots_agree_with_numpy(device, lhs, rhs, dtype, transposed, output):
-    """A dot, in float32 on the operands as placed, within its operands'
-    dtype's precision of its largest output (float32's when it writes
-    float32)."""
     x, w = placed(lhs, dtype, device), placed(rhs, dtype, device, seed=1)
     out = output or dtype
     y = lumen.compile(lambda x, w: F.matmul(x, w.t() if transposed else w, "float32", out))(x, w)
@@ -45,9 +40,6 @@ def test_dots_agree_with_numpy(device, lhs, rhs, dtype, transposed, output):
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA, TPU], indirect=True)
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
 def test_a_dot_of_two_vectors_is_a_product_and_a_sum(device, dtype):
-    """``rowsum(dO * O)`` as attention's backward traces it, a dot with no
-    free dimensions: dot strength reduction's product and row sum, in
-    float32."""
     x, y = placed([2, 8, 1024, 128], dtype, device), placed([2, 8, 1024, 128], dtype, device, seed=1)
     out = lumen.compile(lambda x, y: F.einsum("bhsd,bhsd->bhs", x, y, accum_dtype="float32", output_dtype=x.dtype))(
         x, y
@@ -60,10 +52,6 @@ def test_a_dot_of_two_vectors_is_a_product_and_a_sum(device, dtype):
 @pytest.mark.parametrize("device", [CPU, MPS, TPU, TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
 def test_a_dot_batched_over_split_dimensions_agrees_with_numpy(device, dtype):
-    """Attention's scores written out, ``q [B, S, H, D] . k [B, S, H, D]``
-    batched over B and H (a sequence apart) and contracting D: the matmul
-    kernels read each operand in its own layout, transposed first where they
-    can't."""
     q, k = placed([2, 64, 4, 32], dtype, device), placed([2, 96, 4, 32], dtype, device, seed=1)
     dims = (((3,), (3,)), ((0, 2), (0, 2)))
     out = lumen.compile(lambda q, k: prims.dot_general(q, k, dims, "float32").to(dtype=dtype))(q, k)
@@ -73,10 +61,6 @@ def test_a_dot_batched_over_split_dimensions_agrees_with_numpy(device, dtype):
 
 
 def test_matmul_folds_a_batch_times_a_matrix():
-    """A batch times a matrix (``x @ w``, a weight) is one matmul of the
-    batch's rows, as torch folds it: the matrix read as it is, never
-    broadcast over the batch (a copy); its gradient one matmul too, not a
-    sum of the batch's."""
     m = lambda *s: lumen.empty(list(s), device="meta")  # noqa: E731
     g = lumen.make_graph(lambda x, w: F.matmul(x, w, "float32", x.dtype))(m(2, 3, 4), m(4, 5))
     assert "broadcast_in_dim" not in str(g) and "f32[6,5] = dot_general" in str(g), g
@@ -87,13 +71,6 @@ def test_matmul_folds_a_batch_times_a_matrix():
 @pytest.mark.mps
 @pytest.mark.parametrize("m, tiles", [(64, "mid"), (192, "mid"), (16, "small"), (256, "large")])
 def test_matmul_tiles_fit_its_rows(m, tiles):
-    """Untuned (``autotune`` off), a float matmul runs on 128x64 tiles; on
-    64x64 ones where M leaves 33 to 64 rows of a last one (M of 64, 192:
-    half a large tile idle, the 32x32 tiles reading the operands twice as
-    often); on 32x32 where it leaves 32 or fewer (or the large tiles are too
-    few to fill the GPU). With an epilogue too (its kernel's ``_mid``,
-    ``_small`` variant). Tuned, it runs on whichever tile was fastest. The
-    results NumPy's either way."""
     rng = np.random.default_rng(0)
     k, n = 256, 2048
     try:
@@ -106,11 +83,9 @@ def test_matmul_tiles_fit_its_rows(m, tiles):
     product = lumen.to_numpy(a.to(dtype="float32")).astype(np.float64) @ lumen.to_numpy(b.to(dtype="float32"))
 
     def plain(a, b):
-        """float32 matmul."""
         return F.matmul(a, b, "float32", "float32")
 
     def fused(a, b):
-        """relu of the float32 matmul."""
         return F.relu(plain(a, b))
 
     for tuned in (False, True):
@@ -144,12 +119,6 @@ def test_matmul_tiles_fit_its_rows(m, tiles):
     ],
 )
 def test_cuda_gemm_matches_numpy_in_every_layout(dtype, output, lhs_k, rhs_k, batch, m, k, n):
-    """On the CUDA backend (CuTe DSL), a matmul of float16 or bfloat16 runs on the Ampere GEMM, accumulating in
-    float32: either operand may be transposed (contracting its first dimension rather than its last, or its last rather
-    than its first), tiles may be left partial at the edges (200 x 136 of 128-wide tiles), it may be batched, and it
-    may write float32. Extents need not be multiples of 8: each tensor moves by the widest vector its extents allow (8
-    or 4 bytes for 100 x 30 x 50, one element for 13 x 7 x 9). Each matches NumPy within its output dtype's
-    rounding."""
     rng = np.random.default_rng(0)
     lead = () if batch is None else (batch,)
     shapes = (lead + ((m, k) if lhs_k == 1 else (k, m)), lead + ((k, n) if rhs_k == 0 else (n, k)))
@@ -172,8 +141,6 @@ def test_cuda_gemm_matches_numpy_in_every_layout(dtype, output, lhs_k, rhs_k, ba
 @pytest.mark.cuda
 @pytest.mark.parametrize("m, k, n", [(128, 4096, 4096), (1024, 1024, 1024)])
 def test_cuda_gemm_autotunes_its_tile(m, k, n, capfd):
-    """With autotuning on, a CUDA matmul of at least 1024^3 multiply-adds times every GEMM tile candidate and runs the
-    fastest, still matching NumPy (a short output, where small tiles win, and a square one)."""
     rng = np.random.default_rng(0)
     try:
         a, b = (
@@ -194,7 +161,6 @@ def test_cuda_gemm_autotunes_its_tile(m, k, n, capfd):
 
 
 def _bf16_operands(shapes):
-    """bfloat16 CUDA operands of `shapes`, standard normal, and their float64 copies (skips without CUDA)."""
     rng = np.random.default_rng(0)
     try:
         tensors = [
@@ -214,9 +180,6 @@ def _bf16_operands(shapes):
     ids=["aligned", "partial", "partial n and k", "batched", "unaligned"],
 )
 def test_cuda_gemm_runs_every_candidate(config, lhs_k, rhs_k, batch, m, k, n):
-    """Forced by ``lumen.autotune.use``, each of the CUDA GEMM's autotuning candidates matches NumPy, in every
-    layout: on a shape every tile divides, one none does (partial tiles, a partial last k-tile), one only m's tiles
-    divide (each dim's bounds checks apart), batched, and one of extents no multiple of 8 (narrower copies)."""
     lead = () if batch is None else (batch,)
     shapes = (lead + ((m, k) if lhs_k == 1 else (k, m)), lead + ((k, n) if rhs_k == 0 else (n, k)))
     (a, b), (x, y) = _bf16_operands(shapes)
@@ -239,14 +202,10 @@ def test_cuda_gemm_runs_every_candidate(config, lhs_k, rhs_k, batch, m, k, n):
 
 @pytest.mark.cuda
 def test_cuda_gemm_runs_a_forced_config(capfd):
-    """A ``lumen.autotune.use`` config is what the GEMM runs: one too big for shared memory (128 x 256 x 64 at 5
-    stages) fails to compile inside the block and the program runs again once it exits; and with autotuning on,
-    a forced config's matmul is not timed."""
     (a, b), (x, y) = _bf16_operands(((1024, 1024), (1024, 1024)))
     dims = (((1,), (0,)), ((), ()))
 
     def f(a, b):
-        """float32 matmul."""
         return prims.dot_general(a, b, dims, "float32")
 
     with lumen.autotune.use(lumen.autotune.CudaGemmConfig(128, 256, 64, 8, stages=5)):
@@ -269,14 +228,6 @@ def test_cuda_gemm_runs_a_forced_config(capfd):
 @pytest.mark.parametrize("lhs_k, rhs_k", [(1, 0), (1, 1), (0, 0), (0, 1)])
 @pytest.mark.parametrize("m, k, n", [(512, 256, 512), (300, 200, 260), (5, 4096, 1000), (1, 4096, 4096)])
 def test_tuned_matmul_matches_numpy_in_every_layout(device, dtype, lhs_k, rhs_k, m, k, n):
-    """Tuned, a float matmul of 64K or more outputs, or of a few rows,
-    runs on whichever candidate was fastest: lumen's simdgroup kernels,
-    where Metal Performance Primitives compile ``matmul_mpp``, and for a
-    few rows ``matmul_skinny``. Either operand may be transposed
-    (contracting its first dimension rather than its last, or its last
-    rather than its first), tiles may be left partial at the edges (300 x
-    260 of 64-wide tiles, 5 rows of 8-row ones), and the result may round
-    to bfloat16. Each matches NumPy, on CUDA (Triton's GEMM) too."""
     rng = np.random.default_rng(0)
     shapes = ((m, k) if lhs_k == 1 else (k, m), (k, n) if rhs_k == 0 else (n, k))
     try:
@@ -296,8 +247,6 @@ def test_tuned_matmul_matches_numpy_in_every_layout(device, dtype, lhs_k, rhs_k,
 @pytest.mark.parametrize("lhs_k, rhs_k", [(1, 0), (1, 1), (0, 0), (0, 1)])
 @pytest.mark.parametrize("m, k, n", [(256, 256, 512), (200, 72, 136)])
 def test_triton_gemm_runs_every_candidate(config, lhs_k, rhs_k, m, k, n):
-    """Forced by ``lumen.autotune.use``, each of the Triton GEMM's autotuning candidates matches NumPy, in every
-    layout, on a shape every tile divides and one none does."""
     shapes = ((m, k) if lhs_k == 1 else (k, m), (k, n) if rhs_k == 0 else (n, k))
     (a, b), (x, y) = _bf16_operands(shapes)
     want = (x if lhs_k == 1 else x.T) @ (y if rhs_k == 0 else y.T)
@@ -324,8 +273,6 @@ MPS_GEMM_CANDIDATES = lumen.autotune.MpsGemmConfig.candidates() if lumen.autotun
 @pytest.mark.mps
 @pytest.mark.parametrize("config", MPS_GEMM_CANDIDATES, ids=repr)
 def test_mps_gemm_runs_every_candidate(config):
-    """Forced by ``lumen.autotune.use``, each of the Metal GEMM's autotuning candidates matches NumPy on the bfloat16
-    matmuls its algorithm runs (``MPS_GEMM_SHAPES``)."""
     rng = np.random.default_rng(0)
     for m, k, n, rhs_k in MPS_GEMM_SHAPES[config.algorithm]:
         try:

@@ -1,6 +1,3 @@
-//! Triton reductions: a fused reduction (sum or max, optionally split across programs), cumulative sums,
-//! and the tiles and combines they share.
-
 use std::fmt::Write;
 
 use indoc::formatdoc;
@@ -14,32 +11,22 @@ use crate::codegen::store::triton::gather_index;
 use crate::graph::{Graph, Node, Primitive};
 use crate::tensor::contiguous_strides;
 
-/// Most lanes per output when the reduced axis is innermost.
 const ROW_LANES: usize = 256;
-/// Most lanes per output for a split reduction over the innermost axis.
 const SPLIT_ROW_LANES: usize = 512;
-/// Most lanes per output when the reduced axis is strided (outputs are contiguous instead).
 const COLUMN_LANES: usize = 16;
-/// Reductions with fewer outputs than this are split across programs to fill the GPU.
 const SPLIT_BELOW: usize = 1024;
-/// Reduced elements each split aims to cover.
 const SPLIT_SPAN: usize = 8192;
-/// Upper bound on splits per output.
 const MOST_SPLITS: usize = 512;
 
-/// A generated reduction kernel and its launch shape.
 pub(crate) struct Reduction {
     pub name: String,
     pub source: String,
-    /// Reduced elements each output processes per loop iteration.
     pub lanes: usize,
-    /// Programs per output; above 1 the kernel writes partials and `NAME_final` combines them.
+    /// Above 1, writes partials and `NAME_final` combines them.
     pub splits: usize,
 }
 
-/// Programs `root`'s reduction is cut into: above 1 its kernel writes a partial per program and `NAME_final`
-/// combines them. Reductions with few outputs are split so the whole GPU has work. The plan sizes the scratch
-/// those partials need (`codegen::devices::triton::scratch_bytes`), so both read the split count from here.
+/// Must match `codegen::devices::triton::scratch_bytes`.
 pub(crate) fn splits_for(body: &Graph, root: &Node) -> usize {
     let axes = match &root.primitive {
         Primitive::ReduceSum { axes, .. } | Primitive::ReduceMax { axes } => axes,
@@ -55,14 +42,9 @@ pub(crate) fn splits_for(body: &Graph, root: &Node) -> usize {
     }
 }
 
-/// Triton reductions: one kernel a fusion, small output counts splitting the reduced axis across programs
-/// and a `NAME_final` kernel combining their partials.
 impl ReductionCodegen for Triton {
-    /// The kernel with its launch shape.
     type Code = Reduction;
 
-    /// Generates a kernel reducing `root`'s operand (computed by the prologue part of `body`) and applying
-    /// the rest of `body` to the result. Small output counts split the reduced axis across programs.
     fn reduction(body: &Graph, by_value: &[bool], root: &Node) -> Result<Reduction, String> {
         let x = body.type_of(root.inputs[0]);
         let a = body.type_of(root.output).dtype;
@@ -74,7 +56,6 @@ impl ReductionCodegen for Triton {
             p => unreachable!("{p} is not a reduction"),
         };
 
-        // Flat offsets split into a kept part (`o`) and a reduced part (`r`), summed to address the input.
         let strides = contiguous_strides(&x.shape);
         let kept: Vec<usize> = (0..x.shape.len()).filter(|d| !axes.contains(d)).collect();
         let mut reduced = axes.clone();
@@ -87,8 +68,6 @@ impl ReductionCodegen for Triton {
 
         let tile = Tile::new(&x.shape, |d| axes.contains(&d), count, splits > 1);
 
-        // Offsets of the kept and reduced parts: an expression in `o` or `r` of its shape, or, of one element,
-        // `o` or `r` itself, 0 wherever it is read.
         let at = |idx: &str, ds: &[usize]| match gather_index(idx, &shape(ds), &stride(ds)).as_str()
         {
             "0" => idx.to_string(),
@@ -105,8 +84,6 @@ impl ReductionCodegen for Triton {
             false => format!("{element}.to({acc})"),
         };
 
-        // Values the prologue computes that other kernels read too (hosted, as MPS writes them) are
-        // written where it reads each element, once (by whichever split covers it).
         let extras = body.outputs().len() - 1;
 
         for (k, &v) in body.outputs()[1..].iter().enumerate() {
@@ -122,7 +99,6 @@ impl ReductionCodegen for Triton {
         }
 
         let outs: Vec<String> = (1..=extras).map(|k| format!("out{k}")).collect();
-        // The epilogue starts with the reduced value bound at output index `o`.
         let mut epilogue = Emitter::new(body, by_value);
         epilogue.locals = prologue.locals;
 
@@ -149,10 +125,9 @@ impl ReductionCodegen for Triton {
         );
 
         let (lines, tail) = (indented(&prologue.lines), &epilogue.lines);
-        // Each split covers a whole number of lane-sized chunks.
         let per = count.div_ceil(splits).div_ceil(lanes) * lanes;
 
-        // Split programs are numbered split-major: `s` picks the split, the remainder the output block.
+        // Split-major numbering: `s` picks the split, remainder picks the output block.
         let (block, range, finish) = match splits {
             1 => (
                 "tl.program_id(0)".to_string(),
@@ -167,7 +142,6 @@ impl ReductionCodegen for Triton {
         };
 
         let block = block.replace("{outputs}", &outputs);
-        // A split's first pass stores only the extras (`STORE` stays unused), the second the result.
         let extra = (extras > 0).then(|| outs.join(",\n    "));
         let kernel_params = params(by_value, extra.as_deref(), 1 + extras);
 
@@ -196,7 +170,6 @@ impl ReductionCodegen for Triton {
             {finish}"
         );
 
-        // Second pass: each program combines the partials of its outputs, padded to a power of two.
         if splits > 1 {
             let parts = splits.next_power_of_two();
 
@@ -238,15 +211,9 @@ impl ReductionCodegen for Triton {
     }
 }
 
-/// Most rows of a split-K combine's block.
 const COMBINE_ROWS: usize = 32;
-
-/// Columns of a split-K combine's block.
 const COMBINE_COLUMNS: usize = 128;
 
-/// A split-K combine's sum (`root`'s, of `[chunks, ..]` products) viewed as the `[rows, columns]` product the
-/// unsplit GEMM's epilogue sees, and the `[rows, columns]` block each program sums: as many rows as the product
-/// has up to `COMBINE_ROWS`, so a decode step's single row runs its epilogue once, not for masked rows too.
 fn combine_shape(body: &Graph, root: &Node) -> ([usize; 2], [usize; 2]) {
     let shape = &body.type_of(root.output).shape;
     let cols = shape.last().copied().unwrap_or(1);
@@ -255,15 +222,12 @@ fn combine_shape(body: &Graph, root: &Node) -> ([usize; 2], [usize; 2]) {
     ([rows, cols], block)
 }
 
-/// Programs a split-K combine (`kinds::combine_root`) launches: one per block of its product.
 pub(crate) fn combine_blocks(body: &Graph, root: &Node) -> usize {
     let ([rows, cols], [block_m, block_n]) = combine_shape(body, root);
     rows.div_ceil(block_m) * cols.div_ceil(block_n)
 }
 
-/// Generates a split-K combine (`kinds::combine_root`): each program sums one block of the product over its K
-/// chunks, in chunk order (deterministic), then runs the epilogue the unsplit GEMM would (`Product::stores`):
-/// the rounding cast, column regions (a merged projection's members), pair swaps, its outputs.
+/// Sums K chunks in order for determinism, then runs the GEMM epilogue (`Product::stores`).
 pub(crate) fn split_k_combine(
     body: &Graph,
     by_value: &[bool],
@@ -308,7 +272,6 @@ pub(crate) fn split_k_combine(
         expanded: None,
     };
 
-    // The fusion's first output through `STORE`, the others through their own.
     let store = |o: usize, index: &str, value: &str, mask: &str| match o {
         0 => format!("STORE(out, {index}, {value}, {mask})"),
         o => format!("STORE{o}(out{o}, {index}, {value}, {mask})"),
@@ -348,15 +311,13 @@ pub(crate) fn split_k_combine(
     })
 }
 
-/// 2-D tile a reduction or scan program works on: outputs along one axis, reduced lanes along the other.
 pub(crate) struct Tile {
     pub(crate) lanes: usize,
-    /// Outputs index rows and lanes index columns (the reduced axis is innermost in memory).
+    /// True when the reduced axis is innermost (outputs index rows, lanes index columns).
     pub(crate) rows: bool,
 }
 
 impl Tile {
-    /// Tile for `count` reduced elements; lanes are the next power of two capped per orientation.
     pub(crate) fn new(
         shape: &[usize],
         reduced: impl Fn(usize) -> bool,
@@ -378,12 +339,10 @@ impl Tile {
         }
     }
 
-    /// Triton expression for the number of outputs per program.
     pub(crate) fn outputs(&self) -> String {
         format!("BLOCK_SIZE // {}", self.lanes)
     }
 
-    /// Triton shape of the tile.
     pub(crate) fn shape(&self) -> String {
         match self.rows {
             true => format!("[{}, {}]", self.outputs(), self.lanes),
@@ -391,12 +350,10 @@ impl Tile {
         }
     }
 
-    /// Tile axis the lanes run along.
     pub(crate) fn axis(&self) -> usize {
         if self.rows { 1 } else { 0 }
     }
 
-    /// Broadcasts an outputs vector and a lanes vector to the tile and combines them with `op`.
     pub(crate) fn join(&self, outer: &str, inner: &str, op: &str) -> String {
         match self.rows {
             true => format!("{outer}[:, None] {op} {inner}[None, :]"),
@@ -405,7 +362,6 @@ impl Tile {
     }
 }
 
-/// Combine expression of `a` and `b` for a sum or a max; bool max is `or`, float max propagates NaN.
 pub(crate) fn combine(sum: bool, dtype: DType) -> &'static str {
     match (sum, dtype) {
         (true, _) => "a + b",
@@ -415,9 +371,6 @@ pub(crate) fn combine(sum: bool, dtype: DType) -> &'static str {
     }
 }
 
-/// Expression reducing `x` along `axis` for a sum or a max accumulating in `dtype`: `tl.sum` (in
-/// `dtype`) or `tl.max`, or `tl.reduce` with `combine` where those differ from the reduction (a float
-/// max propagates NaN, a bool max is `or`).
 pub(crate) fn reduce_along(x: &str, axis: usize, sum: bool, dtype: DType, combine: &str) -> String {
     let t = triton_type(dtype).expect("a Triton dtype");
 
@@ -428,7 +381,6 @@ pub(crate) fn reduce_along(x: &str, axis: usize, sum: bool, dtype: DType, combin
     }
 }
 
-/// Identity of max for `dtype`: `-inf` for floats, the minimum for signed ints, 0 otherwise.
 pub(crate) fn lowest(dtype: DType) -> String {
     match dtype {
         d if d.is_float() => "float(\"-inf\")".into(),

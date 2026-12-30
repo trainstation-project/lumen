@@ -7,13 +7,11 @@ use crate::graph::Primitive;
 use crate::graph::tracing::prims;
 use crate::graph::tracing::trace::tensor::{T, TracedTensor, names, placement, shape};
 
-/// A start of a dynamic slice: a constant or a 0-d traced integer read when it runs.
 pub(crate) enum Start {
     Int(usize),
     Tensor(Py<TracedTensor>),
 }
 
-/// A view's op: how it is derived from its base.
 pub(crate) enum ViewOp {
     Reshape(Vec<usize>),
     Permute(Vec<usize>),
@@ -22,7 +20,6 @@ pub(crate) enum ViewOp {
 }
 
 impl Start {
-    /// The start as `prims.dynamic_slice` takes it.
     fn object<'py>(&self, py: Python<'py>) -> PyResult<Any<'py>> {
         match self {
             Start::Int(i) => Ok(i.into_pyobject(py)?.into_any()),
@@ -32,7 +29,6 @@ impl Start {
 }
 
 impl ViewOp {
-    /// A copy of the op.
     pub(crate) fn clone_ref(&self, py: Python<'_>) -> Self {
         let starts = |s: &[Start]| {
             s.iter()
@@ -51,7 +47,6 @@ impl ViewOp {
         }
     }
 
-    /// Whether `other` is the same op (traced starts by identity).
     pub(crate) fn same(&self, other: &ViewOp) -> bool {
         let start = |a: &Start, b: &Start| match (a, b) {
             (Start::Int(x), Start::Int(y)) => x == y,
@@ -71,7 +66,6 @@ impl ViewOp {
         }
     }
 
-    /// `x` through the op.
     fn apply<'py>(&self, x: &T<'py>) -> PyResult<T<'py>> {
         let py = x.py();
 
@@ -95,7 +89,6 @@ impl ViewOp {
         }
     }
 
-    /// The starts of the part of a tensor the op takes, for writing it back (`dynamic_update_slice`).
     fn starts<'py>(&self, py: Python<'py>) -> PyResult<Any<'py>> {
         match self {
             ViewOp::Slice(s, _) => Ok(PyTuple::new(py, s)?.into_any()),
@@ -111,7 +104,6 @@ impl ViewOp {
     }
 }
 
-/// `x` reshaped to `shape`.
 pub(crate) fn reshaped<'py>(x: &T<'py>, shape: &[usize]) -> PyResult<T<'py>> {
     emit(
         x.py(),
@@ -122,7 +114,6 @@ pub(crate) fn reshaped<'py>(x: &T<'py>, shape: &[usize]) -> PyResult<T<'py>> {
     )
 }
 
-/// `x` with result dimension `i` taken from dimension `permutation[i]`.
 pub(crate) fn transposed<'py>(x: &T<'py>, permutation: &[usize]) -> PyResult<T<'py>> {
     emit(
         x.py(),
@@ -133,7 +124,6 @@ pub(crate) fn transposed<'py>(x: &T<'py>, permutation: &[usize]) -> PyResult<T<'
     )
 }
 
-/// The block `[starts, limits)` of `x`.
 fn sliced<'py>(x: &T<'py>, starts: &[usize], limits: &[usize]) -> PyResult<T<'py>> {
     let p = Primitive::Slice {
         start_indices: starts.to_vec(),
@@ -144,17 +134,14 @@ fn sliced<'py>(x: &T<'py>, starts: &[usize], limits: &[usize]) -> PyResult<T<'py
     emit(x.py(), p, &[x])
 }
 
-/// Its base, None if it is not a view.
 pub(crate) fn base<'py>(t: &T<'py>) -> Option<T<'py>> {
     t.borrow().base.as_ref().map(|b| b.bind(t.py()).clone())
 }
 
-/// Its view ops.
 fn ops_of(t: &T<'_>) -> Vec<ViewOp> {
     t.borrow().ops.iter().map(|o| o.clone_ref(t.py())).collect()
 }
 
-/// The view `ops` derive from `base`'s current value.
 pub(crate) fn derive<'py>(base: &T<'py>, ops: &[ViewOp]) -> PyResult<T<'py>> {
     let mut x = base.clone();
 
@@ -165,8 +152,6 @@ pub(crate) fn derive<'py>(base: &T<'py>, ops: &[ViewOp]) -> PyResult<T<'py>> {
     Ok(x)
 }
 
-/// `x` with the part `ops` derive from it replaced by `value`: a reshape's back, a permute's inverse, a slice's
-/// written at its start (`dynamic_update_slice`).
 pub(crate) fn scatter<'py>(x: &T<'py>, ops: &[ViewOp], value: &T<'py>) -> PyResult<T<'py>> {
     let py = x.py();
 
@@ -190,8 +175,6 @@ pub(crate) fn scatter<'py>(x: &T<'py>, ops: &[ViewOp], value: &T<'py>) -> PyResu
     }
 }
 
-/// `out`, `op` of `x`, as a view of `x`'s base: it reads the base's assignments (`copy_`), and its own reach the
-/// base.
 pub(crate) fn view<'py>(x: &T<'py>, out: T<'py>, op: ViewOp) -> PyResult<T<'py>> {
     let b = base(x).unwrap_or_else(|| x.clone());
     let mut ops = ops_of(x);
@@ -208,8 +191,6 @@ pub(crate) fn view<'py>(x: &T<'py>, out: T<'py>, op: ViewOp) -> PyResult<T<'py>>
     Ok(out)
 }
 
-/// A view of traced `x` named `names` and placed by `placement` as a tensor of global `shape`, unchecked: metadata
-/// alone, no op.
 pub(crate) fn view_as<'py>(
     x: &T<'py>,
     names: Any<'py>,
@@ -243,7 +224,6 @@ pub(crate) fn view_as<'py>(
     Ok(out)
 }
 
-/// Traced `x` named `names` (unchecked), with no op: `x` itself if it has them, else a view of `x`.
 pub(crate) fn renamed<'py>(x: &T<'py>, names: Any<'py>) -> PyResult<T<'py>> {
     if self::names(x).eq(&names)? {
         return Ok(x.clone());
@@ -252,7 +232,6 @@ pub(crate) fn renamed<'py>(x: &T<'py>, names: Any<'py>) -> PyResult<T<'py>> {
     view_as(x, names, placement(x), shape(x))
 }
 
-/// `out`, the result of an op on traced `x` (`x` itself when the op changed nothing), named `names`.
 pub(crate) fn with_names<'py>(
     out: T<'py>,
     names: Any<'py>,
@@ -268,14 +247,12 @@ pub(crate) fn with_names<'py>(
     Ok(out)
 }
 
-/// The contiguous strides of `shape`.
 fn contiguous(shape: &[usize]) -> Vec<usize> {
     (0..shape.len())
         .map(|d| shape[d + 1..].iter().product())
         .collect()
 }
 
-/// `x`'s strides as torch's view of its base (contiguous) would have them: its ops' strides from the base's.
 fn strides(x: &T<'_>) -> Vec<usize> {
     let b = base(x).unwrap_or_else(|| x.clone());
     let mut shape = self::shape(&b);
@@ -300,8 +277,6 @@ fn strides(x: &T<'_>) -> Vec<usize> {
     strides
 }
 
-/// The strides of a view of `new_shape` of a tensor of `shape` at `strides`, or None if there is none (torch:
-/// `computeStride`).
 pub(crate) fn reshape_strides(
     shape: &[usize],
     strides: &[usize],
@@ -342,15 +317,12 @@ pub(crate) fn reshape_strides(
     (view_d == -1).then_some(new_strides)
 }
 
-/// `dim` (a position in `[-ndim, ndim)` or an axis name of `names`) as a nonnegative dimension (`names.axis`).
 pub(crate) fn dim(dim: &Any<'_>, ndim: usize, names: &Any<'_>) -> PyResult<usize> {
     names_module(dim.py())?
         .call_method1("axis", (dim, ndim, names))?
         .extract()
 }
 
-/// A `dim=` argument (None, an int or a name, or a sequence of them) as a sorted list; None or `()` means every
-/// dimension.
 pub(crate) fn dims(d: &Any<'_>, ndim: usize, names: &Any<'_>) -> PyResult<Vec<usize>> {
     if d.is_none() || d.eq(PyTuple::empty(d.py()))? {
         return Ok((0..ndim).collect());
@@ -375,7 +347,6 @@ pub(crate) fn dims(d: &Any<'_>, ndim: usize, names: &Any<'_>) -> PyResult<Vec<us
     Ok(out)
 }
 
-/// `*sizes` or a single sequence of sizes, as `reshape` and friends take.
 pub(crate) fn sizes<'py>(args: &Bound<'py, PyTuple>) -> PyResult<Bound<'py, PyTuple>> {
     if args.len() == 1 && !args.get_item(0)?.is_instance_of::<PyInt>() {
         let items = args
@@ -388,7 +359,6 @@ pub(crate) fn sizes<'py>(args: &Bound<'py, PyTuple>) -> PyResult<Bound<'py, PyTu
     Ok(args.clone())
 }
 
-/// `x` reshaped to `new` (one `-1` inferred), a view of it when torch's strides allow one.
 pub(crate) fn reshape<'py>(x: &T<'py>, mut new: Vec<i64>) -> PyResult<T<'py>> {
     let own = shape(x);
     let numel = own.iter().product::<usize>() as i64;
@@ -434,12 +404,10 @@ pub(crate) fn reshape<'py>(x: &T<'py>, mut new: Vec<i64>) -> PyResult<T<'py>> {
     }
 }
 
-/// `x` reshaped to `shape` (no `-1`).
 fn reshape_to<'py>(x: &T<'py>, shape: &[usize]) -> PyResult<T<'py>> {
     reshape(x, shape.iter().map(|&n| n as i64).collect())
 }
 
-/// Dimensions `start..=end` of `x` merged into one.
 pub(crate) fn flatten<'py>(x: &T<'py>, start: &Any<'py>, end: &Any<'py>) -> PyResult<T<'py>> {
     if start.is_instance_of::<PyList>() || start.is_instance_of::<PyTuple>() {
         return merge(x, start, end);
@@ -464,7 +432,6 @@ pub(crate) fn flatten<'py>(x: &T<'py>, start: &Any<'py>, end: &Any<'py>) -> PyRe
     reshape(x, new)
 }
 
-/// Named `flatten`: `axes` (names) merged into one axis named `into`, where the first of them stored is.
 pub(crate) fn merge<'py>(x: &T<'py>, axes: &Any<'py>, into: &Any<'py>) -> PyResult<T<'py>> {
     let py = x.py();
     let names_mod = names_module(py)?;
@@ -494,7 +461,7 @@ pub(crate) fn merge<'py>(x: &T<'py>, axes: &Any<'py>, into: &Any<'py>) -> PyResu
     let into: String = into.extract()?;
     let position = |n: &String| own.iter().position(|m| m == n).expect("a checked name");
 
-    // The merged group goes where its first stored axis is, so an adjacent group needs no transpose.
+    // Keep at its first stored axis so adjacent groups avoid a transpose.
     let at = axes.iter().map(position).min().expect("an axis");
     let before: Vec<&String> = own[..at].iter().filter(|n| !axes.contains(n)).collect();
     let after: Vec<&String> = own[at..].iter().filter(|n| !axes.contains(n)).collect();
@@ -530,7 +497,6 @@ pub(crate) fn merge<'py>(x: &T<'py>, axes: &Any<'py>, into: &Any<'py>) -> PyResu
     with_names(reshape_to(&aligned, &new)?, new_names, Some(&aligned))
 }
 
-/// Dimension `dim` of `x` split into dimensions of `sizes` (torch's `unflatten`); named sizes name the new axes.
 pub(crate) fn unflatten<'py>(x: &T<'py>, dim: &Any<'py>, sizes: &Any<'py>) -> PyResult<T<'py>> {
     let py = x.py();
     let own = shape(x);
@@ -618,7 +584,6 @@ pub(crate) fn unflatten<'py>(x: &T<'py>, dim: &Any<'py>, sizes: &Any<'py>) -> Py
     with_names(out, checked, Some(x))
 }
 
-/// A size-1 dimension inserted into `x` at `dim`.
 pub(crate) fn unsqueeze<'py>(x: &T<'py>, dim: &Any<'py>) -> PyResult<T<'py>> {
     let py = x.py();
     let mut new: Vec<i64> = shape(x).iter().map(|&s| s as i64).collect();
@@ -627,7 +592,6 @@ pub(crate) fn unsqueeze<'py>(x: &T<'py>, dim: &Any<'py>) -> PyResult<T<'py>> {
     reshape(x, new)
 }
 
-/// `x`'s size-1 dimensions among `dim` removed (all of them if None).
 pub(crate) fn squeeze<'py>(x: &T<'py>, dim: &Any<'py>) -> PyResult<T<'py>> {
     let own = shape(x);
     let ds = dims(dim, own.len(), &names(x))?;
@@ -642,7 +606,6 @@ pub(crate) fn squeeze<'py>(x: &T<'py>, dim: &Any<'py>) -> PyResult<T<'py>> {
     reshape(x, new)
 }
 
-/// `x` with its dimensions reordered to `dims` (a sequence of positions or names).
 pub(crate) fn permute<'py>(x: &T<'py>, dims: Any<'py>) -> PyResult<T<'py>> {
     let ndim = shape(x).len();
     let own_names = names(x);
@@ -668,7 +631,6 @@ pub(crate) fn permute<'py>(x: &T<'py>, dims: Any<'py>) -> PyResult<T<'py>> {
     view(x, out, ViewOp::Permute(dims))
 }
 
-/// `x` with its axes in `order` (names; one `...` stands for the others): a transpose, none if in order.
 pub(crate) fn align_to<'py>(x: &T<'py>, order: Any<'py>) -> PyResult<T<'py>> {
     let py = x.py();
     let own = names(x);
@@ -682,7 +644,6 @@ pub(crate) fn align_to<'py>(x: &T<'py>, order: Any<'py>) -> PyResult<T<'py>> {
     permute(x, PyList::new(py, positions)?.into_any())
 }
 
-/// `x` with dimensions `dim0` and `dim1` swapped.
 pub(crate) fn transpose<'py>(x: &T<'py>, dim0: &Any<'py>, dim1: &Any<'py>) -> PyResult<T<'py>> {
     let ndim = shape(x).len();
     let own_names = names(x);
@@ -692,7 +653,6 @@ pub(crate) fn transpose<'py>(x: &T<'py>, dim0: &Any<'py>, dim1: &Any<'py>) -> Py
     permute(x, PyList::new(x.py(), dims)?.into_any())
 }
 
-/// `x` broadcast to `sizes` (`-1` keeps a dimension), adding leading dimensions as needed.
 pub(crate) fn expand<'py>(x: &T<'py>, sizes: Vec<i64>) -> PyResult<T<'py>> {
     let own = shape(x);
 
@@ -718,7 +678,6 @@ pub(crate) fn expand<'py>(x: &T<'py>, sizes: Vec<i64>) -> PyResult<T<'py>> {
     broadcast_to(x, &target)
 }
 
-/// A view of the static block `[starts, limits)` of `x`; `x` itself if that is the whole tensor.
 pub(crate) fn slice<'py>(x: &T<'py>, starts: Vec<usize>, limits: Vec<usize>) -> PyResult<T<'py>> {
     if starts.iter().all(|&s| s == 0) && limits == shape(x) {
         return Ok(x.clone());

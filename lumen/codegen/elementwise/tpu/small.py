@@ -1,5 +1,3 @@
-"""Pallas program of a TPU small fusion: every value held in VMEM as a 2-D plane, computed node by node."""
-
 import lumen
 import lumen.functional as F
 from lumen.codegen.devices.tpu import pallas
@@ -7,22 +5,13 @@ from lumen.graph.tracing import prims
 from lumen.kernels import pallas as pl
 
 
-# Length of the SMEM row holding a scalar input.
 SCALARS = pallas.LANES
 
 
 def program(spec):
-    """The small fusion of ``spec``: ``inputs`` (each ``[dtype, plane]``, a
-    ``null`` plane a scalar), ``nodes`` (each ``{name, params, args, dtype,
-    plane}``, its args indexing the inputs then the nodes; ``iota`` along the
-    columns, or each row's index ``(row // inner) % size``; ``broadcast`` and
-    ``reshape`` of the plane they keep or spread; ``concatenate`` along the
-    columns; else an elementwise op) and ``outputs`` (each ``[value, dtype,
-    plane]``). Its scalars are the inputs' rows, then the outputs'."""
     inputs, nodes, outputs = spec["inputs"], spec["nodes"], spec["outputs"]
 
     def kernel(rows, memory, result):
-        """Reads the inputs, computes every node and writes the outputs."""
         sem = pl.scratch(pl.SemaphoreType.DMA)
         values = []
         for k, (dtype, plane) in enumerate(inputs):

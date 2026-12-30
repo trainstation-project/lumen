@@ -97,7 +97,6 @@ struct Tiles {
 unsafe impl Send for Tiles {}
 
 impl Tiles {
-    /// The bytes read, once the read is done.
     fn bytes(&self) -> &[u8] {
         unsafe { std::slice::from_raw_parts(self.staging.cast::<u8>().add(self.at), self.nbytes) }
     }

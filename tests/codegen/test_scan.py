@@ -1,5 +1,3 @@
-"""Tests for ``F.cumsum`` and ``prims.cumsum`` on every device: values, reverse scans, dtypes, gradients and determinism."""
-
 import numpy as np
 import pytest
 from helpers import CPU, MPS, TPU, TRITON_CUDA
@@ -17,14 +15,11 @@ CASES = [((4, 1000), 1), ((1, 70000), 1), ((3000, 3), 0), ((3, 50, 7), 1), ((8, 
 
 
 def _cumsum(x, axis, reverse):
-    """``x``'s cumulative sum along ``axis`` in float64, from its end if
-    ``reverse``."""
     x = x.astype(np.float64)
     return np.flip(np.cumsum(np.flip(x, axis), axis), axis) if reverse else np.cumsum(x, axis)
 
 
 def _tensor(a, device, dtype):
-    """Returns numpy array ``a`` as a ``dtype`` tensor on ``device``, skipping the test when the device is unavailable."""
     try:
         return lumen.from_numpy(a).to(device).to(dtype=dtype)
     except RuntimeError as e:
@@ -35,9 +30,6 @@ def _tensor(a, device, dtype):
 @pytest.mark.parametrize("dtype", ["float32", "int32", "bfloat16"])
 @pytest.mark.parametrize("shape, dim", CASES)
 def test_cumsum(device, dtype, shape, dim):
-    """``F.cumsum`` as numpy's: integers exactly, floats to float32 rounding
-    (a bfloat16 tensor with ``dtype=float32`` widened as read, its result
-    float32)."""
     a = (np.random.default_rng(0).standard_normal(shape) * 3).astype(np.float32)
     if dtype == "int32":
         a = a.astype(np.int32)
@@ -55,7 +47,6 @@ def test_cumsum(device, dtype, shape, dim):
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_reverse_cumsum(device):
-    """``prims.cumsum(x, axis, reverse=True, ...)`` sums from the axis's end."""
     a = np.random.default_rng(1).standard_normal((3, 2000)).astype(np.float32)
     x = _tensor(a, device, "float32")
     for axis in (0, 1):
@@ -64,8 +55,6 @@ def test_reverse_cumsum(device):
 
 
 def test_cumsum_types():
-    """It accumulates in the tensor's dtype, or float32 for half and
-    bfloat16; ``dtype`` of another converts it first; bool is rejected."""
     m = lambda dtype: lumen.empty([4, 8], dtype=dtype, device="meta")  # noqa: E731
     g = lumen.make_graph(lambda x: F.cumsum(x, 1, dtype="float32"))(m("bfloat16"))
     assert "cumsum[axis=1 reverse=False accum_dtype=f32]" in str(g) and "cast" not in str(g)
@@ -79,9 +68,6 @@ def test_cumsum_types():
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_cumsum_gradient(device):
-    """cumsum is linear: the gradient of ``sum(cumsum(x) * w)`` is ``w``
-    summed the other way, ``cumsum(w, reverse=True)``; and a bfloat16
-    tensor's, accumulated in float32, is bfloat16."""
     rng = np.random.default_rng(2)
     a, w = (rng.standard_normal((3, 500)).astype(np.float32) for _ in range(2))
     x, wt = _tensor(a, device, "float32"), _tensor(w, device, "float32")
@@ -98,8 +84,6 @@ def test_cumsum_gradient(device):
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 def test_cumsum_is_deterministic(device):
-    """Every scan adds in a fixed order (on MPS split ones too; on Triton a
-    chunked scan with a carried sum; no atomics): the same bits each run."""
     x = _tensor(np.random.default_rng(3).standard_normal((2, 300000)).astype(np.float32), device, "float32")
     f = lumen.compile(lambda x: F.cumsum(x, 1))
     first = lumen.to_numpy(f(x))

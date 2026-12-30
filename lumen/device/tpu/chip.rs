@@ -1,36 +1,24 @@
-//! The TPU generation lumen plans kernels for, and the hardware numbers that differ between generations: VMEM,
-//! SparseCores, and the HBM bandwidth and launch cost the cost model uses. The tile (`layout`) is the same on all.
-
 use std::sync::RwLock;
 
-/// A TPU generation's numbers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Chip {
-    /// PJRT's name for it (`PJRT_DeviceDescription_Kind`), as `"TPU v6 lite"`.
     pub(crate) kind: &'static str,
-    /// VMEM bytes of a TensorCore.
     pub(crate) vmem: usize,
-    /// SparseCore `(cores, subcores)`, if it has SparseCores.
     pub(crate) sparse_core: Option<[usize; 2]>,
-    /// Bytes of HBM traffic a microsecond moves, as measured (below the peak).
     pub(crate) bytes_per_us: f64,
-    /// Microseconds a kernel launch costs before it moves any bytes.
     pub(crate) launch_us: f64,
-    /// The tile: 32-bit lanes and sublanes of a vector register.
     pub(crate) lanes: usize,
     pub(crate) sublanes: usize,
-    /// Matrices at most this many tiles wide are aligned to whole tile rows (libtpu's layouts, as measured).
+    /// Matrices at most this many tiles wide align to whole tile rows (libtpu, measured).
     pub(crate) aligned_columns: usize,
 }
 
-/// Bytes a VMEM window carried from one kernel to the next may take: it lives outside both kernels' scoped VMEM,
-/// and a kernel may hold one handed in and one it hands on.
+/// Carried VMEM window budget outside scoped VMEM (two may be live at once).
 #[allow(dead_code)]
 pub(crate) const CARRIED_BYTES: usize = 12 << 20;
 
 impl Chip {
-    /// The numbers of the TPU PJRT calls `kind`. Only a v6e's are measured; any other TPU gets conservative ones,
-    /// half a v6e's VMEM and no SparseCore, until measured.
+    /// Only v6e is measured; other TPUs use conservative defaults (half VMEM, no SparseCore).
     pub(crate) fn of(kind: &'static str) -> Chip {
         let v6e = Chip {
             kind,
@@ -55,24 +43,21 @@ impl Chip {
         }
     }
 
-    /// Scoped VMEM each TensorCore kernel gets: all of it but room for two carried windows and 4 MiB.
+    /// Leaves room for two carried windows and 4 MiB.
     #[allow(dead_code)]
     pub(crate) fn scoped_vmem(&self) -> usize {
         self.vmem - 2 * CARRIED_BYTES - (4 << 20)
     }
 
-    /// VMEM a GEMM's blocks may take: its scoped VMEM but 12 MiB for the rest of the kernel.
+    /// Leaves 12 MiB of scoped VMEM for the rest of the kernel.
     #[allow(dead_code)]
     pub(crate) fn gemm_vmem(&self) -> usize {
         self.scoped_vmem() - (12 << 20)
     }
 }
 
-/// The chip set by `set_kind`, or found on first use.
 static CHIP: RwLock<Option<Chip>> = RwLock::new(None);
 
-/// The chip lumen plans for: the kind `set_kind` gave, else the attached TPU's once it is open, else a v6e (planning
-/// without one).
 pub(crate) fn chip() -> Chip {
     if let Some(chip) = *CHIP.read().unwrap_or_else(|e| e.into_inner()) {
         return chip;
@@ -88,35 +73,26 @@ pub(crate) fn chip() -> Chip {
     chip
 }
 
-/// PJRT's name for the TPU lumen plans for.
 pub fn kind() -> &'static str {
     chip().kind
 }
 
-/// Plans for the TPU PJRT calls `kind` (`None`: the attached one); kernels compiled before keep their sizes.
+/// Overrides the planned TPU kind (`None`: attached); already-compiled kernels keep their sizes.
 pub fn set_kind(kind: Option<&str>) {
     let kind = kind.map(|k| &*Box::leak(k.to_owned().into_boxed_str()));
     *CHIP.write().unwrap_or_else(|e| e.into_inner()) = kind.map(Chip::of);
 }
 
-/// PJRT's name for TPU `index`, if it is attached.
-/// What a TPU is (`lumen.tpu.get_device_properties`): its name, HBM and its generation's numbers.
 #[derive(Clone, Debug)]
 pub struct Properties {
-    /// PJRT's name for it, as `"TPU v6 lite"`.
     pub name: &'static str,
-    /// HBM bytes.
     pub total_memory: usize,
-    /// VMEM bytes of a TensorCore.
     pub vmem: usize,
-    /// SparseCore `(cores, subcores)`; `(0, 0)` without SparseCores.
     pub sparse_core: [usize; 2],
-    /// The tile every TPU shares: its 32-bit lanes and sublanes.
     pub lanes: usize,
     pub sublanes: usize,
 }
 
-/// The properties of attached TPU `index`.
 pub fn properties(index: usize) -> Result<Properties, String> {
     let name = super::super::tpu_backend::kind_of(index)
         .ok_or_else(|| format!("TPU device {index} is not available"))?;

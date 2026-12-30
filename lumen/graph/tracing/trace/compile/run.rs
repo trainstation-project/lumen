@@ -1,9 +1,5 @@
-//! Running a plan, captured and replayed as a CUDA graph where it can be.
-
 use super::*;
 
-/// `plan.run_in(workspace, inputs)` for signature `key`; on CUDA with `config.compiler.cuda_graphs`, a plan a graph can
-/// capture runs as usual on its first call, is captured on its second, and from then on replays (see `_C.pyi`).
 pub(super) fn run<'py>(
     c: &Bound<'py, Compiled>,
     key: &Any<'py>,
@@ -47,8 +43,7 @@ pub(super) fn run<'py>(
     let fixed = PyList::new(py, fixed)?;
     let tensor_fn = module(py, "lumen.tensor")?.getattr("tensor")?;
 
-    // Copies this call's arguments into `buffers` and its runtime scalars into `vectors`, one copy a vector: on
-    // `graph`'s stream when given, so the host doesn't wait for its last replay.
+    // Stage on `graph`'s stream when given so the host doesn't wait for the last replay.
     let stage =
         |buffers: &Any<'py>, vectors: &Any<'py>, graph: Option<&Any<'py>>| -> PyResult<()> {
             let copy = |dst: Any<'py>, src: Any<'py>| -> PyResult<()> {
@@ -117,7 +112,7 @@ pub(super) fn run<'py>(
     let warm = get(c, "_warm")?;
 
     if !warm.contains(&plan_id)? {
-        // The first call compiles the plan's kernels, which capturing cannot.
+        // First call compiles kernels, which capture cannot.
         warm.call_method1("add", (&plan_id,))?;
         return plain_run();
     }
@@ -204,7 +199,7 @@ pub(super) fn run<'py>(
     let outputs = match attempt {
         Ok(o) => o,
         Err(e) => {
-            // Dropping the graph ends its capture, so lumen launches on its own stream again.
+            // Dropping the graph ends capture so lumen launches on its own stream again.
             drop(graph);
 
             if e.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py)

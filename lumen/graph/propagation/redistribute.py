@@ -1,7 +1,3 @@
-"""Moving traced values between placements: the collectives, slices and partitions taking a value's local shard
-from one placement to another (``moved``), and the ``distribute``, ``redistribute`` and ``replicate`` the tracer and
-autograd call."""
-
 from __future__ import annotations
 
 from lumen.graph.propagation import cost
@@ -11,14 +7,12 @@ from lumen.tensor.placements import Partial, Replicate, Shard, Sharding, local_s
 
 
 def local(x):
-    """Traced ``x``'s local value: unplaced and unnamed, with no op."""
     if x.placement is None and x.names is None:
         return x
     return tracer._view_as(x, None, None, x.graph.type_of(x.var)[1])
 
 
 def placed(x, spec, shape):
-    """Local traced ``x`` as the local shard of a value of global ``shape`` placed by ``spec``."""
     return tracer._view_as(x, None, spec, shape)
 
 
@@ -48,7 +42,6 @@ def reduced(v, op, ranks, scatter=None):
 
 
 def _padded(v, dim, size):
-    """Local ``v`` padded with zeros at the end of ``dim`` to ``size``: written into zeros, no concatenate."""
     if v.shape[dim] == size:
         return v
     shape = list(v.shape)
@@ -58,7 +51,6 @@ def _padded(v, dim, size):
 
 
 def _narrowed(v, dim, start, size):
-    """Local ``v``'s ``size`` entries along ``dim`` from ``start`` (``v`` itself when that is all of it)."""
     if (start, size) == (0, v.shape[dim]):
         return v
     starts, limits = [0] * v.ndim, list(v.shape)
@@ -90,7 +82,6 @@ def moved(x, src: Sharding, dst: Sharding):
         ranks = _placements.group(src.mesh, i)
         n = len(ranks)
         if isinstance(a, Shard):
-            # The whole of the dimension this mesh dimension splits, and its blocks' size.
             whole = _extent(x.shape, current, src.mesh, a.dim, i, at)
             block = -(-whole // n)
             v = _padded(v, a.dim, block)
@@ -117,7 +108,6 @@ def moved(x, src: Sharding, dst: Sharding):
 
 
 def redistribute(x, mesh, placements):
-    """Traced ``x`` (sharded) placed by ``placements`` over its mesh (``mesh``, if given, must be it)."""
     if x.placement is None:
         raise TypeError("redistribute: the tensor is not sharded: distribute() it")
     if mesh is not None and mesh != x.placement.mesh:
@@ -132,7 +122,6 @@ def redistribute(x, mesh, placements):
 
 
 def distribute(x, mesh, placements):
-    """Traced ``x``, a global value every process holds, placed by ``placements`` over ``mesh``."""
     if x.placement is not None:
         raise TypeError("distribute: the tensor is sharded already: redistribute() it")
     spec = _placements.sharding(mesh, placements, x.ndim, x.names)
@@ -143,5 +132,4 @@ def distribute(x, mesh, placements):
 
 
 def replicate(x):
-    """Traced ``x``'s whole value as a local value: ``x`` gathered and reduced if it is sharded."""
     return x if x.placement is None else moved(x, x.placement, replicated(x.placement.mesh))

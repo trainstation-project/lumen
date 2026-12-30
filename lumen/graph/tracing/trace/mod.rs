@@ -29,33 +29,26 @@ pub(crate) struct Trace {
 }
 
 impl Trace {
-    /// The graph (a `Graph`, or a graph-like such as a pallas kernel).
     pub(crate) fn graph<'py>(&self, py: Python<'py>) -> Bound<'py, PyAny> {
         self.graph.bind(py).clone()
     }
 
-    /// The host graph, None without one.
     pub(crate) fn host<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyAny>> {
         Some(self.host.bind(py).clone()).filter(|h| !h.is_none())
     }
 }
 
 thread_local! {
-    /// The open traces, innermost last.
     static TRACES: RefCell<Vec<Py<Trace>>> = const { RefCell::new(Vec::new()) };
-    /// The open tapes: each traced node is appended to every one.
     static TAPES: RefCell<Vec<Py<PyList>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The number of `record_function` ranges opened so far: each range's call, telling calls of one name apart.
 static CALLS: AtomicU64 = AtomicU64::new(0);
 
-/// The innermost open trace, None outside one.
 pub(crate) fn current(py: Python<'_>) -> Option<Bound<'_, Trace>> {
     TRACES.with_borrow(|t| t.last().map(|t| t.bind(py).clone()))
 }
 
-/// The directory of the `lumen` package: source lines skip its frames.
 fn package(py: Python<'_>) -> PyResult<&str> {
     static PACKAGE: PyOnceLock<String> = PyOnceLock::new();
 
@@ -70,7 +63,6 @@ fn package(py: Python<'_>) -> PyResult<&str> {
         .map(String::as_str)
 }
 
-/// The innermost Python frame outside the `lumen` package: its file and line, None if every frame is lumen's.
 fn source(py: Python<'_>) -> PyResult<Option<(String, u32)>> {
     let package = package(py)?;
     let mut frame = py.import("sys")?.call_method1("_getframe", (0,))?;
@@ -88,9 +80,7 @@ fn source(py: Python<'_>) -> PyResult<Option<(String, u32)>> {
     Ok(None)
 }
 
-/// Records node `var = name(inputs, **params)` of the innermost trace: on each open tape, and its source line (the
-/// innermost frame outside lumen) in the trace's sources and graph.
-/// `params` is called only when a tape is open.
+/// `params` is evaluated only when a tape is open.
 pub(crate) fn record<'py>(
     py: Python<'py>,
     name: &str,
@@ -126,7 +116,6 @@ pub(crate) fn record<'py>(
     Ok(())
 }
 
-/// The innermost trace's graph, if it is a `Graph`.
 fn traced_graph(py: Python<'_>) -> Option<Bound<'_, PyGraph>> {
     let trace = current(py)?;
     let graph = trace.borrow().graph(py);

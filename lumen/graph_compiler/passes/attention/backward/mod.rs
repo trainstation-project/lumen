@@ -1,48 +1,3 @@
-//! The backward flash-attention pass (`FlashAttentionBackward`, named `flash_attention_backward`). It finds the
-//! gradients of an attention that autograd traced as primitives and replaces them with
-//! `flash_attention_backward` fusions. It runs right after the forward `flash_attention` pass.
-//!
-//! ## Pattern
-//!
-//! The match is built around the `exp` node computing the transposed probabilities `P^T = exp(S^T - lse)`:
-//! - `dV = P^T dO`
-//! - `dS = P^T * (V dO^T - delta) * scale`
-//! - `dK = dS Q`
-//! - `dQ = dS^T K`
-//!
-//! `lse` is the per-query logsumexp the forward saved, and `delta` is the per-query `rowsum(dO * O)`. Scores,
-//! causal masks and dropout are matched as in the forward. Any of dQ, dK and dV may be absent. Head dims go
-//! up to `MAX_BACKWARD_HEAD` (128). `Backward` records each gradient's writing node and `Access`, the
-//! operand accesses, sizes, scores, causal diagonal, dS scale, dtype and dropout.
-//!
-//! ## Rewrite
-//!
-//! `fuse_backward` replaces each match with either:
-//! - one fusion computing dK, dV and dQ, when the backend's `together` accepts the match and the graph order
-//!   allows it (dQ is then re-matched in its plain form, the dot or one transpose of it), or
-//! - two fusions: one for dK/dV and one for dQ.
-//!
-//! Each fusion goes after its last operand is produced and before any of its outputs is read. Extra outputs
-//! leave through `FusionOutput` nodes.
-//!
-//! ## Backend answers (`AttentionBackwards` trait, in each backend's codegen)
-//!
-//! It runs, with `flash_attention`, on each device whose module implements `AttentionBackwards` (in `<device>.rs`),
-//! with `fuse` too on every device but TPU.
-//!
-//! - MPS - one kernel when `codegen::attention::mps::backward_block_with_dq` finds a block for it and
-//!   `deterministic` is off (dQ is accumulated atomically). Kernel names are requested as
-//!   `Kernel::AttentionBackward`.
-//! - Triton - always one kernel adding dQ atomically, unless `deterministic`, which gives a dK/dV kernel
-//!   and a dQ kernel so dQ is summed in a fixed order. Kernel name `flash_attention_backward`.
-//! - TPU - always a dK/dV kernel and a dQ kernel, without `fuse` too.
-//! - CUDA and CPU don't run it.
-//!
-//! ## Entry points for codegen
-//!
-//! `backward_of_body`, `backward_of_body_into` (MPS, outputs written into views) and
-//! `backward_of_body_strided` re-match the backward inside a fusion body.
-
 use std::collections::HashMap;
 
 use super::{Access, Dropout, Matcher, Score, Strides, body_of, fits32};
@@ -55,23 +10,16 @@ use crate::DType;
 use crate::graph::{Graph, Primitive, Var};
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
-/// A matched flash-attention backward: gradients of Q, K and V from the transposed scores `S^T`.
 #[derive(Debug, Clone)]
 pub(crate) struct Backward {
-    /// Node writing dV and where it writes, when dV is computed.
     pub dv_out: Option<(usize, Access)>,
-    /// Node writing dK and where it writes, when dK is computed.
     pub dk_out: Option<(usize, Access)>,
-    /// Node writing dQ and where it writes, when dQ is computed.
     pub dq_out: Option<(usize, Access)>,
     pub q: Access,
     pub k: Access,
     pub v: Access,
-    /// Gradient of the attention output.
     pub d_o: Access,
-    /// Per-query logsumexp saved by the forward pass.
     pub lse: Access,
-    /// Per-query `rowsum(dO * O)`.
     pub delta: Access,
     pub batch: Vec<usize>,
     pub sq: usize,
@@ -80,22 +28,17 @@ pub(crate) struct Backward {
     pub hv: usize,
     pub scores: Vec<Score>,
     pub causal: Option<i64>,
-    /// Constant scale applied to dS.
     pub ds_scale: f64,
     pub dtype: DType,
     pub dropout: Option<Dropout>,
 }
 
-/// Largest head dim the backward kernel supports.
 pub(crate) const MAX_BACKWARD_HEAD: usize = 128;
 
-/// The first attention backward found in a fusion body.
 pub(crate) fn backward_of_body(body: &Graph) -> Option<Backward> {
     backward_of_body_into(body, HashMap::new())
 }
 
-/// The first attention backward in `body`, where `views` gives `(offset, strides)` of body outputs
-/// (by output index) that are written into a view of a larger buffer.
 pub(crate) fn backward_of_body_into(
     body: &Graph,
     views: HashMap<usize, (usize, Vec<usize>)>,
@@ -108,14 +51,11 @@ pub(crate) fn backward_of_body_into(
     backward_of_body_strided(body, &strides)
 }
 
-/// The first attention backward in `body`, its operands laid out as `strides` gives them.
 pub(crate) fn backward_of_body_strided(body: &Graph, strides: &Strides) -> Option<Backward> {
     let m = Matcher::new(body).laid_out(strides);
     (0..body.nodes().len()).find_map(|i| m.backward(i))
 }
 
-/// Replaces each matched attention backward with fusion kernels named by `kernel`: one computing
-/// dK, dV and dQ when `together` says so and the order allows, otherwise one for dK/dV and one for dQ.
 pub(crate) fn fuse_backward(
     graph: &Graph,
     together: impl Fn(&Backward) -> bool,
@@ -183,7 +123,6 @@ pub(crate) fn fuse_backward(
         return graph.clone();
     }
 
-    // Rebuild the graph, dropping the fused dots and placing each fusion at its insertion point.
     let mut out = Graph::new();
     let mut map: Vec<Var> = vec![usize::MAX; graph.types.len()];
 
@@ -240,8 +179,6 @@ pub(crate) fn fuse_backward(
 }
 
 impl<'a> Matcher<'a> {
-    /// Matches the attention backward around `exp` node `i`, computing `P^T = exp(S^T - lse)`, with
-    /// `dV = P^T dO`, `dS = P^T * (V dO^T - delta) * scale`, `dK = dS Q` and `dQ = dS^T K`.
     fn backward(&self, i: usize) -> Option<Backward> {
         use Primitive::*;
         let nodes = self.graph.nodes();
@@ -311,7 +248,6 @@ impl<'a> Matcher<'a> {
                 .any(|&u| u != pt && self.scalar(u).is_some())
         };
 
-        // Readers of P^T: the dV dot (possibly through dropout or a cast) and the dS product.
         for &r in &self.readers[pt] {
             match &nodes[r].primitive {
                 Mul if dv.is_none() && scaled(r) => {
@@ -423,7 +359,6 @@ impl<'a> Matcher<'a> {
             ds = nodes[c].output;
         }
 
-        // Readers of dS are the dK and dQ dots, told apart by contracting dim and other operand.
         let (mut dk, mut dq) = (None, None);
 
         for &r in &self.readers[ds] {
@@ -528,25 +463,18 @@ impl<'a> Matcher<'a> {
     }
 }
 
-/// A module whose backend can generate flash-attention backward kernels.
 pub(crate) trait AttentionBackwards: Module {
-    /// Which backwards run as one kernel computing dK, dV and dQ; the others get a dK/dV kernel and
-    /// a dQ kernel.
     fn together(&self) -> impl Fn(&Backward) -> bool + 'static;
-    /// Requests a kernel for the next backward fusion and returns its name.
     fn backward_kernel(&mut self) -> String;
 }
 
-/// Compiler pass running [`fuse_backward`].
 pub(crate) struct FlashAttentionBackward;
 
 impl<M: AttentionBackwards> CompilerPass<M> for FlashAttentionBackward {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         BACKWARD
     }
 
-    /// Replaces each attention backward in the module's graph with its flash-attention fusions.
     fn apply(&mut self, m: &mut M) -> Result<(), String> {
         let graph = m.graph().clone();
         let together = m.together();
@@ -555,5 +483,4 @@ impl<M: AttentionBackwards> CompilerPass<M> for FlashAttentionBackward {
     }
 }
 
-/// Name of a backward flash-attention fusion.
 pub(crate) const BACKWARD: &str = "flash_attention_backward";

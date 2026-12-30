@@ -1,5 +1,3 @@
-//! Metal emitter: Metal statements computing a fused body's values at a given index.
-
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -10,40 +8,28 @@ use crate::codegen::store::mps::{gather_index, load};
 use crate::graph::{Graph, Node, Primitive, UnaryOp, Var};
 use crate::tensor::contiguous_strides;
 
-/// Builds Metal locals for body values, memoizing each `(value, index)` pair.
 pub(crate) struct Emitter<'a> {
     pub(crate) body: &'a Graph,
-    /// Node index producing each non-input value.
     pub(crate) producer: HashMap<Var, usize>,
-    /// Emitted statements, in order.
     pub(crate) lines: String,
-    /// Local already holding each value at each index expression.
     pub(crate) values: HashMap<(Var, String), String>,
-    /// Local already holding each index expression.
     pub(crate) indices: HashMap<String, String>,
-    /// Counter for fresh local names.
     pub(crate) locals: usize,
-    /// Inputs passed as constant scalars rather than buffers.
     pub(crate) by_value: &'a [bool],
-    /// Values that are constant across the inner index (per row), computed once into `hoisted`.
+    /// Values constant across the inner loop, computed once into `hoisted`.
     pub(crate) invariant: Vec<bool>,
-    /// Locals holding invariant values, or values supplied by the enclosing kernel.
     pub(crate) row_locals: HashMap<Var, String>,
-    /// Statements computing invariant values, emitted before the inner loop.
     pub(crate) hoisted: String,
-    /// Whether any tensor exceeds `u32` elements, so indices need `ulong`.
+    /// True when any tensor exceeds `u32` elements (indices use `ulong`).
     pub(crate) wide: bool,
 }
 
 impl<'a> Emitter<'a> {
-    /// Returns a new unique local name starting with `prefix`.
     pub(crate) fn fresh(&mut self, prefix: &str) -> String {
         self.locals += 1;
         format!("{prefix}{}", self.locals - 1)
     }
 
-    /// Binds an index expression to a local (reused if already bound); plain `j` and literals
-    /// are returned as is.
     pub(crate) fn index(&mut self, expr: String) -> String {
         if expr == "j" || expr.parse::<u64>().is_ok() {
             return expr;
@@ -60,7 +46,6 @@ impl<'a> Emitter<'a> {
         name
     }
 
-    /// Index into a layout node's operand for output index `idx`.
     pub(crate) fn operand_index(&mut self, node: &Node, idx: String) -> String {
         use Primitive::*;
         let body = self.body;
@@ -101,7 +86,6 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Emits the statements computing `v` at flat index `idx` and returns the local holding it.
     pub(crate) fn element(&mut self, v: Var, idx: String) -> String {
         let key = (v, idx.clone());
 
@@ -178,8 +162,7 @@ impl<'a> Emitter<'a> {
                         let i = self.operand_index(node, idx);
                         return self.value(node.inputs[0], i);
                     }
-                    // Each element's partner, read at `idx ^ distance` (MPS keeps pair swaps out of GEMM epilogues, whose
-                    // functor sees one element).
+                    // MPS keeps pair swaps out of GEMM epilogues, whose functor sees one element.
                     SwapPairs { distance } => {
                         if self.invariant[node.inputs[0]] {
                             return self.value(node.inputs[0], idx);
@@ -189,8 +172,6 @@ impl<'a> Emitter<'a> {
                         return self.value(node.inputs[0], i);
                     }
                     Gather { axis } => {
-                        // Split `idx` into outer, gathered and inner parts; the index operand broadcasts when it has
-                        // fewer rows than the output.
                         let x = body.type_of(node.inputs[0]);
                         let m = body.type_of(node.inputs[1]).numel();
                         let n = x.shape[*axis];
@@ -232,8 +213,6 @@ impl<'a> Emitter<'a> {
                     Concatenate { dimension, .. } => {
                         let d = *dimension;
                         let span = contiguous_strides(&ty.shape)[d];
-                        // Coordinate along the concatenated dim, then one branch per operand with the index rebased
-                        // into that operand.
                         let mut c = idx.clone();
 
                         if span != 1 {
@@ -317,9 +296,7 @@ impl<'a> Emitter<'a> {
     }
 }
 
-/// Metal emitter: Metal statements a fused body's values are computed in, invariant ones hoisted.
 impl<'a> Emit<'a> for Emitter<'a> {
-    /// Starts an emitter over `body` with nothing emitted.
     fn new(body: &'a Graph, by_value: &'a [bool]) -> Self {
         Emitter {
             body,
@@ -341,8 +318,6 @@ impl<'a> Emit<'a> for Emitter<'a> {
         }
     }
 
-    /// Local holding `v` at `idx`; invariant values are computed once at `row` (or `0` for
-    /// scalars) into the hoisted prelude.
     fn value(&mut self, v: Var, idx: String) -> String {
         if !self.invariant[v] {
             return self.element(v, idx);
@@ -352,7 +327,6 @@ impl<'a> Emit<'a> for Emitter<'a> {
             return name.clone();
         }
 
-        // Emit the invariant value into a fresh buffer with empty caches, then restore the loop's.
         let lines = std::mem::take(&mut self.lines);
 
         let caches = (

@@ -1,5 +1,3 @@
-"""Tests for `dynamic_slice` and `dynamic_update_slice`: values, clamping, gradients and in-place updates."""
-
 import numpy as np
 import pytest
 from helpers import CPU, MPS, TPU, TRITON_CUDA
@@ -13,7 +11,6 @@ DEVICES = [CPU, MPS, TRITON_CUDA, TPU]
 
 
 def _tensor(a, device, dtype=None):
-    """`a` on `device` (cast to `dtype` if given), skipping the test if the device is unavailable."""
     try:
         t = lumen.from_numpy(a).to(device)
     except RuntimeError as e:
@@ -22,13 +19,11 @@ def _tensor(a, device, dtype=None):
 
 
 def _block(shape, starts, sizes):
-    """The block's slices, its starts clamped as XLA's."""
     starts = [min(max(s, 0), n - k) for s, n, k in zip(starts, shape, sizes)]
     return tuple(slice(s, s + k) for s, k in zip(starts, sizes))
 
 
 def _scalars(*indices):
-    """Each index tensor reshaped to a 0-d scalar."""
     return [i.reshape(()) for i in indices]
 
 
@@ -37,8 +32,6 @@ def _scalars(*indices):
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16", "int32"])
 @pytest.mark.parametrize("starts", [(1, 4, 0), (3, 9, 0), (-2, -1, 5)], ids=["inside", "clamped", "negative"])
 def test_dynamic_slices(device, index_dtype, dtype, starts):
-    """Each reads (writes) the block at its starts, clamped inside the
-    operand, for any dtype and int32 or int64 indices."""
     rng = np.random.default_rng(0)
     x = (rng.standard_normal((4, 10, 3)) * 4).astype(np.float32)
     u = (rng.standard_normal((2, 3, 3)) * 4).astype(np.float32)
@@ -70,9 +63,6 @@ def test_dynamic_slices(device, index_dtype, dtype, starts):
 )
 @pytest.mark.parametrize("in_place", [True, False])
 def test_dynamic_update_slices(device, dtype, shape, update, starts, in_place):
-    """The update lands at its (clamped) starts, the rest of the operand
-    kept, whether it is written into the operand's memory (an intermediate)
-    or into a copy of it (an argument)."""
     rng = np.random.default_rng(0)
     xt = _tensor(rng.standard_normal(shape).astype(np.float32), device, dtype)
     ut = _tensor(rng.standard_normal(update).astype(np.float32), device, dtype)
@@ -99,16 +89,12 @@ def test_dynamic_update_slices(device, dtype, shape, update, starts, in_place):
 )
 @pytest.mark.parametrize("in_place", [True, False])
 def test_chained_dynamic_update_slices(device, dtype, shape, update, starts, in_place):
-    """Updates at constant starts, each into the last's result, land in
-    order (later ones over earlier ones); on TPU, MPS and CUDA they run as
-    one step."""
     rng = np.random.default_rng(1)
     xt = _tensor(rng.standard_normal(shape).astype(np.float32), device, dtype)
     uts = [_tensor(rng.standard_normal(update).astype(np.float32), device, dtype) for _ in starts]
     x, *us = (lumen.to_numpy(t.to(dtype="float32")) for t in (xt, *uts))
 
     def f(x, *us):
-        """Applies each update in turn to (optionally a computed copy of) `x`."""
         x = x * 2.0 if in_place else x
         for u, at in zip(us, starts):
             x = prims.dynamic_update_slice(x, u, at)
@@ -129,9 +115,6 @@ def test_chained_dynamic_update_slices(device, dtype, shape, update, starts, in_
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
 @pytest.mark.parametrize("start", [3, 9, -2], ids=["inside", "clamped", "negative"])
 def test_narrow_at_tensor_start(device, dtype, start):
-    """``narrow`` at a 0-d tensor start reads the block there, and a
-    ``copy_`` into it writes the block in place, its start clamped as
-    ``prims.dynamic_slice``'s."""
     rng = np.random.default_rng(0)
     xt = _tensor(rng.standard_normal((2, 10, 3)).astype(np.float32), device, dtype)
     ut = _tensor(rng.standard_normal((2, 4, 3)).astype(np.float32), device, dtype)
@@ -143,7 +126,6 @@ def test_narrow_at_tensor_start(device, dtype, start):
     np.testing.assert_array_equal(lumen.to_numpy(read.to(dtype="float32")), 2 * x[block])
 
     def write(x, u, i):
-        """Writes `u` into a narrow view of `2 * x` at start `i`."""
         y = x * 2.0
         y.narrow(1, i.reshape(()), 4).copy_(u)
         return y
@@ -155,8 +137,6 @@ def test_narrow_at_tensor_start(device, dtype, start):
 
 
 def test_start_indices():
-    """Python ints are constants of the traced indices' dtype; indices must
-    be int32 or int64 scalars of one dtype, and the block inside."""
     m = lambda shape, dtype="float32": lumen.empty(shape, dtype=dtype, device="meta")  # noqa: E731
     g = lumen.make_graph(lambda x, i: prims.dynamic_slice(x, (i, 2), (1, 3)))(m([4, 6]), m([], "int64"))
     assert "dynamic_slice[slice_sizes=(1, 3)]" in str(g) and "dtype=i64" in str(g)
@@ -174,9 +154,6 @@ def test_start_indices():
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_dynamic_slice_gradients(device):
-    """Linear in the operand and update: a slice's gradient is its
-    cotangent in the block, zeros elsewhere; an update's, the block of the
-    cotangent, and its operand's, the cotangent but in the block."""
     rng = np.random.default_rng(1)
     x, u, w = (rng.standard_normal(s).astype(np.float32) for s in ((5, 6), (2, 3), (5, 6)))
     xt, ut, wt = (_tensor(a, device) for a in (x, u, w))
@@ -184,7 +161,6 @@ def test_dynamic_slice_gradients(device):
     block = _block(x.shape, (2, 1), u.shape)
 
     def sliced(x, w, i):
-        """Sum of the product of the blocks of `x` and `w` at row `i`."""
         return F.sum(
             prims.dynamic_slice(x, (i.reshape(()), 1), (2, 3)) * prims.dynamic_slice(w, (i.reshape(()), 1), (2, 3))
         )
@@ -195,7 +171,6 @@ def test_dynamic_slice_gradients(device):
     np.testing.assert_allclose(lumen.to_numpy(gx), want)
 
     def updated(x, u, w, i):
-        """Sum of `w` times `x` with `u` written at row `i`."""
         return F.sum(prims.dynamic_update_slice(x, u, (i.reshape(()), 1)) * w)
 
     gx, gu = lumen.compile(lumen.grad(updated, (0, 1)))(xt, ut, wt, i)
@@ -206,21 +181,16 @@ def test_dynamic_slice_gradients(device):
 
 
 def _plan(f, *shapes, **options):
-    """The CPU plan of `f` traced on meta tensors of the given `(shape, dtype)` pairs, as text."""
     args = [lumen.empty(s, dtype=d, device="meta") for s, d in shapes]
     return str(lumen.graph_compiler.Plan(lumen.make_graph(f)(*args), "cpu", **options))
 
 
 def _in_place(plan):
-    """Whether the plan's dynamic_update_slice writes its operand's memory."""
     (line,) = [line for line in plan.splitlines() if "dynamic_update_slice" in line]
     return line.split(":")[0].strip() == line.split("dynamic_update_slice ")[1].split()[0]
 
 
 def test_dynamic_update_slice_in_place():
-    """Its value is its operand's memory, the update written there alone,
-    where nothing reads the operand after it: a value it computes, or a
-    donated input; where something does, its operand is copied first."""
     f32, i32 = "float32", "int32"
     shapes = (([4, 6], f32), ([1, 6], f32), ([], i32))
     plan = _plan(lambda x, u, i: prims.dynamic_update_slice(x * 2.0, u, (i, 0)), *shapes)
@@ -239,15 +209,12 @@ def test_dynamic_update_slice_in_place():
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_operand_read_after_its_update(device):
-    """An operand (or a reshape of it) read after its update keeps its old
-    value: the update is written into a copy."""
     rng = np.random.default_rng(2)
     x, u = rng.standard_normal((4, 6)).astype(np.float32), rng.standard_normal((1, 6)).astype(np.float32)
     xt, ut = _tensor(x, device), _tensor(u, device)
     i = _tensor(np.array([2], np.int32), device)
 
     def f(x, u, i):
-        """The update of `2 * x`, and a reshape of `2 * x` read after it."""
         e = x * 2.0
         return prims.dynamic_update_slice(e, u, (i.reshape(()), 0)), e.reshape(24) * 3.0
 
@@ -259,21 +226,14 @@ def test_operand_read_after_its_update(device):
 
 
 class _Cache(lumen.nn.Module):
-    """Module holding a key cache tensor."""
-
     k: lumen.Tensor
 
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_kv_cache_is_written_in_place(device):
-    """A decode step writing its token's keys into a module's cache
-    (``c.k.copy_(dynamic_update_slice(c.k, k, (0, t, 0)))``): the update is
-    written into the cache's memory, nothing copied (its memory is donated),
-    and each step's position holds its token."""
     cache = _Cache(lumen.empty([1, 64, 4], device="meta"))
 
     def step(c, k, t):
-        """Writes `k` into the cache at position `t` and returns its sum."""
         c.k.copy_(prims.dynamic_update_slice(c.k, k, (0, t.reshape(()), 0)))
         return F.sum(k)
 

@@ -1,14 +1,5 @@
-// Flash attention forward on Metal Performance Primitives: QK^T and PV as `matmul2d` tensor ops, compiled only into
-// the MPP library (`LUMEN_MPP`).
 #ifdef LUMEN_MPP
 
-/// Computes attention for queries `(BLOCK_ID_M * GROUPS + sg) * 16 ..` (16 a simdgroup, `GROUPS` simdgroups a
-/// threadgroup) of head `BLOCK_ID_H` of batch `BLOCK_ID_B`: each 32-key block's scores come from one `matmul2d`
-/// reading Q and K from device memory, pass through `scratch` (the simdgroup's 16 x 32 floats, then its rows'
-/// rescaling factors and sums) for an online softmax in base 2, and their probabilities (in `probs`) multiply V
-/// into the output's cooperative tensor with a second `matmul2d`. Queries fill whole 16-row and keys whole 32-key
-/// blocks; the operands' columns are contiguous. Writes `epi` of the output, optionally the raw output (`RAW`)
-/// and the row log-sum-exp (`LSE`); `offset` shifts the causal diagonal so query `i` sees keys up to `i + offset`.
 template <typename T,
           typename O,
           uint D,
@@ -44,7 +35,6 @@ inline void flash_attention_mpp(device const T *q,
     using namespace mpp::tensor_ops;
     using extents = dextents<int32_t, 2>;
     constexpr int BQ = 16, BK = 32, HALF = BK / 2;
-    // The flat batch index, as the log-sum-exp's row count it.
     const uint bh = BLOCK_ID_B * NUM_BLOCKS_H + BLOCK_ID_H;
     q += ix.q(BLOCK_ID_B, BLOCK_ID_H);
     k += ix.k(BLOCK_ID_B, BLOCK_ID_H);
@@ -86,7 +76,6 @@ inline void flash_attention_mpp(device const T *q,
     const int rr = int(lane) / 2, side = int(lane) % 2;
     const int row = r0 + rr;
     float m = -INFINITY, l = 0;
-    // Causal blocks stop at the last key the simdgroup's last query can see.
     int last = int(sk);
 
     if (CAUSAL) {
@@ -104,7 +93,6 @@ inline void flash_attention_mpp(device const T *q,
             }
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
-        // A block wholly within the keys and at or before the diagonal needs no mask.
         const bool whole = k0 + BK <= int(sk) && (!CAUSAL || long(k0) + BK - 1 <= long(r0) + offset);
         float x[HALF], mx = -INFINITY;
         _Pragma("clang loop unroll(full)") for (int c = 0; c < HALF; ++c) {
@@ -114,7 +102,6 @@ inline void flash_attention_mpp(device const T *q,
             mx = max(mx, x[c]);
         }
         mx = max(mx, simd_shuffle_xor(mx, 1));
-        // Rescale the running sum and output to the new running maximum.
         const float m_new = max(m, mx);
         const float factor = m_new == -INFINITY ? 1.0f : exp2(m - m_new);
         float sum = 0;
@@ -139,7 +126,7 @@ inline void flash_attention_mpp(device const T *q,
         }
         auto vs = vt.template slice<int(DV), BK>(0, k0);
         pv_op.run(pt, vs, o);
-        // The next block's scores and probabilities overwrite this one's only after its PV has read them.
+        // Wait for PV to finish reading before the next block overwrites scores/probs.
         simdgroup_barrier(mem_flags::mem_threadgroup);
     }
 

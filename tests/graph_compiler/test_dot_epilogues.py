@@ -1,5 +1,3 @@
-"""Tests of matmul epilogues: the elementwise work and normalizations after a matmul fused into its kernel."""
-
 import numpy as np
 import pytest
 from helpers import CUDA, MPS, TPU, TRITON_CUDA, meta, rand
@@ -11,13 +9,10 @@ from lumen.graph.tracing import tracer
 
 
 class _ScaledMatmul(lumen.nn.Module):
-    """Matmul by `w`, scaled by the runtime scalar `s`."""
-
     w: lumen.Tensor
     s: float
 
     def __call__(self, x):
-        """`x @ w * s`."""
         return F.matmul(x, self.w, "float32", x.dtype) * self.s
 
 
@@ -66,12 +61,6 @@ class _ScaledMatmul(lumen.nn.Module):
     ],
 )
 def test_matmul_epilogues_fuse(device, f, shapes, dtype):
-    """The elementwise primitives after a matmul (a bias, a residual, an
-    activation, a cast, a product with another fused value) run in its
-    kernel as it writes each output (``contraction_epilogues``): one step,
-    exactly the unfused plan's result. On CUDA (Triton or the CuTe GEMM),
-    one step too, the CPU's within rounding; float16 math has no Triton
-    kernel."""
     rng = np.random.default_rng(0)
     try:
         arrays = [rng.standard_normal(s).astype(np.float32) for s in shapes]
@@ -100,15 +89,12 @@ def test_matmul_epilogues_fuse(device, f, shapes, dtype):
 
 
 def _rms_block(x, wo, r, norm, w1):
-    """A transformer block's residual, RMS norm and next projection: the
-    residual stream ``x`` returned too, as a block reads it again."""
     x = r + F.matmul(x.bfloat16(), wo.t().bfloat16(), "float32", "float32")
     h = F.rms_norm(x, x.shape[-1], norm).bfloat16()
     return F.matmul(h, w1.t().bfloat16(), "float32", "float32"), x
 
 
 def _layer_norm_block(x, wo, r, norm, w1):
-    """A residual projection, a layer norm, then the next projection."""
     x = r + F.matmul(x.bfloat16(), wo.t().bfloat16(), "float32", "float32")
     c = x - F.mean(x, -1, keepdim=True)
     h = (c / F.sqrt(F.mean(c * c, -1, keepdim=True) + 1e-5) * norm).bfloat16()
@@ -116,7 +102,6 @@ def _layer_norm_block(x, wo, r, norm, w1):
 
 
 def _softmax_block(x, wo, r, norm, w1):
-    """A residual projection, a scaled softmax, then the next projection."""
     x = r + F.matmul(x.bfloat16(), wo.t().bfloat16(), "float32", "float32")
     return F.matmul(F.softmax(x * norm, dim=-1).bfloat16(), w1.t().bfloat16(), "float32", "float32")
 
@@ -125,15 +110,6 @@ def _softmax_block(x, wo, r, norm, w1):
 @pytest.mark.parametrize("f", [_rms_block, _layer_norm_block, _softmax_block], ids=["rms", "layer", "softmax"])
 @pytest.mark.parametrize("m, d", [(1024, 64), (1000, 48), (37, 64), (512, 128), (300, 200), (1000, 1000), (256, 4096)])
 def test_matmul_epilogue_normalizes_its_rows(device, f, m, d):
-    """A normalization of a matmul's rows (a residual added first): rows no
-    wider than its 64x64 tiles, the matmul's kernel normalizes each tile's
-    rows from its accumulators (CODA's tile reductions), one kernel, the
-    product never in memory, its residual stream written too where it is
-    read again; exactly the unfused plan's result. On CUDA (Triton) the
-    matmul's tiles hold whole rows up to 256 wide: one kernel normalizing
-    them from its accumulators. Wider rows, without ``linear_reordering``,
-    run as a matmul then a row kernel: its partials would save nothing,
-    as the row kernel reads the rows back anyway."""
     rng = np.random.default_rng(0)
     shapes = [(m, d), (d, d), (m, d), (d,), (96, d)]
     try:
@@ -167,17 +143,11 @@ def test_matmul_epilogue_normalizes_its_rows(device, f, m, d):
 
 
 class _NormedBlock(lumen.nn.Module):
-    """A projection, its residual (the stream ``x``, read again after the
-    norm: the next residual, the backward), an RMS norm of the stream as
-    bfloat16 rounds it, and the next projection
-    (``examples/transformer.py``'s)."""
-
     wo: lumen.Tensor
     norm: lumen.Tensor
     w1: lumen.Tensor
 
     def __call__(self, a, r):
-        """Adds the projection to the stream, normalizes it and adds the next projection."""
         x = r + F.matmul(a.bfloat16(), self.wo.t().bfloat16(), "float32", "float32")
         h = F.rms_norm(x.bfloat16().float(), x.shape[-1], self.norm).bfloat16()
         return x + F.matmul(h, self.w1.t().bfloat16(), "float32", "float32")
@@ -185,10 +155,6 @@ class _NormedBlock(lumen.nn.Module):
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA, CUDA], indirect=True)
 def test_trained_matmul_epilogue_normalizes_its_rows(device):
-    """Trained, a projection's residual and RMS norm one kernel still: its
-    residual stream and the rounded copy the backward reads written by it
-    too, read after it. Its gradients exactly the unfused plan's; on CUDA
-    (Triton), the CPU's within rounding."""
     try:
         lumen.zeros([1], device=device)
     except RuntimeError as e:
@@ -204,13 +170,11 @@ def test_trained_matmul_epilogue_normalizes_its_rows(device):
     a, r = (lumen.from_numpy(v).to(device) for v in a_r)
 
     def step(model, a, r):
-        """Gradients of the summed squared output for the three weights."""
         y = model(a, r)
         F.sum(y * y).backward()
         return model.wo.grad, model.norm.grad, model.w1.grad
 
     def run(target=device):
-        """The step's gradients compiled for `target`, on the test's values."""
         model = _NormedBlock(meta(d, d), meta(d), meta(d, d))
         f = lumen.compile(step, device=target)
         f(model, meta(m, d), meta(m, d))
@@ -235,20 +199,11 @@ def test_trained_matmul_epilogue_normalizes_its_rows(device):
 
 
 def _silu(h):
-    """silu of `h`."""
     return h * F.sigmoid(h)
 
 
 @pytest.mark.mps
 def test_matmul_epilogue_stops_at_an_upcast_of_its_rounded_result():
-    """A matmul whose result is rounded narrower than it accumulates
-    (bfloat16 of float32) keeps a widening cast of it out of its epilogue:
-    the epilogue fuses up to it (an add), the cast and what reads it a
-    kernel after. Its result wanted wider, its output_dtype says so (one
-    kernel). So too a float32 result the epilogue rounds (``.bfloat16()``,
-    a backward's rounded gradient) and widens again for a reader that
-    widens it itself: the kernel writes the bfloat16 value; widened for
-    an output, the cast is the epilogue's (no kernel of its own)."""
     m = lambda *s, d="bfloat16": lumen.empty(list(s), dtype=d, device="meta")  # noqa: E731
     args = (m(64, 96), m(96, 80), m(64, 80, d="float32"))
     labels = lambda f: [
@@ -277,16 +232,12 @@ def test_matmul_epilogue_stops_at_an_upcast_of_its_rounded_result():
 
 @pytest.mark.mps
 def test_matmul_read_wide_and_narrowed_has_no_precision_warning():
-    """A float32 matmul result read as it is and also rounded to bfloat16
-    (a saved activation, widened again later) keeps its accumulator: the
-    cast is not its rounding, so no precision warning."""
     import warnings
 
     m = lambda *s, d="bfloat16": lumen.empty(list(s), dtype=d, device="meta")  # noqa: E731
     x, w = m(64, 96), m(96, 80)
 
     def f(x, w):
-        """The float32 product, plus its bfloat16 rounding widened again."""
         y = F.matmul(x, w, "float32", "float32")
         return y + y.bfloat16().float()
 
@@ -296,9 +247,6 @@ def test_matmul_read_wide_and_narrowed_has_no_precision_warning():
 
 
 def _dot(step):
-    """A plan step's matmul: a ``dot_general`` step's text, or the dot of a
-    fusion of the dot alone (the MPS compiler runs every float matmul as a
-    GEMM fusion, epilogue or not); None for any other step."""
     if step["fusion"] is None:
         return step["text"] if step["text"].startswith("dot_general") else None
     nodes = [line.split(" = ", 1)[1] for line in step["fusion"]["body"].splitlines() if " = " in line]
@@ -307,10 +255,6 @@ def _dot(step):
 
 @pytest.mark.mps
 def test_narrowing_cast_of_a_matmul_is_its_output_dtype():
-    """A matmul of bfloat16 operands writing its float32 accumulator as it
-    is, read only rounded to bfloat16: the matmul writes bfloat16 (one
-    kernel, epilogues or not), the same bits. Read in float32 too, it
-    writes float32; rounded to another dtype (float16), the cast stays."""
     rng = np.random.default_rng(0)
     try:
         x, w = (
@@ -321,14 +265,12 @@ def test_narrowing_cast_of_a_matmul_is_its_output_dtype():
         pytest.skip(str(e))
 
     def rounded(x, w):
-        """The float32 matmul rounded to bfloat16."""
         y = F.matmul(x, w, "float32", "float32")
         return y.bfloat16()
 
     both = lambda x, w: (rounded(x, w), F.matmul(x, w, "float32", "float32"))  # noqa: E731
 
     def dots(f, *args):
-        """Each MPS plan step of `f`'s graph as its matmul description, or its text."""
         return [_dot(s) or s["text"] for s in lumen.graph_compiler.Plan(lumen.make_graph(f)(*args), "mps").steps()]
 
     with lumen.config.compiler.patch(contraction_epilogues=False):
@@ -348,9 +290,6 @@ def test_narrowing_cast_of_a_matmul_is_its_output_dtype():
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA, CUDA], indirect=True)
 def test_matmul_epilogue_reads_the_rounded_output(device):
-    """A fused epilogue reads the matmul's output as its dtype rounds it
-    (bf16, then cast up for a silu in float32), as traced; silu of the
-    float32 accumulator is a dot_general with no cast after it."""
     rng = np.random.default_rng(0)
     try:
         x, w = (
@@ -370,8 +309,6 @@ def test_matmul_epilogue_reads_the_rounded_output(device):
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA, CUDA], indirect=True)
 def test_matmul_epilogue_takes_runtime_scalars_by_value(device):
-    """A module's float in a matmul's epilogue is a kernel argument: a new
-    value runs the same kernel."""
     rng = np.random.default_rng(0)
     w, x = rng.standard_normal((32, 48)).astype(np.float32), rng.standard_normal((16, 32)).astype(np.float32)
     weight = lumen.empty([32, 48], device="meta")
@@ -394,31 +331,22 @@ def test_matmul_epilogue_takes_runtime_scalars_by_value(device):
 
 
 class _Gated(lumen.nn.Module):
-    """Gated MLP projection `relu(x @ w1) * (x @ w3)`."""
-
     w1: lumen.Tensor
     w3: lumen.Tensor
 
     def __call__(self, x):
-        """Applies the gated projection to `x`."""
         return F.relu(F.matmul(x, self.w1, "float32", x.dtype)) * F.matmul(x, self.w3, "float32", x.dtype)
 
 
 class _Relu(lumen.nn.Module):
-    """relu of a matmul."""
-
     w1: lumen.Tensor
 
     def __call__(self, x):
-        """`relu(x @ w1)`."""
         return F.relu(F.matmul(x, self.w1, "float32", x.dtype))
 
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA, CUDA], indirect=True)
 def test_matmul_epilogue_reads_packed_weights_in_place(device):
-    """A weight placed side by side with another (where dots merge) is a
-    strided view; a matmul with its epilogue reads it in place, as the
-    matmul alone does: no copy each call."""
     from lumen.profiler import ProfilerActivity, profile
 
     w1, w3 = lumen.empty([32, 48], device="meta"), lumen.empty([32, 48], device="meta")
@@ -443,28 +371,20 @@ def test_matmul_epilogue_reads_packed_weights_in_place(device):
 
 
 class _ReluMLP(lumen.nn.Module):
-    """Two-layer relu MLP."""
-
     w1: lumen.Tensor
     w2: lumen.Tensor
 
     def __call__(self, x):
-        """`relu(x @ w1) @ w2`."""
         return F.matmul(F.relu(F.matmul(x, self.w1, "float32", x.dtype)), self.w2, "float32", x.dtype)
 
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA, CUDA], indirect=True)
 def test_matmul_epilogue_writes_values_the_backward_reads(device):
-    """In a training step relu's backward reads x @ w1: the relu still runs
-    in the matmul's kernel, which writes x @ w1 too (XLA's GELU_AUX); the
-    step agrees exactly with the unfused one. On CUDA (Triton), the CPU's
-    within rounding."""
     rng = np.random.default_rng(0)
     w1, w2 = (rng.standard_normal(s).astype(np.float32) * 0.1 for s in ((64, 96), (96, 32)))
     x = rng.standard_normal((48, 64)).astype(np.float32)
 
     def step(m, x):
-        """The loss and every parameter's gradient."""
         loss = F.sum(F.tanh(m(x)))
         loss.backward()
         return loss, [p.grad for p in m.parameters()]
@@ -506,22 +426,11 @@ def test_matmul_epilogue_writes_values_the_backward_reads(device):
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA, CUDA], indirect=True)
 def test_linear_reordering_keeps_the_values(device):
-    """With ``linear_reordering`` on, a factor of a matmul's operand moves
-    to its output only when it comes from a reduction over rows wider than
-    a GEMM's tile, which would otherwise take a pass over the rows of its
-    own: an RMS norm's ``1 / rms`` over 512-wide rows before a bfloat16
-    projection moves (the values to bfloat16's precision). A weight's
-    per-channel dequantization scale and the factors of transposed
-    operands (``(z · c).T @ (v · u).T``), which read no such reduction,
-    stay as traced: their values exactly the unreordered ones. Off by
-    default."""
     rng = np.random.default_rng(0)
     shapes = ((64, 512), (512,), (128, 512), (512, 96), (96,), (512, 64), (64,), (96, 512), (96,))
     x, g, w, q, s, z, c, v, u = (rng.standard_normal(shape).astype(np.float32) for shape in shapes)
 
     def block(x, g, w, q, s, z, c, v, u):
-        """An RMS norm then a bfloat16 projection, a matmul of a per-channel scaled weight, and one of
-        transposed operands scaled along their kept axes."""
         h = F.rms_norm(x, 512, g).bfloat16()
         return (
             F.matmul(h, w.bfloat16().t(), "float32", "float32"),
@@ -548,8 +457,6 @@ def test_linear_reordering_keeps_the_values(device):
 
 
 def _coda_block(a, wo, r, g, wg):
-    """A transformer block's residual projection, RMS norm and next projection: ``x = bf16(r + a @
-    wo.T)``, ``y = rms_norm(x) @ wg.T``; ``y`` and the residual stream ``x``."""
     x = (r + F.matmul(a.bfloat16(), wo.t().bfloat16(), "float32", "float32")).bfloat16()
     h = F.rms_norm(x.float(), x.shape[-1], g).bfloat16()
     return F.matmul(h, wg.t().bfloat16(), "float32", "float32"), x
@@ -557,15 +464,6 @@ def _coda_block(a, wo, r, g, wg):
 
 @pytest.mark.mps
 def test_linear_reordering_runs_rms_norm_as_coda():
-    """With ``linear_reordering`` a residual projection, an RMS norm
-    of rows wider than a GEMM tile and the next projection run as CODA
-    (arXiv 2605.19269, section 3.2.1): the first GEMM's epilogue adds the
-    residual and writes ``x``, the rows scaled by the norm's weight
-    (``bf16(x · γ)``) and each 64-wide tile's sum of squares; a combine
-    turns those sums alone into ``1 / rms``; the next GEMM scales its
-    rows by it in its epilogue. No kernel reads ``x`` again, and the
-    product never reaches memory. The values are the unfused plan's with
-    the same reordering."""
     from lumen.profiler import ProfilerActivity, profile
 
     m, d, h = 1024, 640, 512
@@ -605,12 +503,6 @@ def test_linear_reordering_runs_rms_norm_as_coda():
 
 @pytest.mark.mps
 def test_linear_reordering_keeps_a_norm_in_its_profiler_range():
-    """The nodes ``linear_reordering`` rebuilds keep the scope of the ones
-    they replace: a norm's rows scaled by its weight (``x · γ``) and its
-    statistics stay in the norm's ``record_function`` range, not the next
-    matmul's, so the CODA step reading the residual projection runs in the
-    norm's range, and the next projection (``1 / rms`` in its epilogue) in
-    its own."""
     from lumen.profiler import record_function
 
     m, d = 256, 640
@@ -622,7 +514,6 @@ def test_linear_reordering_keeps_a_norm_in_its_profiler_range():
         pytest.skip(str(e))
 
     def block(a, wo, r, g, wg):
-        """``_coda_block`` with its norm and next projection in ranges of their own."""
         x = (r + F.matmul(a.bfloat16(), wo.t().bfloat16(), "float32", "float32")).bfloat16()
         with record_function("norm"):
             h = F.rms_norm(x.float(), d, g).bfloat16()
@@ -638,16 +529,12 @@ def test_linear_reordering_keeps_a_norm_in_its_profiler_range():
 
 
 class _Attention(lumen.nn.Module):
-    """Llama's attention projections: 4 query heads and 2 key and value heads, 64 wide."""
-
     wq: lumen.Tensor
     wk: lumen.Tensor
     wv: lumen.Tensor
 
 
 def _heads_attention(m, x, pos, cache_k, cache_v):
-    """Llama's attention over `x`'s tokens from `pos`: projections split into heads, the keys and values written
-    into heads-major caches at `pos`, then causal attention (over the caches for one token)."""
     seq = x.shape[1]
     project = lambda w, heads: F.matmul(x, w.t(), "float32", "bfloat16").reshape(1, seq, heads, 64)  # noqa: E731
     q, k, v = project(m.wq, 4), project(m.wk, 2), project(m.wv, 2)
@@ -661,17 +548,11 @@ def _heads_attention(m, x, pos, cache_k, cache_v):
 @pytest.mark.parametrize("device", [TPU], indirect=True)
 @pytest.mark.parametrize("seq", [1, 16])
 def test_matmul_writes_attention_heads(device, seq):
-    """On TPU, where splitting a row into heads moves them into rows of their own, the merged projections' GEMM
-    writes each head's columns where attention reads them: heads-major for a prefill's flash attention, a
-    decode step's query as the rows of one matrix, and the keys and values into the caches at `pos`: no reshape,
-    transpose or update kernels. The CPU's attention and caches."""
     bf16 = lambda *s, seed, scale=1.0: lumen.from_numpy(rand(*s, seed=seed) * scale).to(dtype="bfloat16")  # noqa: E731
     weights = dict(wq=bf16(256, 256, seed=0), wk=bf16(128, 256, seed=1), wv=bf16(128, 256, seed=2))
     x = bf16(1, seq, 256, seed=3, scale=256**-0.5)
 
     def run(device):
-        """The attention and both caches of one call on `device` (its module traced on meta tensors first, as a
-        module's weights are), and the compiled function."""
         m = _Attention(**{k: meta(*v.shape, dtype="bfloat16") for k, v in weights.items()})
         caches = [bf16(1, 2, 32, 64, seed=4).to(device), bf16(1, 2, 32, 64, seed=5).to(device)]
         f = lumen.compile(_heads_attention, device=device)

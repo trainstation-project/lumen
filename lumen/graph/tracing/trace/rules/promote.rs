@@ -10,13 +10,10 @@ use crate::graph::tracing::trace::current;
 use crate::graph::tracing::trace::tensor::{self, T, TracedTensor, names, set_weak, shape};
 use crate::tensor::python::{PyTensor, parse_dtype};
 
-/// Whether `dtype` names a floating-point dtype.
 pub(crate) fn is_float(dtype: &str) -> bool {
     dtype.contains("float")
 }
 
-/// The dtype a matmul of `dtype` accumulates in: float32 for floats, or their own if wider (float64); integers their
-/// own.
 pub(crate) fn accum_dtype(dtype: &str) -> &str {
     match !is_float(dtype) || dtype == "float64" {
         true => dtype,
@@ -24,7 +21,6 @@ pub(crate) fn accum_dtype(dtype: &str) -> &str {
     }
 }
 
-/// `x` as an operand of the graph being traced; a tensor the function closes over is an error.
 pub(crate) fn lift(x: Any<'_>) -> PyResult<Any<'_>> {
     if let Ok(t) = x.cast::<PyTensor>()
         && current(x.py()).is_some()
@@ -39,7 +35,6 @@ pub(crate) fn lift(x: Any<'_>) -> PyResult<Any<'_>> {
     Ok(x)
 }
 
-/// Raises a TypeError naming `op` unless `dtype` is floating-point.
 pub(crate) fn require_float(dtype: &str, op: &str) -> PyResult<()> {
     match is_float(dtype) {
         true => Ok(()),
@@ -49,14 +44,11 @@ pub(crate) fn require_float(dtype: &str, op: &str) -> PyResult<()> {
     }
 }
 
-/// The width in bits a dtype's name gives (`8` for none).
 fn width(dtype: &str) -> u32 {
     let digits: String = dtype.chars().filter(char::is_ascii_digit).collect();
     digits.parse().unwrap_or(8)
 }
 
-/// The dtype the tensors among `operands` share (weakly typed ones take the others'; of weakly typed ones alone, the
-/// widest float's, else int's, else bool's).
 pub(crate) fn common_dtype(op: &str, operands: &[Any<'_>]) -> PyResult<String> {
     let mut tensors = Vec::new();
 
@@ -115,8 +107,6 @@ pub(crate) fn common_dtype(op: &str, operands: &[Any<'_>]) -> PyResult<String> {
     Ok(dtypes[0].clone())
 }
 
-/// Whether Python scalar `x` is of `dtype`'s kind: a bool of bool, an int of an integer or floating-point dtype, a
-/// float of a floating-point one.
 fn scalar_fits(x: &Any<'_>, dtype: &str) -> bool {
     if x.is_instance_of::<PyBool>() {
         return dtype == "bool";
@@ -129,7 +119,6 @@ fn scalar_fits(x: &Any<'_>, dtype: &str) -> bool {
     is_float(dtype)
 }
 
-/// Whether `x` can be an elementwise operand: a traced tensor or a Python scalar.
 pub(crate) fn is_operand(x: &Any<'_>) -> bool {
     x.cast::<TracedTensor>().is_ok()
         || x.is_instance_of::<PyBool>()
@@ -137,7 +126,6 @@ pub(crate) fn is_operand(x: &Any<'_>) -> bool {
         || x.is_instance_of::<PyFloat>()
 }
 
-/// `x` (a traced tensor of `dtype`, or a Python scalar of its kind) as a traced tensor.
 pub(crate) fn as_tensor<'py>(x: Any<'py>, dtype: &str, op: &str) -> PyResult<T<'py>> {
     let py = x.py();
     let x = lift(x)?;
@@ -174,7 +162,6 @@ pub(crate) fn as_tensor<'py>(x: Any<'py>, dtype: &str, op: &str) -> PyResult<T<'
     full(py, &[], scalar(&x)?, parse_dtype(dtype)?)
 }
 
-/// The NumPy broadcast of `shapes`, aligned at the trailing dimensions.
 pub(crate) fn broadcast_shapes(shapes: &[Vec<usize>]) -> PyResult<Vec<usize>> {
     let ndim = shapes.iter().map(Vec::len).max().unwrap_or(0);
     let mut out = Vec::with_capacity(ndim);
@@ -204,7 +191,6 @@ pub(crate) fn broadcast_shapes(shapes: &[Vec<usize>]) -> PyResult<Vec<usize>> {
     Ok(out)
 }
 
-/// `x` broadcast to `target` by adding leading dimensions and expanding size-1 ones.
 pub(crate) fn broadcast_to<'py>(x: &T<'py>, target: &[usize]) -> PyResult<T<'py>> {
     let own = shape(x);
 
@@ -222,7 +208,6 @@ pub(crate) fn broadcast_to<'py>(x: &T<'py>, target: &[usize]) -> PyResult<T<'py>
     emit(x.py(), p, &[x])
 }
 
-/// The names of a tensor (None or a tuple) as strings.
 pub(crate) fn names_of(names: &Any<'_>) -> PyResult<Option<Vec<String>>> {
     match names.is_none() {
         true => Ok(None),
@@ -230,8 +215,6 @@ pub(crate) fn names_of(names: &Any<'_>) -> PyResult<Option<Vec<String>>> {
     }
 }
 
-/// The axes of a broadcast by name of the `named` traced tensors, and their sizes: the order of the one with the
-/// most axes (the first such), then each other name in order of first appearance. A name's sizes must agree.
 pub(crate) fn union(op: &str, named: &[T<'_>]) -> PyResult<(Vec<String>, Vec<usize>)> {
     let py = named[0].py();
     let mut order: Vec<String> = Vec::new();
@@ -277,8 +260,6 @@ pub(crate) fn union(op: &str, named: &[T<'_>]) -> PyResult<(Vec<String>, Vec<usi
     Ok((all, shape))
 }
 
-/// Traced `tensors` broadcast to one shape: by name when two or more are named (each named one aligned to the
-/// union's order and broadcast over the names it lacks; the unnamed ones positionally to it), else positionally.
 pub(crate) fn broadcast<'py>(op: &str, tensors: Vec<T<'py>>) -> PyResult<Vec<T<'py>>> {
     let py = tensors[0].py();
     let named: Vec<T<'py>> = tensors
@@ -328,7 +309,6 @@ pub(crate) fn broadcast<'py>(op: &str, tensors: Vec<T<'py>>) -> PyResult<Vec<T<'
                 return broadcast_to(t, &target);
             };
 
-            // Named `t` laid out for the union: its axes in their order, broadcast over the others.
             let mine: Vec<&String> = all.iter().filter(|n| own.contains(n)).collect();
             let t = super::align_to(t, PyTuple::new(py, &mine)?.into_any())?;
 
@@ -351,7 +331,6 @@ pub(crate) fn broadcast<'py>(op: &str, tensors: Vec<T<'py>>) -> PyResult<Vec<T<'
         .collect()
 }
 
-/// `operands` as traced tensors of their common dtype, broadcast to a common shape.
 pub(crate) fn operands<'py>(op: &str, operands: &[Any<'py>]) -> PyResult<Vec<T<'py>>> {
     let d = common_dtype(op, operands)?;
 
@@ -363,7 +342,6 @@ pub(crate) fn operands<'py>(op: &str, operands: &[Any<'py>]) -> PyResult<Vec<T<'
     broadcast(op, tensors)
 }
 
-/// Whether there are tensors among `operands` and every one is weakly typed.
 pub(crate) fn all_weak(operands: &[Any<'_>]) -> bool {
     let tensors: Vec<_> = operands
         .iter()
@@ -372,7 +350,6 @@ pub(crate) fn all_weak(operands: &[Any<'_>]) -> bool {
     !tensors.is_empty() && tensors.iter().all(|t| t.borrow().weak)
 }
 
-/// `out`, weakly typed when every tensor among `operands` is.
 pub(crate) fn weak_as<'py>(out: T<'py>, operands: &[Any<'_>]) -> T<'py> {
     set_weak(&out, all_weak(operands));
     out

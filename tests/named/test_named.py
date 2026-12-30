@@ -1,8 +1,3 @@
-"""Tests of named tensors: names on lumen.Tensor and TracedTensor, each op by name against NumPy computing
-the same thing positionally (broadcasting by name in any order), the name rule of every primitive that has
-one, contraction (lumen.named), split and merge, indexing, errors, named tensors as compiled arguments,
-results and module weights, gradients through named ops, and a named attention and MLP on each device."""
-
 import math
 
 import numpy as np
@@ -19,7 +14,6 @@ DEVICES = [CPU, MPS, TRITON_CUDA, TPU]
 
 
 def named(a, names, device="cpu"):
-    """Numpy array `a` as a tensor on `device` with axes `names`; skips the test when the device is missing."""
     try:
         return lumen.from_numpy(a).to(device).rename(*names)
     except RuntimeError as e:
@@ -27,18 +21,14 @@ def named(a, names, device="cpu"):
 
 
 def host(x, *order):
-    """Result `x` as a numpy array, its axes in `order` (as stored when none is given)."""
     return lumen.to_numpy((x.align_to(*order) if order else x).to("cpu"))
 
 
 def call(f, *args, device=None):
-    """`lumen.compile(f, device)(*args)`."""
     return lumen.compile(f, device=device)(*args)
 
 
 def test_names_on_tensors():
-    """A lumen.Tensor has no names until renamed; then names, sizes and positions by name, an order of names
-    (with `...`), and renames by mapping, sharing its memory."""
     a = rand(2, 3, 4)
     t = lumen.from_numpy(a)
     assert t.names is None
@@ -59,7 +49,6 @@ def test_names_on_tensors():
 
 
 def test_name_errors_on_tensors():
-    """Wrong name counts, repeated names, a bare string and unknown or missing names in an order raise."""
     t = lumen.from_numpy(rand(2, 3))
     with pytest.raises(ValueError, match="2 names"):
         lumen.from_numpy(rand(2)).rename("a", "b")
@@ -85,8 +74,6 @@ def test_name_errors_on_tensors():
 
 
 def test_axis_resolver():
-    """One resolver (names.axis) turns an AxisType, a position or a name, into a position for every op: a
-    negative position counts from the end, and a position out of range or an unknown name raises."""
     from lumen.tensor.names import Axes, AxisType, axis
 
     assert AxisType == str | int and Axes is not None
@@ -106,13 +93,10 @@ def test_axis_resolver():
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_named_arguments_and_results(device):
-    """Named tensors pass into a compiled function and its results come back named (in tuples too); the
-    names are part of its signature, so the same tensor named otherwise traces anew."""
     a = rand(2, 3)
     traced = []
 
     def f(x):
-        """Records the traced names and returns `x` doubled, alone, and transposed in a tuple."""
         traced.append(x.names)
         return x * 2, (x.mT if x.names is None else x.align_to(*reversed(x.names)),)
 
@@ -128,17 +112,13 @@ def test_named_arguments_and_results(device):
 
 
 def test_names_cost_nothing():
-    """A named linear layer, bias, activation and reduction trace to the graph the positional program
-    gives, node for node."""
     x, w = meta(2, 3), meta(3, 4)
 
     def named_f(x, w):
-        """A linear layer by name, a bias by name, then a sum over the batch."""
         h = N.dot(x, w, "embed") + lumen.arange(4, "float32").rename("out")
         return F.sum(F.relu(h), "batch")
 
     def positional_f(x, w):
-        """`named_f` written positionally."""
         h = F.matmul(x, w, "float32", "float32") + lumen.arange(4, "float32")
         return F.sum(F.relu(h), 0)
 
@@ -179,9 +159,6 @@ BINARY = {
     ],
 )
 def test_binary_broadcasts_by_name(op, x_names, y_names, device):
-    """Each elementwise op of two named tensors matches NumPy on the operands aligned by name, whatever each
-    operand's order: the result has the union of the names, stored in the wider operand's order (the first
-    operand's on a tie)."""
     fn, ref = BINARY[op]
     if op.startswith("logical"):
         fn = lambda x, y, fn=fn: fn(x > 0, y > 0)  # noqa: E731
@@ -199,7 +176,6 @@ def test_binary_broadcasts_by_name(op, x_names, y_names, device):
     assert out.names == union
 
     def aligned(a, names):
-        """`a` (axes `names`) transposed to the union's order, with size-1 axes for the names it lacks."""
         mine = [n for n in union if n in names]
         return a.transpose([names.index(n) for n in mine]).reshape([sizes[n] if n in names else 1 for n in union])
 
@@ -209,11 +185,9 @@ def test_binary_broadcasts_by_name(op, x_names, y_names, device):
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_operators_scalars_and_where(device):
-    """Python operators, Python scalars, runtime float arguments, where and clamp broadcast by name."""
     xa, ya = rand(2, 3, seed=1), rand(3, seed=2)
 
     def f(x, y, s):
-        """Arithmetic with scalars, a comparison and a where, by name."""
         z = (2.0 - x) * y / 4 + s
         return F.where(x > y, z, -z), -abs(x) ** 2, F.clamp(x, -0.5, y)
 
@@ -227,12 +201,9 @@ def test_operators_scalars_and_where(device):
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_unnamed_operands_mix_positionally(device):
-    """An unnamed operand broadcasts positionally against a named one, which keeps its names when it is
-    not itself broadcast; among several named ones, an unnamed one broadcasts against their union."""
     xa, ya, ra = rand(2, 3, seed=1), rand(3, seed=2), rand(3, seed=3)
 
     def f(x, y, row, plain):
-        """Mixes of named and unnamed operands."""
         return x + row, x * plain, y + plain, F.where(x > 0, y, row)
 
     kept, same, dropped, union = call(
@@ -281,7 +252,6 @@ UNARY = {
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 @pytest.mark.parametrize("op", list(UNARY))
 def test_unary_keeps_names(op, device):
-    """Each unary op keeps its operand's names."""
     fn, ref, domain = UNARY[op]
     a = rand(3, 4)
     if domain == "positive":
@@ -293,7 +263,6 @@ def test_unary_keeps_names(op, device):
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_cast(device):
-    """A cast keeps the names and converts the dtype."""
     a = rand(2, 3) * 10
     out = call(lambda x: x.to("int32"), named(a, ("a", "b"), device), device=device)
     assert (out.names, out.dtype) == (("a", "b"), "int32")
@@ -301,7 +270,6 @@ def test_cast(device):
 
 
 def _logsumexp(x, dim):
-    """`log(sum(exp(x)))` over `dim`, from the max-shifted tensor."""
     m = F.amax(x, dim)
     return F.log(F.sum(F.exp(x - F.amax(x, dim, keepdim=True)), dim)) + m
 
@@ -319,7 +287,6 @@ REDUCTIONS = {
 @pytest.mark.parametrize("op", list(REDUCTIONS))
 @pytest.mark.parametrize("axis", ["b", ("a", "c"), ("c", "b"), None])
 def test_reductions_drop_their_axes(op, axis, device):
-    """Each reduction over one name, several or all matches NumPy over their positions, and drops them."""
     fn, ref = REDUCTIONS[op]
     names = ("a", "b", "c")
     a = rand(2, 3, 4)
@@ -331,11 +298,9 @@ def test_reductions_drop_their_axes(op, axis, device):
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_any_all_argmax(device):
-    """any, all, argmax and argmin by name."""
     a = rand(3, 4)
 
     def f(x):
-        """The boolean and index reductions of `x` over its axes."""
         positive = x > 0
         return F.any(positive, "b"), F.all(positive, "a"), F.argmax(x, "b"), F.argmin(x, "a")
 
@@ -350,7 +315,6 @@ def test_any_all_argmax(device):
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 @pytest.mark.parametrize("axis", ["a", "b", "c"])
 def test_softmax_over_a_name(axis, device):
-    """softmax and log_softmax over a name, wherever it is stored, keep the names."""
     a = rand(2, 3, 4)
     d = "abc".index(axis)
     soft, logsoft = call(
@@ -364,13 +328,10 @@ def test_softmax_over_a_name(axis, device):
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_dims_by_name(device):
-    """Methods and functional ops that take a dimension take a name too, the same as its position, and
-    keep the names they can."""
     a, w = rand(2, 3, 4, seed=1), rand(4, seed=2)
     idx = np.array([[[2], [0], [1]], [[1], [1], [0]]], dtype=np.int32)
 
     def f(x, w, idx):
-        """Each op by name; then by position."""
         return (
             x.transpose("seq", "embed"),
             x.permute("embed", "batch", "seq"),
@@ -429,8 +390,6 @@ def test_dims_by_name(device):
     ],
 )
 def test_dot_by_name(a_names, b_names, over, out, device):
-    """dot sums the named axes, batches over the other shared ones and keeps the rest, whatever the
-    operands' orders: against numpy's einsum."""
     sizes = {"batch": 3, "embed": 8, "out": 5, "h": 2, "q": 3, "k": 4, "d": 8, "a": 2, "b": 3, "c": 4, "e": 5}
     xa = rand(*(sizes[n] for n in a_names), seed=1)
     ya = rand(*(sizes[n] for n in b_names), seed=2)
@@ -445,11 +404,9 @@ def test_dot_by_name(a_names, b_names, over, out, device):
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_contract(device):
-    """contract sums every shared name but those kept, for two operands and a chain of three."""
     xa, ya, za = rand(2, 3, 4, seed=1), rand(4, 3, 5, seed=2), rand(5, 3, 6, seed=3)
 
     def f(x, y, z):
-        """Two-operand and three-operand contractions."""
         return N.contract(x, y), N.contract(x, y, keep="b"), N.contract(x, y, z)
 
     two, kept, three = call(
@@ -465,11 +422,9 @@ def test_contract(device):
 
 
 def test_dot_dtypes():
-    """dot accumulates float16 in float32 and rounds to float16 by default; output_dtype keeps float32."""
     xa, ya = rand(4, 8, seed=1).astype(np.float16), rand(8, 3, seed=2).astype(np.float16)
 
     def f(x, y):
-        """The default and a float32 output."""
         return N.dot(x, y, "k"), N.dot(x, y, "k", output_dtype="float32")
 
     half, single = call(f, named(xa, ("m", "k")), named(ya, ("k", "n")))
@@ -481,12 +436,9 @@ def test_dot_dtypes():
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_rename_split_merge(device):
-    """rename changes names only; unflatten splits one axis into several named ones (one size inferred);
-    flatten by names merges several into one, transposing first only when they are not adjacent in order."""
     a = rand(2, 12, 3)
 
     def f(x):
-        """Splits, merges back, and merges axes out of order."""
         s = x.unflatten("hd", {"h": 4, "d": -1})
         return s, s.flatten(("h", "d"), "hd"), s.flatten(("d", "b"), "db"), x.rename(hd="embed")
 
@@ -503,13 +455,10 @@ def test_rename_split_merge(device):
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_indexing_by_name(device):
-    """Ints drop an axis, slices narrow one, and a named tensor of indices gathers (an embedding lookup);
-    positional indexing keeps the names of the axes it keeps."""
     a = rand(4, 5, 6)
     ids = np.array([[3, 0], [1, 1], [2, 3]], dtype=np.int32)
 
     def f(x, ids):
-        """Indexing by name, a gather by name, and positional indexing."""
         return x[{"seq": 2, "embed": slice(1, 4)}], x[{"vocab": ids}], x[:, 1], x[ids]
 
     picked, gathered, positional, embedded = call(
@@ -526,11 +475,9 @@ def test_indexing_by_name(device):
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_concatenate_and_stack(device):
-    """cat and stack along a name align each tensor to the first's order by name; stack names its new axis."""
     xa, ya = rand(2, 3, seed=1), rand(4, 2, seed=2)
 
     def f(x, y, z):
-        """y (stored transposed) concatenated after x along "n"; x and z stacked along "s"."""
         return F.cat([x, y], "n"), F.stack([x, z], "s")
 
     cat, stacked = call(
@@ -597,13 +544,10 @@ RULE_CASES = {
 
 @pytest.mark.parametrize("name", sorted(RULE_CASES))
 def test_every_rule(name):
-    """Each primitive that names its result (``Primitive::names``) names it as its rule says; one that doesn't
-    (iota, full, ...) drops names."""
     build, want = RULE_CASES[name]
     got = []
 
     def f(x, s):
-        """The primitive on named float, int, bool and square operands."""
         i = (x * 0).to("int32")
         out = build(x, i, x > 0, s)
         got.extend(o.names for o in (out if isinstance(out, tuple) else (out,)))
@@ -614,12 +558,9 @@ def test_every_rule(name):
 
 
 def test_primitives_without_a_rule_drop_names():
-    """A primitive with no rule gives an unnamed result: one of named operands (a custom op's), and the
-    factories, whose unnamed results take a named operand's names in an elementwise op."""
     got = []
 
     def f(x):
-        """A rule-less op's result added to a named operand."""
         ones = prims.full((2, 3), 1.0, "float32")
         got.extend([prims.iota("int32", (2, 3), 0).names, ones.names, (x + ones).names])
         return x
@@ -629,7 +570,6 @@ def test_primitives_without_a_rule_drop_names():
 
 
 def test_errors():
-    """Unknown names, size mismatches, unnamed contractions and misused ops raise clearly."""
     x = meta(2, 3).rename("a", "b")
     y = meta(4, 3).rename("a", "b")
     z = meta(3, 5).rename("b", "c")
@@ -666,24 +606,19 @@ def test_errors():
 
 
 def test_ops_need_a_trace():
-    """Ops on named tensors run inside lumen.compile only, as every lumen op."""
     with pytest.raises(RuntimeError, match="only while tracing"):
         F.exp(lumen.from_numpy(rand(2)).rename("a"))
 
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_gradients_match_the_positional_version(device):
-    """lumen.grad through named ops (a gradient of a named argument comes back named) and
-    .backward()/.grad give the positional program's gradients."""
     xa, wa, ba = rand(3, 4, seed=1), rand(5, 4, seed=2), rand(5, seed=3)
 
     def named_loss(x, w, b):
-        """A named linear layer, tanh, a softmax over "out" and a logsumexp."""
         h = F.tanh(N.dot(x, w, "embed") + b)
         return _logsumexp(F.log_softmax(h, "out") * h, ("batch", "out"))
 
     def positional_loss(x, w, b):
-        """`named_loss` written positionally, x [batch, embed], w [out, embed]."""
         h = F.tanh(F.matmul(x, w.mT, "float32", "float32") + b)
         s = F.log_softmax(h, 1) * h
         m = F.amax(s)
@@ -697,7 +632,6 @@ def test_gradients_match_the_positional_version(device):
         np.testing.assert_allclose(host(g), lumen.to_numpy(w.to("cpu")), rtol=1e-5, atol=1e-6)
 
     def torch_style(x, w, b):
-        """The same loss's gradients through backward() and .grad."""
         loss = named_loss(x, w, b)
         loss.backward()
         return loss, x.grad, w.grad
@@ -709,12 +643,9 @@ def test_gradients_match_the_positional_version(device):
 
 
 def test_vjp_and_jvp_of_named_tensors():
-    """vjp takes named cotangents (aligned to their values by name) and returns cotangents named as the
-    primals; jvp takes named tangents and returns tangents named as the outputs."""
     xa, ta = rand(2, 3, seed=1), rand(2, 3, seed=2)
 
     def f(x, t):
-        """vjp and jvp of an exp-sum by name; a vjp whose cotangent is stored transposed."""
         fn = lambda x: F.sum(F.exp(x), "b")  # noqa: E731
         out, pull = lumen.vjp(fn, x)
         (ct,) = pull(out * 0 + 1)
@@ -731,34 +662,27 @@ def test_vjp_and_jvp_of_named_tensors():
 
 
 class NamedMLP(lumen.nn.Module):
-    """A gated MLP whose weights are named tensors."""
-
     w_in: lumen.Tensor
     w_gate: lumen.Tensor
     w_out: lumen.Tensor
 
     def __call__(self, x):
-        """`x` (with an "embed" axis) through the MLP, by name."""
         h = N.dot(x, self.w_in, "embed") * F.sigmoid(N.dot(x, self.w_gate, "embed"))
         return N.dot(h, self.w_out, "mlp")
 
 
 def named_mlp(e, m):
-    """A NamedMLP of meta weights, [embed, mlp] and [mlp, embed]."""
     return NamedMLP(
         meta(e, m).rename("embed", "mlp"), meta(e, m).rename("embed", "mlp"), meta(m, e).rename("mlp", "embed")
     )
 
 
 def test_named_module_weights():
-    """A module's named weights are traced with their names, keep them through load_state_dict, and a
-    module whose weights are named otherwise traces anew."""
     e, m = 4, 6
     mlp = named_mlp(e, m)
     traced = []
 
     def f(mlp, x):
-        """Records the weights' names inside the trace, and runs the MLP."""
         traced.append(tuple(w.names for w in mlp.parameters()))
         return mlp(x)
 
@@ -784,7 +708,6 @@ def test_named_module_weights():
 
 
 def attention(x, wq, wk, wv, wo, heads):
-    """Causal multi-head self attention by name: x [batch, seq, embed], projections split into heads."""
     s = x.size("seq")
     q = N.dot(x, wq, "embed").unflatten("qkv", {"heads": heads, "head": -1})
     k = N.dot(x, wk, "embed").unflatten("qkv", {"heads": heads, "head": -1}).rename(seq="key")
@@ -797,7 +720,6 @@ def attention(x, wq, wk, wv, wo, heads):
 
 
 def attention_reference(x, wq, wk, wv, wo, heads):
-    """`attention` in float64 NumPy, positionally: x [B, S, E], w* [E, H*D] and wo [H*D, E]."""
     x, wq, wk, wv, wo = (a.astype(np.float64) for a in (x, wq, wk, wv, wo))
     b, s, _ = x.shape
     q, k, v = ((x @ w).reshape(b, s, heads, -1) for w in (wq, wk, wv))
@@ -810,8 +732,6 @@ def attention_reference(x, wq, wk, wv, wo, heads):
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_named_transformer_block(device):
-    """A causal attention and a gated MLP (named module weights) written with names, compiled, match NumPy
-    positionally; inputs stored in another order than the weights expect give the same result."""
     b, s, e, heads, m = 2, 8, 16, 4, 32
     xa = rand(b, s, e, seed=0) * 0.5
     wq, wk, wv, wo = (rand(e, e, seed=i + 1) * 0.25 for i in range(4))
@@ -819,7 +739,6 @@ def test_named_transformer_block(device):
     values = {n: rand(*t.shape, seed=10 + i) * 0.25 for i, (n, t) in enumerate(mlp.named_parameters())}
 
     def block(mlp, x, wq, wk, wv, wo):
-        """A pre-residual transformer block by name."""
         h = x + attention(x, wq, wk, wv, wo, heads)
         return h + mlp(h)
 

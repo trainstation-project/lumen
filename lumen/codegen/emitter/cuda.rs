@@ -1,11 +1,7 @@
-//! CUDA emitter: CuTe DSL statements computing a fused body's values at a scalar flat index.
+//! CUDA scalar emitter (CuTe DSL).
 //!
-//! Each thread computes one element at a time, so loads take no mask (the kernel guards the index)
-//! and every value is a scalar. Floats add, subtract and multiply rounded to nearest even
-//! (`math.add`/`mul` with `rounding`), which no compiler stage contracts into an FMA: the
-//! program runs exactly as traced. Division and square roots are correctly rounded as written.
-//! `math` is the generated module's: `cute.math`, or its fast approximations under
-//! `config.compiler.fast_math`.
+//! Uses `math.add`/`mul` with `NEAREST_EVEN` so compilers don't contract into FMA.
+//! `math` is `cute.math` or its fast-math counterpart under `config.compiler.fast_math`.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
@@ -17,52 +13,36 @@ use crate::graph::{BinaryOp, Graph, Node, Primitive, UnaryOp, Var};
 use crate::tensor::contiguous_strides;
 use crate::{DType, Scalar};
 
-/// Rounding argument of `cute.math`'s exactly rounded add and multiply.
 const RN: &str = "rounding=math.RoundingMode.NEAREST_EVEN";
 
-/// Builds the CuTe statements computing body values at symbolic flat indices, memoizing each
-/// `(var, index)` so shared subexpressions are emitted once.
 pub(crate) struct Emitter<'a> {
     pub(crate) body: &'a Graph,
-    /// Per body input, whether it is passed as a scalar argument rather than a tensor.
     by_value: &'a [bool],
-    /// Position in `body.nodes()` of each var's producer.
     producer: HashMap<Var, usize>,
-    /// Per body input, the strides its tensor is read at (its elements from the first).
     pub(crate) strides: Vec<Vec<usize>>,
-    /// Emitted statements, each indented by `indent`.
     pub(crate) lines: String,
-    /// Indent of each emitted statement.
     pub(crate) indent: String,
-    /// Local name already holding `(var, index expression)`.
     pub(crate) values: HashMap<(Var, String), String>,
-    /// Local name already holding each index expression.
     pub(crate) indices: HashMap<String, String>,
-    /// Inputs read at the walk's own index `j`, read from their fragment `fin{k}` at `v` (the element's
-    /// place in the thread's vector) instead.
+    /// Inputs read at `j`, fetched from register fragment `fin{k}[v]` instead.
     pub(crate) fragments: BTreeSet<usize>,
-    /// Whether an input is read out of row-major order (its strides not decreasing, as a transpose's), so
-    /// consecutive indices read far apart.
+    /// True if any input is read out of row-major order.
     pub(crate) scattered: bool,
-    /// Counter for fresh local names.
     pub(crate) locals: usize,
 }
 
 impl<'a> Emitter<'a> {
-    /// Fresh local name with `prefix`.
     fn fresh(&mut self, prefix: &str) -> String {
         self.locals += 1;
         format!("{prefix}{}", self.locals - 1)
     }
 
-    /// Emits `expr` into a new local and returns its name.
     pub(crate) fn local(&mut self, expr: String) -> String {
         let name = self.fresh("t");
         writeln!(self.lines, "{}{name} = {expr}", self.indent).unwrap();
         name
     }
 
-    /// `x` widened to the float type math is done in (f32 unless already f32/f64), and that type.
     fn computed(&mut self, x: &str, dtype: DType) -> (String, &'static str) {
         match dtype {
             DType::F64 => (x.to_string(), "cutlass.Float64"),
@@ -74,13 +54,11 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// `x + y` of floats of `dtype`, rounded once to it (half floats in float32, then rounded).
     fn add(&mut self, x: &str, y: &str, dtype: DType) -> String {
         self.rounded("add", x, y, dtype)
     }
 
-    /// `x op y` (`op` `add` or `mul`) of floats of `dtype`, rounded once: computed in float32 for
-    /// half floats, whose sum or product of two values float32 holds exactly enough to round once.
+    /// Half floats compute in f32 (exact enough to round once).
     fn rounded(&mut self, op: &str, x: &str, y: &str, dtype: DType) -> String {
         match dtype {
             DType::F32 | DType::F64 => format!("math.{op}({x}, {y}, {RN})"),
@@ -94,7 +72,6 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Expression applying `op` to `x`, matching XLA semantics for integer and float operands.
     fn unary(&mut self, op: UnaryOp, x: String, operand: DType, out: DType) -> String {
         use UnaryOp::*;
         let t = cute_type(out).expect("a CuTe dtype");
@@ -146,7 +123,6 @@ impl<'a> Emitter<'a> {
         format!("({value}).to({t})")
     }
 
-    /// Expression applying `op` to `x` and `y`; `operand`/`other` are their dtypes.
     fn binary(
         &mut self,
         op: BinaryOp,
@@ -265,10 +241,7 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Inverse error function via Giles' single-precision approximation: two polynomials in
-    /// `w = -log(1 - a^2)`, split at `w = 5`. Each element evaluates only its branch's, as MPS
-    /// does: the branch picks the coefficients and the point, and each step is one explicit FMA
-    /// (the approximation's own arithmetic, not traced multiplies and adds).
+    /// Giles' single-precision approximation (`w = -log(1 - a^2)`, split at `w = 5`) with explicit FMAs.
     fn erf_inv(&mut self, a: &str, f: &str) -> String {
         const SMALL: [&str; 9] = [
             "2.81022636e-08",
@@ -322,8 +295,6 @@ impl<'a> Emitter<'a> {
         )
     }
 
-    /// Binds an index expression to a local, reusing the local for repeated expressions; a bare name or
-    /// number is its own.
     fn index(&mut self, expr: String) -> String {
         if expr.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return expr;
@@ -339,8 +310,6 @@ impl<'a> Emitter<'a> {
         name
     }
 
-    /// Translates flat output index `idx` of a layout op (reshape, broadcast, transpose, slice) into
-    /// the flat index of its operand.
     fn operand_index(&mut self, node: &Node, idx: String) -> String {
         use Primitive::*;
 
@@ -392,16 +361,12 @@ impl<'a> Emitter<'a> {
     }
 }
 
-/// Whether `strides` (in elements, per dimension) read out of row-major order: a later dimension's
-/// stride above an earlier one's, broadcast (zero) strides aside.
 fn out_of_order(strides: &[usize]) -> bool {
     let strides: Vec<usize> = strides.iter().copied().filter(|&s| s > 0).collect();
     strides.windows(2).any(|w| w[0] < w[1])
 }
 
-/// CUDA emitter: CuTe statements a fused body's values are computed in.
 impl<'a> Emit<'a> for Emitter<'a> {
-    /// Emitter for `body` with no statements yet, every input read contiguously.
     fn new(body: &'a Graph, by_value: &'a [bool]) -> Self {
         Emitter {
             body,
@@ -427,7 +392,6 @@ impl<'a> Emit<'a> for Emitter<'a> {
         }
     }
 
-    /// Name of a local holding `v` at flat index `idx`, emitting the statements that compute it.
     fn value(&mut self, v: Var, idx: String) -> String {
         let key = (v, idx.clone());
 
@@ -567,14 +531,12 @@ impl<'a> Emit<'a> for Emitter<'a> {
                         let i = self.operand_index(node, idx);
                         return self.value(node.inputs[0], i);
                     }
-                    // Each element's partner, read at `idx ^ distance`: out of order across a thread's elements.
                     SwapPairs { distance } => {
                         self.scattered = true;
                         let i = self.index(format!("({idx}) ^ {distance}"));
                         return self.value(node.inputs[0], i);
                     }
                     Full { fill_value, .. } => constant(ty.dtype, *fill_value),
-                    // The output is `[outer, picks, after]`: read the pick, then the operand's row it names.
                     Gather { axis } => {
                         let (x, indices) =
                             (body.type_of(node.inputs[0]), body.type_of(node.inputs[1]));
@@ -610,9 +572,7 @@ impl<'a> Emit<'a> for Emitter<'a> {
                         let coord =
                             self.index(format!("({idx} // {}) % {}", spans[d], ty.shape[d]));
 
-                        // Every part is read (scalar code computes each), with the coordinate
-                        // clamped so out-of-range parts still read valid addresses; the coordinate
-                        // then picks the part's value.
+                        // Clamp indices so unselected branches still read valid addresses.
                         let (mut start, mut parts) = (0, Vec::new());
 
                         for &u in &node.inputs {

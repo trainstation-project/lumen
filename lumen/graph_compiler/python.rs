@@ -1,6 +1,3 @@
-//! Python bindings of the graph compiler: the `Plan` class, kernel launch capture for code
-//! dumps, and the hooks that launch Triton kernels through Python.
-
 #[cfg(lumen_cuda_linked)]
 use crate::codegen::devices::cuda::Cuda;
 #[cfg(lumen_cuda_linked)]
@@ -23,7 +20,6 @@ use crate::graph::{Primitive, TensorType};
 use crate::plan::Buffer;
 use crate::tensor::python::{PyTensor, dtype_name};
 
-/// A compiled plan of a traced graph, runnable on tensors from Python.
 #[pyclass(name = "Plan", module = "lumen", frozen)]
 struct PyPlan {
     inner: Box<dyn Plan>,
@@ -31,8 +27,6 @@ struct PyPlan {
 
 #[pymethods]
 impl PyPlan {
-    /// Compiles `graph` for `device`; `donate`, `parameters`, `packable` and `scalars` are input
-    /// positions, `donate_into` `(input, output)` pairs, and `fuse` overrides MPS and CUDA fusion.
     #[new]
     #[pyo3(signature = (graph, device = None, fuse = None, donate = Vec::new(), parameters = None, packable = Vec::new(), scalars = Vec::new(), donate_into = Vec::new()))]
     #[allow(clippy::too_many_arguments)]
@@ -61,7 +55,6 @@ impl PyPlan {
             )));
         }
 
-        // Position lists become per-input masks for the compiler options.
         let mask = |positions: &[usize]| (0..n).map(|i| positions.contains(&i)).collect();
         let mut config = crate::graph_compiler::config::config();
         config.fuse = fuse.unwrap_or(config.fuse);
@@ -82,7 +75,7 @@ impl PyPlan {
         Ok(PyPlan { inner })
     }
 
-    /// Packed parameter blocks as `(member input positions, dimension they are packed along)`.
+    /// Packed blocks as `(member input positions, packed axis)`.
     #[getter]
     fn packed(&self) -> Vec<(Vec<usize>, usize)> {
         self.inner.packed().to_vec()
@@ -94,7 +87,6 @@ impl PyPlan {
         self.inner.interleaved().to_vec()
     }
 
-    /// Runs an owned plan with its state in `workspace`, returning the outputs.
     fn run_in(
         &self,
         workspace: PyRef<'_, PyTensor>,
@@ -110,7 +102,6 @@ impl PyPlan {
         Ok(outputs.into_iter().map(PyTensor::wrap).collect())
     }
 
-    /// Whether any step runs on the Apple Neural Engine.
     #[getter]
     fn neural_engine(&self) -> bool {
         self.inner.steps().iter().any(|s| {
@@ -118,9 +109,6 @@ impl PyPlan {
         })
     }
 
-    /// Whether a CUDA graph can capture this plan's steps: it runs as steps (not host and device
-    /// stages), and none moves values to or from the host, waits on the host or another stream,
-    /// calls out to a custom op or a Pallas kernel, or runs a collective.
     #[getter]
     fn capturable(&self) -> bool {
         self.inner.staged().is_none()
@@ -140,7 +128,6 @@ impl PyPlan {
             })
     }
 
-    /// Drops the cached Neural Engine models of this plan's steps (MPS builds only).
     fn _invalidate_neural_engine(&self) {
         #[cfg(lumen_mps_linked)]
         crate::graph_compiler::passes::neural_engine::mps::invalidate(
@@ -148,19 +135,16 @@ impl PyPlan {
         );
     }
 
-    /// Bytes of device workspace the plan needs.
     #[getter]
     fn workspace_bytes(&self) -> usize {
         self.inner.workspace_bytes()
     }
 
-    /// Byte alignment the workspace must have.
     #[getter]
     fn workspace_alignment(&self) -> usize {
         self.inner.workspace_alignment()
     }
 
-    /// Each step as a dict of its primitive's fields plus buffers, types, views, scratch, scope and sources.
     fn steps<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
         let typed = |(buffer, ty): &(Buffer, TensorType)| {
             (buffer.to_string(), dtype_name(ty.dtype), ty.shape.clone())
@@ -191,7 +175,6 @@ impl PyPlan {
             .collect()
     }
 
-    /// Runs the plan on `inputs`, on `device` if given, else on the inputs' device.
     #[pyo3(signature = (inputs, device = None))]
     fn run(
         &self,
@@ -209,25 +192,21 @@ impl PyPlan {
         Ok(outputs.into_iter().map(PyTensor::wrap).collect())
     }
 
-    /// The plan's text listing of steps and buffers.
     fn __str__(&self) -> String {
         self.inner.to_string()
     }
 
-    /// The plan's text listing of steps and buffers.
     fn __repr__(&self) -> String {
         self.inner.to_string()
     }
 }
 
-/// Starts recording kernel launches.
 #[pyfunction]
 fn _capture_launches() {
     crate::profiler::launched::capture();
 }
 
-/// A captured launch: step index, step label, kernel name, generated code, and Pallas
-/// `(module, spec)` template if any.
+/// `(step, label, kernel, code, Pallas (module, spec))`.
 type Captured = (
     usize,
     &'static str,
@@ -236,7 +215,6 @@ type Captured = (
     Option<(String, String)>,
 );
 
-/// Launches recorded since `_capture_launches`.
 #[pyfunction]
 fn _captured_launches() -> Vec<Captured> {
     crate::profiler::launched::captured()
@@ -245,7 +223,6 @@ fn _captured_launches() -> Vec<Captured> {
         .collect()
 }
 
-/// Metal source of a generated fusion kernel by name, or `None` (always on non-MPS builds).
 #[pyfunction]
 fn _kernel_source(name: &str) -> Option<String> {
     #[cfg(lumen_mps_linked)]
@@ -258,7 +235,6 @@ fn _kernel_source(name: &str) -> Option<String> {
     };
 }
 
-/// Triton helper functions as `(parameter, name, source)` triples for the Python launcher.
 fn triton_functions(
     functions: &[crate::runtime::kernel::triton::Function],
 ) -> Vec<(&str, &str, &str)> {
@@ -268,7 +244,6 @@ fn triton_functions(
         .collect()
 }
 
-/// Kernel source preceded by the helper functions passed to it, for launch capture.
 fn triton_code(kernel: &str, functions: &[crate::runtime::kernel::triton::Function]) -> String {
     let passed: Vec<String> = functions
         .iter()
@@ -278,8 +253,6 @@ fn triton_code(kernel: &str, functions: &[crate::runtime::kernel::triton::Functi
     [passed.join("\n"), kernel.to_owned()].join("\n")
 }
 
-/// A kernel compiled for one of a step's launches: the kernel's name, launch config and template
-/// constexprs, and the device and argument classes it was compiled for.
 #[cfg(lumen_cuda_linked)]
 struct Entry {
     name: String,
@@ -290,12 +263,7 @@ struct Entry {
     kernel: std::sync::Arc<crate::runtime::kernel::cuda::driver::Compiled>,
 }
 
-/// Launches a Triton kernel from Rust when it compiles to a plain launch, returning whether it did (or
-/// had nothing to launch); otherwise the caller's Python launch runs it. The kernel is found in the
-/// step's `launches` by its `name`, launch `config`, template `constexprs` and its `values`' classes (its
-/// runtime parameters, in order, each run's own); the first launch of a class builds its `identity` (the
-/// kernel, its constexprs and launch options) and compiles it with `compile`, the Python launcher's call
-/// with `compile=True`.
+/// Launches via `cuLaunchKernel` when compiled as a plain launch; returns `false` to fall back to Python.
 #[cfg(lumen_cuda_linked)]
 #[allow(clippy::too_many_arguments)]
 fn direct(
@@ -408,22 +376,19 @@ fn direct(
     Ok(true)
 }
 
-/// The names of a launch's generated helper functions, which content-hash their sources.
+/// Helper function names content-hash their sources.
 #[cfg(lumen_cuda_linked)]
 fn names(functions: &[crate::runtime::kernel::triton::Function]) -> String {
     let names: Vec<&str> = functions.iter().map(|f| f.name.as_str()).collect();
     names.join(",")
 }
 
-/// Makes `t`'s CUDA device current before a launch.
 fn current(t: &crate::Tensor) {
     if let Device::Cuda(index) = t.device() {
         crate::device::cuda::CUDA.set_device(index);
     }
 }
 
-/// Launches lumen's Triton GEMM on `[a, b, out]` with `sizes`, the tile `config`, and the fused epilogue; with
-/// `gemv`, its matrix-vector kernel.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn triton_gemm(
     tensors: [&crate::Tensor; 3],
@@ -435,7 +400,6 @@ pub(crate) fn triton_gemm(
     epilogue: &crate::codegen::dot_general::triton::launch::Epilogue,
     gemv: bool,
 ) -> Result<(), String> {
-    // The GEMM, or for a matrix-vector product the GEMV: the same arguments, another kernel and grid.
     let (module, kernel) = match gemv {
         true => ("gemv_kernel", "gemv"),
         false => ("gemm_kernel", "gemm"),
@@ -567,7 +531,6 @@ pub(crate) fn triton_gemm(
     Python::attach(|py| call(py, None).map(|_| ())).map_err(|e| e.to_string())
 }
 
-/// Launches a generated Triton elementwise loop kernel over `n` elements in `programs` programs.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn triton_loop(
     kernel: &crate::codegen::devices::triton::Kernel,
@@ -610,12 +573,11 @@ pub(crate) fn triton_loop(
 
     let call = |py: Python<'_>, kwargs: Option<Bound<'_, PyDict>>| -> PyResult<Py<PyAny>> {
         let inputs: Vec<PyTensor> = inputs.iter().map(|t| PyTensor::wrap(t.clone())).collect();
-        // Inputs passed by value (scalars) are named by position for the launcher.
         let scalars: Vec<usize> = (0..kernel.by_value.len())
             .filter(|&k| kernel.by_value[k])
             .collect();
 
-        // A template kernel takes the tensors as its `EXTRA` tuple and its constexprs by name.
+        // Templates take tensors as `EXTRA` and constexprs by name.
         if let Some(template) = kernel.template {
             let (module, name) = template.kernel();
 
@@ -728,7 +690,6 @@ pub(crate) fn triton_loop(
     Python::attach(|py| call(py, None).map(|_| ())).map_err(|e| e.to_string())
 }
 
-/// Launches one of lumen's Triton flash-attention kernels (`launch.kernel`) with its tile config.
 pub(crate) fn triton_attention(
     launch: &crate::codegen::attention::triton::launch::Launch,
 ) -> Result<(), String> {
@@ -837,13 +798,6 @@ pub(crate) fn triton_attention(
     Python::attach(|py| call(py, None).map(|_| ())).map_err(|e| e.to_string())
 }
 
-/// Writes `a @ b` (the CUDA backend's matmul, tensors (m, k) and (k, n), or batched) to `output` on lumen's stream with
-/// `config`'s tile, or untuned the one `codegen::dot_general::cuda::untuned` picks for the product's shape, as
-/// elementwise kernels launch: `lumen.codegen.dot_general.cuda.launch.compile` compiles the GEMM once for the
-/// tensors' dtypes, majors, layouts and batching, the tile, whether the tile divides m and n, and k (each an `aligned`
-/// GEMM without those bounds checks), each operand's copy width (`copy_bytes`), and a fused epilogue's module and
-/// whether its tensors are 16-byte aligned; every launch is a `cuLaunchKernel` from here, passing each operand (and
-/// the product) as its address and a fused epilogue's tensors as pointers, without Python.
 #[cfg_attr(not(lumen_cuda_linked), allow(unused_variables))]
 pub(crate) fn cuda_gemm(
     a: &crate::Tensor,
@@ -891,7 +845,6 @@ pub(crate) fn cuda_gemm(
         let aligned_n = n % config.tile_n == 0;
         let aligned_k = k % config.tile_k == 0;
 
-        // The tensors the kernel takes as CuTe tensors: the operands, and the product when it writes it.
         let product: Vec<&crate::Tensor> = match &output {
             Output::Product(d) => vec![*d],
             Output::Epilogue { .. } => Vec::new(),
@@ -899,8 +852,7 @@ pub(crate) fn cuda_gemm(
 
         let operands: Vec<&crate::Tensor> = [a, b].into_iter().chain(product).collect();
 
-        // Each operand's copy width: the widest vector its address, contiguous extent and strides allow (16 for a
-        // product the GEMM doesn't write). Keyed only when one is narrower, so an aligned GEMM's key is as before.
+        // Keyed only when narrower than 16 bytes so aligned GEMM keys stay unchanged.
         let mut widths = [16; 3];
 
         for (w, t) in widths.iter_mut().zip(&operands) {
@@ -927,7 +879,6 @@ pub(crate) fn cuda_gemm(
         let (a_major, a) = gemm_tensor(a, false, ["m", "k"])?;
         let (b_major, b) = gemm_tensor(b, true, ["k", "n"])?;
 
-        // A fused epilogue's tensors, its inputs then its outputs, and whether all start 16-byte aligned.
         let (d_major, mut values, extra) = match &output {
             Output::Product(d) => {
                 let (major, d) = gemm_tensor(d, false, ["m", "n"])?;
@@ -1015,9 +966,7 @@ pub(crate) fn cuda_gemm(
     Err("dot_general: CUDA kernels launch only where lumen links CUDA".into())
 }
 
-/// The widest vector, in bytes, the GEMM can copy `t` by along its contiguous dimension: 16, 8, 4 or 2 (one element
-/// of a 16-bit `t`), dividing its address, every non-unit stride's bytes and its contiguous extent's bytes, so each
-/// vector lies wholly inside the tensor or outside it.
+/// Widest copy width (16/8/4/2) dividing address, contiguous extent and non-unit strides.
 #[cfg(lumen_cuda_linked)]
 fn copy_bytes(t: &crate::Tensor) -> usize {
     let size = t.dtype().size_of();
@@ -1045,10 +994,6 @@ fn copy_bytes(t: &crate::Tensor) -> usize {
         .max(size)
 }
 
-/// Runs flash-attention forward `forward` on `tensors` (its operands' tensors) with `config` on lumen's stream, as the
-/// GEMM runs: `lumen.codegen.attention.cuda.launch.compile` compiles the kernel once for the operands' exact layouts,
-/// the score ops, the causal diagonal and the config, and every launch is a `cuLaunchKernel` from here, passing each
-/// operand as its address (its tensor's plus its offset).
 #[cfg_attr(not(lumen_cuda_linked), allow(unused_variables))]
 pub(crate) fn cuda_attention(
     forward: &crate::codegen::attention::cuda::Forward,
@@ -1148,12 +1093,8 @@ pub(crate) fn cuda_attention(
     Err("flash_attention: CUDA kernels launch only where lumen links CUDA".into())
 }
 
-/// Matrix `t` (rank 2, or 3 with a leading batch dim) as the CUDA GEMM's kernel takes it: the name (of `names`, its
-/// rows' and columns') of its contiguous dim, and the struct CuTe passes a tensor by: its address, its extents as
-/// int32 padded to 8 bytes, then its strides but the contiguous one's as int64, each in the kernel's mode order,
-/// (rows, cols, batch), or (cols, rows, batch) when `swapped` (B, which the kernel reads as (n, k)).
-/// `launch.compile` checks the struct's size against the compiled kernel's; an error when neither of `t`'s last two
-/// dims is contiguous.
+/// CuTe tensor struct (address, int32 extents padded to 8 bytes, non-unit-stride int64 strides) in
+/// (rows, cols, batch) order, or (cols, rows, batch) when `swapped`.
 #[cfg(lumen_cuda_linked)]
 fn gemm_tensor(
     t: &crate::Tensor,
@@ -1208,12 +1149,6 @@ fn gemm_tensor(
     Ok((name, Value::Struct(raw, at)))
 }
 
-/// Launches the CUDA backend's kernel `name` of module `source` on `tensors` (inputs, then its `outputs`
-/// outputs, each a flat view) over `n` elements, as a Triton kernel launches:
-/// `lumen.codegen.devices.cuda.compile` compiles it once for its tensors' dtypes and 16-byte alignment and
-/// a launch shape, and returns the loaded function, which every launch then runs by `cuLaunchKernel`
-/// from here, on lumen's stream (a CUDA graph's while it captures). The shape is the fastest of
-/// `shapes()` when autotuning (timed once a kernel and argument classes), else the untuned one.
 #[cfg_attr(not(lumen_cuda_linked), allow(unused_variables))]
 pub(crate) fn cuda_launch(
     name: &str,
@@ -1243,7 +1178,6 @@ pub(crate) fn cuda_launch(
             .max()
             .unwrap_or(1);
 
-        // The kernel compiled for launch shape `(threads, step_bytes)`.
         let compiled = |(threads, step_bytes): Shape| {
             driver::compiled(&format!("{key}|{threads}x{step_bytes}"), || {
                 let dtypes = tensors
@@ -1297,14 +1231,11 @@ pub(crate) fn cuda_launch(
     ))
 }
 
-/// Fewest elements a CUDA (CuTe) kernel is autotuned at: below, its launch costs more than any shape
-/// saves, and compiling every candidate would cost far more.
+/// Below this, launch overhead outweighs tuning and compile cost.
 #[cfg(lumen_cuda_linked)]
 const TUNED_ELEMENTS: usize = 1 << 20;
 
-/// The fastest launch shape of the kernel `key` names, timed on its first launch: each of `shapes()`
-/// built by `build` (its kernel and blocks) runs on `tensors`' inputs, writing scratch copies of its last
-/// `outputs` (so outputs aliasing an input stay unwritten), and the shape of the least time is kept.
+/// Uses scratch copies of outputs so aliased inputs stay untouched.
 #[cfg(lumen_cuda_linked)]
 fn tuned(
     key: &str,
@@ -1355,7 +1286,6 @@ fn tuned(
         .map(Value::of)
         .collect();
 
-    // Seconds per launch of `kernel` on `blocks` blocks: the best of two timed batches after a warm-up.
     let time = |kernel: &driver::Compiled, blocks: usize| -> Result<f64, String> {
         const REPS: usize = 10;
 
@@ -1408,9 +1338,6 @@ fn tuned(
     Ok(fastest.1)
 }
 
-/// The attention patterns the compiler recognises in the graph, one dict each: the q/k/v, score,
-/// second dot and output values (the output its rounding cast's when it narrows the dot), the softmax
-/// max/sum, the score chain, causal mask, dropout and member nodes.
 #[pyfunction]
 fn attentions<'py>(
     py: Python<'py>,
@@ -1466,9 +1393,6 @@ fn attentions<'py>(
         .collect()
 }
 
-/// Each RMS norm written out as primitives, as dicts: its operand `x` (before a widening cast the norm
-/// alone reads), `weight` (or None), output `out`, each row's `rms` (its `1 / rms` where `inverse`), and
-/// the `members` computed between them.
 #[pyfunction]
 fn rms_norms<'py>(py: Python<'py>, graph: PyRef<'_, PyGraph>) -> PyResult<Vec<Bound<'py, PyDict>>> {
     crate::graph_compiler::utils::rms_norm::rms_norms(&graph.inner)
@@ -1486,7 +1410,6 @@ fn rms_norms<'py>(py: Python<'py>, graph: PyRef<'_, PyGraph>) -> PyResult<Vec<Bo
         .collect()
 }
 
-/// Registers the module's Python functions and class.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_capture_launches, m)?)?;
     m.add_function(wrap_pyfunction!(_captured_launches, m)?)?;

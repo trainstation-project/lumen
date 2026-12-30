@@ -1,5 +1,3 @@
-"""Tests of tracing: graph text, retracing, primitives, dtypes, broadcasting, meta tensors and what a trace rejects."""
-
 import gc
 import re
 import warnings
@@ -14,7 +12,6 @@ from lumen import prims
 
 
 def test_graph_text():
-    """A traced graph prints as its primitives with types and parameters."""
     graph = lumen.make_graph(lambda x: F.sum(F.exp(x), -1))(lumen.zeros([2, 3]))
     assert str(graph) == (
         "{ lambda %0:f32[2,3]. let\n"
@@ -25,12 +22,7 @@ def test_graph_text():
 
 
 def test_a_compiled_function_prints_its_program():
-    """``lumen.compile`` returns a ``Compiled`` named after the function; it
-    prints the traced program of its latest call's signature, as
-    ``dump_code``'s ``program.py``, and says when nothing is traced yet."""
-
     def scaled(x):
-        """Doubles `x`."""
         return x * 2.0
 
     f = lumen.compile(scaled)
@@ -43,17 +35,11 @@ def test_a_compiled_function_prints_its_program():
 
 
 def test_deallocate_memory_frees_the_current_plans_workspace():
-    """``deallocate_memory`` frees the workspace of the latest call's
-    signature's plan only: the memory the function holds is 0 before its
-    first call and 0 again once every plan's is freed; other signatures keep
-    running, a freed one raises until ``allocate_memory``, and nothing
-    retraces."""
     from lumen.profiler import ProfilerActivity, profile, record_function
 
     traces = []
 
     def f(x):
-        """Records each trace and sums `x`'s rows."""
         traces.append(x.shape)
         return F.sum(x * x, -1)
 
@@ -62,13 +48,11 @@ def test_deallocate_memory_frees_the_current_plans_workspace():
     phases = []
 
     def phase(name, action):
-        """Runs `action` in a profiler range named `name`."""
         with record_function(name):
             action()
         phases.append(name)
 
     def raises(x):
-        """Checks a call with `x` raises, its plan's memory freed."""
         with pytest.raises(RuntimeError, match="allocate_memory"):
             f(x)
 
@@ -112,12 +96,10 @@ def test_deallocate_memory_frees_the_current_plans_workspace():
 
 
 def test_traces_once_per_signature():
-    """A compiled function retraces only for new shapes, dtypes or Python scalar values."""
     traces = []
 
     @lumen.compile
     def f(x, scale):
-        """Records each trace's input shape and scales `x`."""
         traces.append(x.shape)
         return x * scale
 
@@ -135,14 +117,12 @@ def test_traces_once_per_signature():
 
 
 def test_multiple_outputs_and_passthrough():
-    """A program may return an input unchanged alongside computed values."""
     x = lumen.tensor([1.0, 2.0])
     a, b = run(lambda x: (x, x + 1), x)
     assert a.tolist() == [1.0, 2.0] and b.tolist() == [2.0, 3.0]
 
 
 def test_ops_need_a_trace():
-    """Primitives outside a trace raise, and eager tensor arithmetic is not supported."""
     with pytest.raises(RuntimeError, match="while tracing"):
         prims.full((2,), 1.0, "float32")
     with pytest.raises(TypeError):
@@ -150,10 +130,7 @@ def test_ops_need_a_trace():
 
 
 def test_data_dependent_control_flow_is_rejected():
-    """Branching on a traced value raises a TypeError."""
-
     def f(x):
-        """Branches on the sign of the sum of `x`."""
         return x if F.sum(x) > 0 else -x
 
     with pytest.raises(TypeError, match="control flow"):
@@ -161,16 +138,12 @@ def test_data_dependent_control_flow_is_rejected():
 
 
 def test_must_return_traced_tensors():
-    """A program returning a non-tensor raises a TypeError."""
     with pytest.raises(TypeError):
         lumen.compile(lambda x: 1.0)(lumen.ones([2]))
 
 
 def test_factories_record_primitives_while_tracing():
-    """Factories called while tracing become graph nodes broadcast like operands."""
-
     def f(x):
-        """Adds tensors from each factory to `x`."""
         return x + lumen.ones([3]) + lumen.full([2, 3], 2.0) + lumen.arange(3) + lumen.zeros([3])
 
     x = lumen.zeros([2, 3])
@@ -183,7 +156,6 @@ def test_factories_record_primitives_while_tracing():
 
 
 def test_prims_do_not_broadcast_or_promote():
-    """Primitives need operands of one type and float ops float operands."""
     x, y = lumen.zeros([2, 3]), lumen.zeros([3])
     with pytest.raises(ValueError, match="same type"):
         lumen.compile(prims.add)(x, y)
@@ -194,11 +166,9 @@ def test_prims_do_not_broadcast_or_promote():
 
 
 def test_prims_compose():
-    """Primitives compose into a program numpy agrees with."""
     x = rand(2, 3)
 
     def f(x):
-        """Where `x` is below its row max, `x` plus its column index, else the row max."""
         m = prims.broadcast_in_dim(prims.reduce_max(x, (1,)), (2, 3), (0,))
         i = prims.iota("float32", (2, 3), 1)
         return prims.select(prims.lt(x, m), prims.add(x, i), m)
@@ -208,7 +178,6 @@ def test_prims_compose():
 
 
 def test_no_implicit_dtype_changes():
-    """Python scalars take the tensor's dtype, and mixed dtypes raise instead of promoting."""
     i, f = lumen.tensor([1, 2]), lumen.tensor([1.0, 2.0])
     half = lumen.tensor([1.0], dtype="float16")
     assert run(lambda i: i * 2, i).dtype == np.int64
@@ -242,7 +211,6 @@ def test_no_implicit_dtype_changes():
 
 
 def test_broadcasting():
-    """Operators broadcast as numpy does, and incompatible shapes raise."""
     a, b = rand(4, 1, 3), rand(5, 1, seed=1)
     np.testing.assert_allclose(
         run(lambda a, b: a * b - a, lumen.from_numpy(a), lumen.from_numpy(b)), a * b - a, rtol=1e-6
@@ -252,7 +220,6 @@ def test_broadcasting():
 
 
 def test_a_matmul_names_its_dtypes():
-    """`@` and an einsum without dtypes raise, asking for them."""
     x = lumen.empty([2, 3], device="meta")
     with pytest.raises(TypeError, match="@ has no dtypes"):
         lumen.make_graph(lambda x: x @ x.t())(x)
@@ -261,7 +228,6 @@ def test_a_matmul_names_its_dtypes():
 
 
 def test_meta_tensors_have_no_data():
-    """Meta tensors have shapes and dtypes but every data read raises."""
     x = lumen.empty([2, 3], device="meta")
     assert (x.device, x.shape, x.dtype) == ("meta:0", [2, 3], "float32")
     assert repr(x) == "Tensor(shape=[2, 3], dtype=f32, device=meta)"
@@ -274,10 +240,7 @@ def test_meta_tensors_have_no_data():
 
 
 def test_tracing_and_running_on_meta_tensors():
-    """Programs trace and run on meta tensors, yielding meta results."""
-
     def f(x, w):
-        """relu of a matmul and a row sum."""
         return F.relu(F.matmul(x, w, "float32", x.dtype)), F.sum(x, -1)
 
     x, w = lumen.empty([8, 4], device="meta"), lumen.empty([4, 16], device="meta")
@@ -289,10 +252,6 @@ def test_tracing_and_running_on_meta_tensors():
 
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA, TPU], indirect=True)
 def test_softmax_traces_to_its_primitives(device):
-    """softmax traces to its primitives (max, sub, exp, sum, div; no
-    primitive of its own): over the last dimension the MPS compiler runs
-    them, with the scale before them, as one row kernel (a chain of
-    normalization diamonds). Over another dimension too, as kernels."""
     x = rand(8, 300) * 4
     try:
         t = lumen.from_numpy(x).to(device)
@@ -300,7 +259,6 @@ def test_softmax_traces_to_its_primitives(device):
         pytest.skip(str(e))
 
     def scaled(t):
-        """Softmax of half of `t` over the last dim."""
         return F.softmax(t * 0.5, -1)
 
     graph = lumen.make_graph(scaled)(t)
@@ -324,8 +282,6 @@ def test_softmax_traces_to_its_primitives(device):
 
 
 def test_division_by_a_scalar_is_a_product_with_its_reciprocal():
-    """``x / c`` (a Python number, or a runtime scalar) traces as
-    ``x * (1 / c)``; by zero, and of tensors, it stays a division."""
     x = lumen.from_numpy(np.random.default_rng(0).standard_normal(1000).astype(np.float32))
     graph = str(lumen.make_graph(lambda x: x / 3)(x))
     assert "mul" in graph and "div" not in graph, graph
@@ -338,10 +294,6 @@ def test_division_by_a_scalar_is_a_product_with_its_reciprocal():
 
 
 def test_rounding_a_contraction_then_widening_it_warns():
-    """A matmul or attention's scores output in bf16 (accumulated in
-    float32) and cast back to float32, through a scale, warns: outputting
-    float32 is more accurate. Outputting float32, or not widening, does
-    not."""
     x = lumen.empty([4, 8], dtype="bfloat16", device="meta")
 
     def scores(x):
@@ -368,15 +320,12 @@ def test_rounding_a_contraction_then_widening_it_warns():
 
 
 def test_python_values_inside_a_compiled_function_raise():
-    """A traced tensor has no value while tracing: ``item``, ``tolist`` and
-    ``float`` raise (``cpu`` keeps a tensor: it works)."""
     for body in (lambda x: x.item(), lambda x: x.tolist(), lambda x: float(F.sum(x))):
         with pytest.raises((AttributeError, TypeError)):
             lumen.compile(body)(lumen.tensor([1.0]))
 
 
 def test_copies_are_traced_with_their_wait():
-    """``.cpu()`` and ``.to(device)`` trace a copy and the ``device_wait`` every reader reads, and so do their gradients."""
     x = lumen.empty([2], device="meta")
     there = lumen.make_graph(lambda x: (x * 3.0).cpu() * 2.0)(x)
     back = lumen.make_graph(lumen.grad(lambda x: F.sum(((x * 3.0).cpu() * 5.0).to("mps"))))(x)

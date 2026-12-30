@@ -8,23 +8,18 @@ use crate::graph::tracing::trace::rules::{self as r, Any};
 use crate::graph::tracing::trace::tensor::{T, shape, var_of};
 use crate::graph::{Primitive, Var};
 
-/// Dots `x @ w_i` sharing their lhs, differentiated as the one dot `x @ [w_1 | ...]` they run as.
 pub(crate) struct MergedDot {
-    /// The dots' params, as the tape recorded them.
     params: Py<PyDict>,
     x: Var,
     ws: Vec<Var>,
 }
 
-/// The dots' contracting and batch dimensions of the rhs.
 fn rhs_dims(params: &Bound<'_, PyDict>) -> PyResult<(Vec<usize>, Vec<usize>)> {
     let get =
         |k: &str| -> PyResult<Vec<usize>> { params.get_item(k)?.expect("a dot param").extract() };
     Ok((get("rhs_contracting")?, get("rhs_batch")?))
 }
 
-/// `tape` with each group of dots sharing their lhs, their rhs distinct float weights among `leaves` alike but in
-/// their one free dimension, replaced by one node (where the first was).
 pub(super) fn substitute<'py>(tape: Vec<Any<'py>>, leaves: &[Any<'py>]) -> PyResult<Vec<Any<'py>>> {
     let Some(py) = tape.first().map(|e| e.py()) else {
         return Ok(tape);
@@ -146,8 +141,6 @@ pub(super) fn substitute<'py>(tape: Vec<Any<'py>>, leaves: &[Any<'py>]) -> PyRes
 }
 
 impl MergedDot {
-    /// The gradients of `x` and each `w_i` from the dots' cotangents `grads`, from one transposed dot over the
-    /// concatenated weights.
     pub(super) fn backward<'py>(&self, grads: &[T<'py>]) -> PyResult<Vec<Option<T<'py>>>> {
         let py = grads[0].py();
         let params = self.params.bind(py);
@@ -203,7 +196,6 @@ impl MergedDot {
         let mut out = vec![Some(dx)];
         let mut start = 0;
 
-        // Split the merged weight gradient back into each weight's slice.
         for wi in &ws {
             let (mut starts, mut limits) = (vec![0; shape(&dw).len()], shape(&dw));
             starts[dim] = start;

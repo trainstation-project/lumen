@@ -8,12 +8,8 @@ use crate::graph::tracing::trace::rules::{self as r, Any};
 use crate::graph::tracing::trace::tensor::{shape, var_of};
 use crate::tensor::python::parse_dtype;
 
-/// Name of a `Function` call's entry on a tape.
 const FUNCTION: &str = "autograd.Function";
 
-/// `tape` with each RMS norm written out as primitives (as the compiler matches them, with the weight multiplying its
-/// rows if any) whose nodes it recorded replaced by one node of its operand and weight: `F.rms_norm`'s (`_RMSNorm`),
-/// differentiated from each row's `1 / rms` (the forward's own `rsqrt`, or its `rms` the backward inverts).
 pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
     let Some(py) = tape.first().map(|e| e.py()) else {
         return Ok(tape);
@@ -36,7 +32,6 @@ pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
         let (x, out, rms) = (value(py, m.x)?, value(py, m.out)?, value(py, m.rms)?);
         let weight = m.weight.map(|w| value(py, w)).transpose()?;
 
-        // Each row's value as `[..., 1]`, broadcasting against the rows, in the backward's accumulation dtype.
         let mut rows = shape(&out);
         *rows.last_mut().expect("a row axis") = 1;
         let accum = parse_dtype(r::accum_dtype(&x.borrow().dtype.clone()))?;

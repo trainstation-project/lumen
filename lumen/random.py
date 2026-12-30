@@ -16,7 +16,6 @@ __all__ = [
     "set_rng_state",
 ]
 
-# The generator: the seed and the position of the next unread 32-bit draw in its stream.
 _seed = 0
 _offset = 0
 
@@ -92,13 +91,11 @@ def fork_rng(devices=None, enabled=True, device_type=None):
 
 
 def _set(seed, offset):
-    """Set the generator: its seed, and its stream's next unread position."""
     global _seed, _offset
     _seed, _offset = seed, offset
 
 
 def _between_calls(name):
-    """Raises if called while tracing, since ``name`` touches the generator outside the trace."""
     if tracer._tracing.current_trace() is not None:
         raise RuntimeError(
             f"{name} reads and writes the generator between calls: call it outside the compiled function"
@@ -115,13 +112,11 @@ def _state():
 
 
 def _advance(drawn):
-    """Move the stream past the ``drawn`` numbers a call read."""
     global _offset
     _offset = (_offset + drawn) % (1 << 64)
 
 
 def _bits(shape):
-    """uint32 random bits of ``shape``, the trace's next run of the stream."""
     return tracer._random_bits(tuple(shape))
 
 
@@ -204,7 +199,6 @@ def _erfinv(x):
     ]
 
     def horner(coefficients, t):
-        """Evaluates the polynomial with ``coefficients`` (highest power first) at ``t``."""
         p = coefficients[0]
         for c in coefficients[1:]:
             p = p * t + c
@@ -239,13 +233,11 @@ def randint(*args, size=None, dtype="int64", device=None):
     if span > 1 << 32:
         bits = bits * prims.full(size, 1 << 32, "uint64") + _bits(size).to(dtype="uint64")
     span_t = prims.full(size, span, "uint64")
-    # bits mod span, written as bits - (bits // span) * span.
     r = bits - prims.div(bits, span_t) * span_t
     return r.to(dtype=dtype) + low if low else r.to(dtype=dtype)
 
 
 def _check_fits(low, high, dtype):
-    """Raise unless ``low`` and ``high`` are values of ``dtype``."""
     ranges = {
         "int8": (-(1 << 7), (1 << 7) - 1),
         "int16": (-(1 << 15), (1 << 15) - 1),

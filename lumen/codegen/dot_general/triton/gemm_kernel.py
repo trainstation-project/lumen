@@ -1,5 +1,3 @@
-"""Triton GEMM with generated operand prologues and a fused epilogue."""
-
 import triton
 import triton.language as tl
 
@@ -27,9 +25,6 @@ def gemm_kernel(
     BLOCK_SIZE_K: tl.constexpr,
     BLOCK_SIZE_N: tl.constexpr,
 ):
-    """One ``BLOCK_SIZE_M x BLOCK_SIZE_N`` output block of batch ``program_id(0)``: loads operands
-    through ``PROLOGUE_A``/``PROLOGUE_B`` and hands the accumulator to ``EPILOGUE``. With row or column
-    halves (``GROUP > 1``, not interleaved) it also accumulates the second half's product."""
     BLOCK_ID_L = tl.program_id(axis=0).to(tl.int64)
     BLOCK_ID = tl.program_id(axis=1)
 
@@ -92,15 +87,10 @@ def gemm_kernel(
         EPILOGUE(D_ptr, EXTRA, BLOCK_ID_L, BLOCK_M[:, None], BLOCK_N[None, :], D, MASK)
 
 
-# Accumulator dtypes Triton's dot supports.
 TL_DTYPES = {"float32": tl.float32, "float16": tl.float16, "bfloat16": tl.bfloat16}
 
 
 def dot_general(tensors, sizes, accum_dtype, config, specs, extra, scalars, flags, compile=False):
-    """Launches ``gemm_kernel`` on ``tensors`` (lhs, rhs, out) with ``sizes`` (L, M, K, N): ``config``
-    holds blocks, group size, stages and warps; ``specs`` the generated prologue/epilogue functions;
-    ``extra`` the epilogue's other operands (those in ``scalars`` passed by value). With ``compile``, returns
-    its ``compiled_launch`` instead of launching it."""
     lhs, rhs, out = tensors
     if accum_dtype not in TL_DTYPES or (lhs.dtype, accum_dtype) == ("bfloat16", "bfloat16"):
         raise ValueError(f"dot_general: Triton's dot accumulates in float32 or float16, got {accum_dtype}")

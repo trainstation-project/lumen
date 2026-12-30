@@ -1,6 +1,5 @@
 use super::*;
 
-/// Graph, a fresh plan on `device`, ones-filled inputs and a workspace for `args`' signature, for `name`.
 pub(super) fn planned<'py>(
     c: &Bound<'py, Compiled>,
     name: &str,

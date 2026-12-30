@@ -10,18 +10,14 @@ use crate::graph::Primitive;
 use crate::graph::tracing::prims;
 use crate::graph::tracing::trace::tensor::{T, TracedTensor, names, shape};
 
-/// `x`'s entries along `axis` that `indices` pick (`prims.gather`).
 fn gather<'py>(x: &T<'py>, indices: &T<'py>, axis: usize) -> PyResult<T<'py>> {
     emit(x.py(), Primitive::Gather { axis }, &[x, indices])
 }
 
-/// Whether `k` is an int index (not a bool).
 fn is_int(k: &Any<'_>) -> bool {
     k.is_instance_of::<PyInt>() && !k.is_instance_of::<PyBool>()
 }
 
-/// Basic indexing of `x`: integers, unit-step slices and one `...`; a tensor of indices into the first dimension
-/// (a gather); a dict indexes by name.
 pub(crate) fn index<'py>(x: &T<'py>, key: Any<'py>) -> PyResult<T<'py>> {
     let py = x.py();
 
@@ -55,7 +51,6 @@ pub(crate) fn index<'py>(x: &T<'py>, key: Any<'py>) -> PyResult<T<'py>> {
         )));
     }
 
-    // Expand the one `...` into full slices so the key has one entry per dimension.
     let at = ellipses.first().copied().unwrap_or(key.len());
     let fill = own.len() - (key.len() - ellipses.len());
 
@@ -125,8 +120,6 @@ pub(crate) fn index<'py>(x: &T<'py>, key: Any<'py>) -> PyResult<T<'py>> {
     with_names(out, PyTuple::new(py, kept_names)?.into_any(), Some(x))
 }
 
-/// `x` indexed by name: each axis of `selection` takes an int (dropped), a unit-step slice (kept, narrowed), or a
-/// named tensor of indices (a gather: the axis replaced by the indices' axes).
 fn by_name<'py>(x: &T<'py>, selection: &Bound<'py, PyDict>) -> PyResult<T<'py>> {
     let py = x.py();
     let own_names = names(x);
@@ -197,7 +190,6 @@ fn by_name<'py>(x: &T<'py>, selection: &Bound<'py, PyDict>) -> PyResult<T<'py>> 
     Ok(out)
 }
 
-/// The `length` elements of dimension `d` of `x` from `start`: an int, or a 0-d integer tensor read when it runs.
 pub(crate) fn narrow<'py>(
     x: &T<'py>,
     d: usize,
@@ -248,8 +240,6 @@ pub(crate) fn narrow<'py>(
     slice(x, starts, limits)
 }
 
-/// Pieces of `x` along `dim`: of `split_size_or_sections` elements each (the last may be smaller), or of the given
-/// sizes.
 pub(crate) fn split<'py>(
     x: &T<'py>,
     split_size_or_sections: &Any<'py>,
@@ -309,8 +299,6 @@ pub(crate) fn split<'py>(
     Ok(pieces)
 }
 
-/// Up to `chunks` equal pieces of `x` along `dim` (torch: each `ceil(size / chunks)` elements, the last possibly
-/// smaller).
 pub(crate) fn chunk<'py>(x: &T<'py>, chunks: i64, dim: &Any<'py>) -> PyResult<Vec<T<'py>>> {
     if chunks <= 0 {
         return Err(PyRuntimeError::new_err(format!(

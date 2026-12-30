@@ -1,23 +1,17 @@
-//! Splits a graph that moves values between host and device into alternating device and host
-//! stages, compiles each, and joins them into one [`StagedPlan`].
-
 use super::Options;
 use crate::Device;
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::{Source, Stage, Staged};
 use crate::plan::{ALIGNMENT, Plan, StagedPlan, lcm};
 
-/// Where a value must be computed.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Place {
-    /// On either side: depends on no placed value (constants, host scalars).
+    /// Depends on no placed value (constants, host scalars).
     Free,
     Host,
     Device,
 }
 
-/// `graph` with every `ToHost`/`ToDevice` node and the `DeviceWait` on it removed, their readers wired to the moved
-/// value.
 pub(crate) fn without_transfers(graph: &Graph) -> Graph {
     if !graph.nodes().iter().any(|n| transfer(&n.primitive)) {
         return graph.clone();
@@ -52,18 +46,16 @@ pub(crate) fn without_transfers(graph: &Graph) -> Graph {
     out
 }
 
-/// Whether `p` copies its operand between the host and the device.
 fn transfer(p: &Primitive) -> bool {
     matches!(p, Primitive::ToHost | Primitive::ToDevice)
 }
 
-/// Per-value placement of a graph into stages.
 struct Placement<'a> {
     graph: &'a Graph,
     place: Vec<Place>,
-    /// The value each one is an alias of: a transfer to where its input already is aliases it.
+    /// Same-side transfers alias their input.
     alias: Vec<Var>,
-    /// Stage computing each value: even stages run on the device, odd ones on the host.
+    /// Even stages run on the device, odd ones on the host.
     stage: Vec<Option<usize>>,
     /// For a transfer that crosses sides, the value it moves.
     crossing: Vec<Option<Var>>,
@@ -71,13 +63,11 @@ struct Placement<'a> {
 }
 
 impl Placement<'_> {
-    /// Whether `v` is a copy to the host, which only a `DeviceWait` may read there.
     fn copied(&self, v: Var) -> bool {
         let v = self.alias[v];
         self.crossing[v].is_some() && self.place[v] == Place::Host
     }
 
-    /// The copy to the host that `v` is the `DeviceWait` of.
     fn waited(&self, v: Var) -> Option<Var> {
         let node = &self.graph.nodes()[self.producer[v]?];
         let waits = matches!(node.primitive, Primitive::DeviceWait) && self.copied(node.inputs[0]);
@@ -85,20 +75,14 @@ impl Placement<'_> {
     }
 }
 
-/// A stage's graph under construction.
 struct Builder {
     host: bool,
     graph: Graph,
-    /// Per value of the original graph, its value in this stage's graph.
     map: Vec<Option<Var>>,
-    /// Where each of this stage's inputs comes from.
     inputs: Vec<Source>,
-    /// Original values this stage exports, in output order.
     outputs: Vec<Var>,
 }
 
-/// Compiles a graph that touches the host as a staged plan; `None` when everything stays on
-/// `device`, so the caller compiles it as one plan.
 pub(crate) fn compile(
     graph: &Graph,
     device: Device,
@@ -120,8 +104,7 @@ pub(crate) fn compile(
         })
         .collect();
 
-    // Build each non-aliased, non-transfer value in its stage; free values, and waits for copies to the host (one no
-    // op reads would block for nothing), are pulled in on demand.
+    // Unused waits for host copies are skipped so they don't block for nothing.
     for node in graph.nodes() {
         let v = node.output;
 
@@ -150,7 +133,6 @@ pub(crate) fn compile(
         })
         .collect();
 
-    // Drop stages that export nothing and renumber the sources pointing at the rest.
     let kept: Vec<usize> = (0..count)
         .filter(|&s| !builders[s].outputs.is_empty())
         .collect();
@@ -249,7 +231,6 @@ pub(crate) fn compile(
             super::device_compile(&b.graph, device, &stage_options)?
         };
 
-        // Lift the stage's packed blocks to program-level input positions, appended after the program inputs.
         let mut blocks = Vec::new();
 
         for (j, (positions, dimension)) in plan.packed().iter().enumerate() {
@@ -306,8 +287,6 @@ pub(crate) fn compile(
     )))
 }
 
-/// Assigns each value a side and stage, propagating forward; errors when a node mixes host and
-/// device operands, and returns `None` when nothing is on the host.
 fn place<'a>(
     graph: &'a Graph,
     device: Device,
@@ -348,8 +327,6 @@ fn place<'a>(
                     _ => Place::Device,
                 };
 
-                // A transfer to the side its input is on (or a free input) is a no-op alias;
-                // otherwise it starts the next stage.
                 if p.place[u] == Place::Free || p.place[u] == to {
                     (p.place[v], p.alias[v], p.stage[v]) = (p.place[u], u, p.stage[u]);
                 } else {
@@ -358,8 +335,7 @@ fn place<'a>(
                     p.crossing[v] = Some(u);
                 }
             }
-            // A wait for a copy that moves nothing, or for one to the device, which the device's queue already orders
-            // before its readers.
+            // Device queue orders ToDevice copies; no-op and ToDevice waits fold away.
             Primitive::DeviceWait
                 if !p.copied(node.inputs[0])
                     && p.producer[node.inputs[0]]
@@ -395,7 +371,6 @@ fn place<'a>(
     Ok(p.place.contains(&Place::Host).then_some(p))
 }
 
-/// Errors when `node` reads a copy to the host that no `DeviceWait` has waited for.
 fn read(p: &Placement, node: &Node) -> Result<(), String> {
     match node.inputs.iter().any(|&v| p.copied(v)) {
         true => Err(format!(
@@ -406,8 +381,6 @@ fn read(p: &Placement, node: &Node) -> Result<(), String> {
     }
 }
 
-/// `v`'s value in stage `s`'s graph, computing it there (with its operands) when it belongs to
-/// `s` or is free, otherwise adding a stage input fed from where it lives.
 fn value(p: &Placement, builders: &mut [Builder], s: usize, v: Var) -> Var {
     let v = p.alias[v];
 
@@ -450,8 +423,6 @@ fn value(p: &Placement, builders: &mut [Builder], s: usize, v: Var) -> Var {
     b
 }
 
-/// Where a value comes from as a stage input: a program input, an earlier stage's output, or a
-/// transfer of one across sides.
 fn source(p: &Placement, builders: &mut [Builder], v: Var) -> Source {
     if let Some(i) = p.graph.inputs().iter().position(|&u| u == v) {
         return Source::Input(i);
@@ -476,7 +447,6 @@ fn source(p: &Placement, builders: &mut [Builder], v: Var) -> Source {
     }
 }
 
-/// Index of `v` among `b`'s outputs, adding it if not yet exported.
 fn export(b: &mut Builder, v: Var) -> usize {
     b.outputs.iter().position(|&o| o == v).unwrap_or_else(|| {
         b.outputs.push(v);

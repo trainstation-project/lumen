@@ -1,5 +1,3 @@
-"""Flash attention: a traced attention whose backward recomputes probabilities from the log-sum-exp."""
-
 import math
 
 from lumen.autograd.function import Function
@@ -29,7 +27,6 @@ class _FlashAttention(Function):
 
     @staticmethod
     def forward(ctx, q, k, v, *, scale, causal, dropout_p):
-        """Traces attention of ``q``/``k``/``v`` (``[B, S, N, H]`` layout), saving inputs, output and per-row log-sum-exp."""
         n = q.shape[2]
         accum = _accum_dtype(q.dtype)
         s = _scores(q, _expand_heads(k, n), scale, causal)
@@ -41,7 +38,6 @@ class _FlashAttention(Function):
         ctx.keep = 1.0 / (1.0 - dropout_p)
         if ctx.dropped is not None:
             p = where(ctx.dropped, 0.0, p * ctx.keep)
-        # Contract Sk of p [B, N, Sq, Sk] with v [B, Sk, N, Hv]; the result is [B, N, Sq, Hv].
         o = _dot(p, _expand_heads(v, n), (((3,), (1,)), ((0, 1), (0, 2))), accum, q.dtype)
         o = o.permute(0, 2, 1, 3)
         ctx.scale, ctx.causal = scale, causal
@@ -50,7 +46,6 @@ class _FlashAttention(Function):
 
     @staticmethod
     def backward(ctx, do):
-        """Gradients of ``q``, ``k``, ``v`` from ``do``, recomputing transposed probabilities ``P^T`` from the saved log-sum-exp."""
         q, k, v, o = ctx.saved_tensors
         lse = ctx.saved_named_tensors["lse"]
         b, sq, n, _ = q.shape
@@ -79,7 +74,6 @@ class _FlashAttention(Function):
         dk = prims.dot_general(dst, q, (((3,), (1,)), ((0, 1), (0, 2))), accum)
         dq = prims.dot_general(dst, ke, (((2,), (1,)), ((0, 1), (0, 2))), accum)
         dq, dk, dv = (t.permute(0, 2, 1, 3) for t in (dq, dk, dv))
-        # Grouped-query attention: sum the gradients of the query heads sharing each key/value head.
         if nkv != n:
             dk = sum(dk.reshape(b, sk, nkv, n // nkv, k.shape[3]), 3)
             dv = sum(dv.reshape(b, sk, nkv, n // nkv, v.shape[3]), 3)

@@ -22,7 +22,6 @@ pub trait DeviceTransfer: Sync {
         self.copy_d2d(dst, src);
     }
 
-    /// An uninitialized host tensor of `src`'s shape, in memory the device can copy into by itself when it has such.
     fn host_for(&self, src: &Tensor) -> Tensor {
         let options = TensorOptions::new()
             .dtype(src.dtype())

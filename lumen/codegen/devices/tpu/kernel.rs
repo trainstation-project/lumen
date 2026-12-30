@@ -12,49 +12,35 @@ use crate::runtime::kernel::Launch as _;
 use crate::runtime::kernel::tpu::{Operand, TpuLaunch, locate, same};
 use std::sync::Arc;
 
-/// The `module` of a launch whose `spec` is the generated source of its program rather than a spec for a
-/// module's.
+/// Sentinel `Kernel::module` when `spec` holds generated program source instead of JSON fields.
 pub(crate) const GENERATED: &str = "generated";
 
-/// How a kernel's buffers are ordered among a step's input and output buffers.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Rows {
-    /// The step's inputs, its output, then its extra buffers.
+    /// Inputs, output, then extra buffers.
     Split,
-    /// Every input buffer, then the output.
+    /// All input buffers, then the output.
     Last,
-    /// The step's inputs, then its output.
+    /// Step inputs, then the output.
     Step,
 }
 
-/// A step's TPU kernel: generated once, when its plan compiles, and lowered once per device.
 #[derive(Debug, Clone)]
 pub(crate) struct Kernel {
-    /// Python module whose `program(spec)` lowers the kernel, or `GENERATED` for a generated program.
     pub(crate) module: &'static str,
-    /// Name shown in profiles.
     pub(crate) kernel: String,
-    /// JSON object fields describing the kernel (without braces), or a generated program's source.
+    /// JSON object fields without braces, or generated source when `module == GENERATED`.
     pub(crate) spec: String,
-    /// The spec for when the step's first input isn't its output buffer, so the kernel copies it first.
+    /// Spec used when the first input and output alias differs and the kernel must copy first.
     pub(crate) copied: Option<String>,
-    /// Extra `i32` scalars after the row offsets.
     pub(crate) scalars: Vec<i32>,
-    /// How its buffers are ordered.
     pub(crate) rows: Rows,
-    /// What a failed launch's error starts with.
     pub(crate) context: Option<String>,
-    /// The window the kernel before this one hands it (`pallas.program`'s `carry_in`), as JSON.
     pub(crate) carry_in: Option<Carried>,
-    /// The window this kernel hands the next (`carry_out`), as JSON, and the buffer whose first block it starts.
     pub(crate) carry_out: Option<(Carried, (crate::plan::Buffer, crate::graph::TensorType))>,
-    /// The operand block a kernel before this one may start for it (a matmul's rhs).
     pub(crate) prefetch: Option<Prefetch>,
 }
 
-/// An operand's first block a kernel may have the kernel before it start: the step input it is, the window it goes in
-/// (`[2, *block]` of the dtype it is stored as, as `emit_pipeline` double-buffers it), the operand's view, and the
-/// block's start and size each dimension.
 #[derive(Debug, Clone)]
 pub(crate) struct Prefetch {
     pub(crate) input: usize,
@@ -63,8 +49,6 @@ pub(crate) struct Prefetch {
     pub(crate) block: Vec<(usize, usize)>,
 }
 
-/// A VMEM window carried between two kernels: its type (`[2, *block]`, the next kernel's double-buffered operand)
-/// and the JSON fields `pallas.program` reads (`window`, `dtype`; out, also `view` and `block`).
 #[derive(Debug, Clone)]
 pub(crate) struct Carried {
     pub(crate) window: crate::graph::TensorType,
@@ -72,7 +56,6 @@ pub(crate) struct Carried {
 }
 
 impl Kernel {
-    /// A kernel of `module` named `kernel` with `spec`, its buffers ordered by `rows`.
     pub(crate) fn new(module: &'static str, kernel: String, spec: String, rows: Rows) -> Kernel {
         Kernel {
             module,
@@ -89,7 +72,6 @@ impl Kernel {
     }
 }
 
-/// Plan `step`'s TPU kernel, by its primitive or fusion kind; `None` when it has nothing to launch.
 pub(crate) fn kernel(step: &StepBase) -> Result<Option<Kernel>, String> {
     match step.primitive {
         Primitive::Fusion { ref name, .. }
@@ -133,7 +115,6 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Option<Kernel>, String> {
         }
         Primitive::DynamicUpdateSlice => crate::codegen::dynamic_slice::tpu::kernel(step),
         Primitive::PallasCall { kernel, .. } => {
-            // Pallas kernels see their inputs, then the output, then any scratch buffers.
             let mut pallas = Kernel::new(
                 "lumen.kernels.pallas",
                 step.primitive.name().to_owned(),
@@ -159,8 +140,6 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Option<Kernel>, String> {
     }
 }
 
-/// The TPU plan of `plan`: each step with its kernel, generated now so runs only launch them; fails on a step no
-/// TPU kernel takes (a gather, only once its launch finds the SparseCore can't run it either).
 pub(crate) fn codegen(plan: CpuPlan, options: &Options) -> Result<TpuPlan, String> {
     let mut plan = plan.map(|step| {
         let kernel = match kernel(&step) {
@@ -188,16 +167,12 @@ pub(crate) fn codegen(plan: CpuPlan, options: &Options) -> Result<TpuPlan, Strin
     Ok(plan)
 }
 
-/// Kernels whose one pipeline starts a handed-on copy in its last step (`pallas.handing`), its own blocks all in. A
-/// kernel waits for its copies before it ends, so one starting it at its end (any other) would only wait for it.
+/// Only kernels whose pipeline starts a handed-on copy in its last step (others would block on it at exit).
 const HANDING: [&str; 2] = [
     "lumen.codegen.dot_general.tpu.gemm_kernel",
     "lumen.codegen.dot_general.tpu.row_kernel",
 ];
 
-/// Has each kernel before a matmul start the matmul's first block of the operand it may prefetch (`Kernel::prefetch`)
-/// and hand it the window: when that kernel's pipeline can start it in its last step (`HANDING`), it doesn't write
-/// the operand, and the window fits `CARRIED_BYTES`.
 fn prefetch(steps: &mut [TpuStep]) {
     for i in 1..steps.len() {
         let (before, rest) = steps.split_at_mut(i);
@@ -268,8 +243,6 @@ fn prefetch(steps: &mut [TpuStep]) {
     }
 }
 
-/// A step's generated Pallas kernel: lowered once per device (kept in the step's memo) and launched into the
-/// device's batch.
 pub(crate) struct Pallas;
 
 impl crate::codegen::kernel::Kernel for Pallas {
@@ -277,7 +250,6 @@ impl crate::codegen::kernel::Kernel for Pallas {
     type Buffers = Pointers;
     type Config = ();
 
-    /// Launches the step's kernel on its buffers.
     fn run(&self, step: &TpuStep, _: Option<&()>, p: &Pointers) -> Result<(), String> {
         let (index, inputs, output) = (p.index, &p.inputs, &p.output);
         let kernel = step.code.as_ref().expect("a step's generated kernel");
@@ -295,7 +267,6 @@ impl crate::codegen::kernel::Kernel for Pallas {
             Rows::Step => inputs[..n].iter().chain([output]).cloned().collect(),
         };
 
-        // It writes the output, and any extra outputs after the step's inputs.
         let written: Vec<usize> = match kernel.rows {
             Rows::Split => (n..rows.len()).collect(),
             Rows::Last => (n..rows.len()).collect(),
@@ -369,7 +340,6 @@ impl crate::codegen::kernel::Kernel for Pallas {
     }
 }
 
-/// A step with nothing to launch on the TPU (a custom call runs its registered kernel).
 pub(crate) struct Nothing;
 
 impl crate::codegen::kernel::Kernel for Nothing {
@@ -377,7 +347,6 @@ impl crate::codegen::kernel::Kernel for Nothing {
     type Buffers = Pointers;
     type Config = ();
 
-    /// Does nothing.
     fn run(&self, _: &TpuStep, _: Option<&()>, _: &Pointers) -> Result<(), String> {
         Ok(())
     }

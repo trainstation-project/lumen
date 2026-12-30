@@ -1,4 +1,3 @@
-//! Metal encoding of `Cumsum`, splitting long scans into chunks scanned in three passes.
 use crate::codegen::devices::mps::Mps;
 use crate::codegen::reduction::mps::kernel_dtype;
 use crate::codegen::scan::ScanCodegen;
@@ -9,34 +8,21 @@ use crate::runtime::kernel::mps::MpsLaunch;
 use crate::runtime::kernel::mps::{Grid, u32_arg, u64_arg};
 use crate::{DType, Tensor};
 
-/// Scan length above which a contiguous axis uses the threadgroup row kernel.
 const ROW_THREADS: usize = 64;
-/// Target number of row threadgroups when splitting rows into chunks.
 const ROW_GROUPS: usize = 256;
-/// Smallest chunk a split row scan gives a threadgroup.
 const ROW_CHUNK: usize = 4096;
-/// Target number of threads when splitting strided lines into chunks.
 const LINE_THREADS: usize = 16384;
-/// Smallest chunk a split line scan gives a thread.
 const LINE_CHUNK: usize = 64;
 
-/// How a cumsum over one axis is laid out and split.
 struct Scan {
-    /// Product of the dims before the axis.
     a: usize,
-    /// Length of the scanned axis.
     n: usize,
-    /// Product of the dims after the axis (the scan stride).
     b: usize,
-    /// Whether the axis is contiguous and long enough for the threadgroup row kernel.
     rows: bool,
-    /// Number of chunks each line is split into.
     chunks: usize,
-    /// Elements per chunk.
     chunk: usize,
 }
 
-/// Picks the kernel and chunking for a cumsum of `x` along `axis`, splitting lines so there is enough parallel work.
 fn scan(x: &TensorType, axis: usize) -> Scan {
     let a: usize = x.shape[..axis].iter().product();
     let (n, b): (usize, usize) = (x.shape[axis], x.shape[axis + 1..].iter().product());
@@ -64,18 +50,14 @@ fn scan(x: &TensorType, axis: usize) -> Scan {
     }
 }
 
-/// Metal runs a cumsum with its fixed kernel (`encode`): there is no code to generate.
 impl ScanCodegen for Mps {
-    /// Nothing: every scan fails.
     type Code = ();
 
-    /// Fails: `x`'s cumsum runs Metal's fixed kernel.
     fn scan(x: &TensorType, _: usize, _: bool, _: DType) -> Result<(), String> {
         Err(format!("a cumsum of {x} runs Metal's fixed kernel"))
     }
 }
 
-/// Bytes of scratch for per-chunk partial sums; zero when the scan is not split.
 pub(crate) fn scratch_bytes(x: &TensorType, axis: usize, accum: DType) -> usize {
     let s = scan(x, axis);
 
@@ -85,8 +67,6 @@ pub(crate) fn scratch_bytes(x: &TensorType, axis: usize, accum: DType) -> usize 
     }
 }
 
-/// Encodes a cumsum step. A split scan runs three passes: per-chunk totals into scratch,
-/// an in-place scan of those totals, then the chunked scan carrying each chunk's prefix.
 pub(crate) fn encode(
     step: &StepBase,
     inputs: &[*const u8],
@@ -200,7 +180,6 @@ pub(crate) fn encode(
     pass(false, keep)
 }
 
-/// The Metal scan kernel of a `cumsum`.
 pub(crate) struct Cumsum;
 
 impl crate::codegen::kernel::Kernel for Cumsum {
@@ -208,7 +187,6 @@ impl crate::codegen::kernel::Kernel for Cumsum {
     type Buffers = crate::plan::step::mps::Encoding;
     type Config = ();
 
-    /// Encodes the scan.
     fn run(
         &self,
         step: &crate::plan::MpsStep,

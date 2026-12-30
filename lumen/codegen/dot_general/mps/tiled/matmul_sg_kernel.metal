@@ -1,13 +1,9 @@
-// Two values are used by paired and expanded epilogues when a SIMD fragment
-// represents adjacent output columns.
 template <typename T> struct Pair {
     T first, second;
 };
-/// A compile-time bool passed to a generic lambda as a value.
 template <bool B> struct Layout {
     enum { value = B };
 };
-/// Unsigned integer type `N` bytes wide, used to move packed vectors of any element type.
 template <uint N> struct Bytes;
 template <> struct Bytes<16> {
     using type = uint4;
@@ -25,24 +21,18 @@ template <> struct Bytes<1> {
     using type = uchar;
 };
 
-// Large and mid kernels use 16-wide K slices; small kernels use 32-wide slices.
 #define SG_BK 16
 #define SMALL_BK 32
 #define SG_COLS 2
-/// Elements a threadgroup tile's rows are padded by (16 bytes, as MLX does), so a simdgroup load's eight
-/// rows fall in different banks.
+// 16-byte padding (as MLX does) avoids bank conflicts across 8-row simdgroup loads.
 #define SG_PAD(T) (16 / sizeof(T))
-/// Elements of the lhs threadgroup tile: big enough for a padded `BM x BK` slice (or `BK x BM` when
-/// transposed) and for reuse as `S` simdgroups' 64-element staging areas of accumulator type `A`.
+/// Also sized for reuse as `S` simdgroups' 64-element staging areas of type `A`.
 #define SG_LT(BM, BK, T, A) SG_LT_OF(BM, BK, T, A, 8)
 #define SG_MAX(X, Y) ((X) > (Y) ? (X) : (Y))
 #define SG_LT_OF(BM, BK, T, A, S) \
     SG_MAX(SG_MAX(BM *(BK + SG_PAD(T)), BK *(BM + SG_PAD(T))), S * 64 * sizeof(A) / sizeof(T))
-/// Elements of the rhs threadgroup tile: a padded `BK x BN` slice, or `BN x BK` when transposed.
 #define SG_RT(BK, BN, T) \
     (BK * (BN + SG_PAD(T)) > BN * (BK + SG_PAD(T)) ? BK * (BN + SG_PAD(T)) : BN * (BK + SG_PAD(T)))
-/// Stores one 8x8 accumulator fragment (this lane's two values `f`) at (`mb`, `nb`) through the
-/// epilogue: grouped, paired, direct, or via `stage` for edges, expanded and atomic outputs.
 template <typename A,
           typename O,
           typename Out,
@@ -96,15 +86,12 @@ inline void store_block(vec<A, 2> f,
         }
     } else if (!ATOMIC && !EXPANDED && mb + 8 <= limit && nb + 8 <= N) {
         if constexpr (!ATOMIC && !EXPANDED) {
-            // Full ordinary tiles can store directly from SIMD fragments.
             device Out *o = out + z * M * N;
             ulong at = (mb + frag_row(lane)) * N + nb + frag_col(lane);
             o[at] = epi(O(f[0]), z * M * N + at);
             o[at + 1] = epi(O(f[1]), z * M * N + at + 1);
         }
     } else {
-        // Store through shared memory for edge tiles, expanded epilogues, and
-        // atomic or otherwise indirect output paths.
         const uint own = frag_row(lane) * 8 + frag_col(lane);
         stage[own] = f[0];
         stage[own + 1] = f[1];
@@ -134,8 +121,6 @@ inline void store_block(vec<A, 2> f,
     }
 }
 
-/// Stores a `BM x BN` float tile from threadgroup memory fragment by fragment through
-/// `store_block`, skipping fragments past `limit` rows or `N` columns.
 template <typename A,
           typename O,
           typename Out,
@@ -171,9 +156,6 @@ inline void store_staged(threadgroup const float *tile,
     }
 }
 
-/// Simdgroup-matrix matmul of one `BM x BN` output tile: K slices of `BK` are loaded into
-/// threadgroup memory (vectorized when contiguous and aligned), multiplied as 8x8 fragments and
-/// stored through `epi` (or handed to its `tile` hook when `TILE`).
 template <typename T,
           typename A,
           typename O,
@@ -202,20 +184,14 @@ inline void matmul_sg_impl(device const T *lhs,
                            uint sg,
                            uint lane,
                            Epi epi = Epi()) {
-    // A threadgroup is divided into SIMD groups. Each SIMD group owns a
-    // rectangular region of the output tile made from 8 x 8 matrix fragments.
     constexpr uint SIMDS = THREADS / 32;
     constexpr uint FM = BM / (SIMDS / COLS) / 8, FN = BN / COLS / 8;
     constexpr uint LA = BM * BK / THREADS, LB = BK * BN / THREADS;
     constexpr uint RA = THREADS / BK, RB = THREADS / BN;
-    // Row lengths of the padded lhs tile, the rhs tile and the transposed rhs tile.
     constexpr uint LDA = BK + SG_PAD(T), LDB = BN + SG_PAD(T), LDT = BK + SG_PAD(T), LAT = BM + SG_PAD(T);
     const ulong M = p[0], N = p[1], K = p[2];
     const ulong sm = p[4], sk = p[5], rk = p[7];
     const ulong m0 = ulong(group.y) * BM, n0 = ulong(group.x) * BN;
-
-    // These coordinates describe each thread's contribution to cooperative
-    // lhs and rhs tile loads.
     const uint ac = flat % BK, ar = flat / BK, bc = flat % BN, br = flat / BN;
     constexpr bool HALVES = GROUP > 1 && !INTERLEAVED;
     static_assert(!(HALVES && ROWS) || RA % 2 == 0, "row halves step through rows two at a time");
@@ -228,24 +204,19 @@ inline void matmul_sg_impl(device const T *lhs,
     device const T *r = rhs + group.z * p[6] + ulong(br) * rk + cn * p[8];
     const bool full_m = m0 + BM <= M, full_n = n0 + BN <= N;
     T ra[LA], rb[LB];
-    /// Loads this thread's lhs and rhs elements of the K slice at `k0` into registers.
     auto fetch = [&](ulong k0) {
         bool full_k = k0 + BK <= K;
         if (full_m && full_k) {
-            // Fast path for a completely valid lhs tile.
             UNROLL for (uint t = 0; t < LA; ++t) { ra[t] = l[k0 * sk + ulong(SA * t) * sm]; }
         } else {
-            // Edge loads use zero for invalid M/K coordinates.
             UNROLL for (uint t = 0; t < LA; ++t) {
                 bool in = m0 + ar + RA * t < M && k0 + ac < K;
                 ra[t] = in ? l[k0 * sk + ulong(SA * t) * sm] : T(0);
             }
         }
         if (full_n && full_k) {
-            // Fast path for a completely valid rhs tile.
             UNROLL for (uint t = 0; t < LB; ++t) { rb[t] = r[(k0 + RB * t) * rk]; }
         } else {
-            // Edge loads use zero for invalid N/K coordinates.
             UNROLL for (uint t = 0; t < LB; ++t) {
                 bool in = k0 + br + RB * t < K && n0 + bc < N;
                 rb[t] = in ? r[(k0 + RB * t) * rk] : T(0);
@@ -253,19 +224,13 @@ inline void matmul_sg_impl(device const T *lhs,
         }
     };
     const uint sy = sg / COLS, sx = sg % COLS;
-
-    // c holds the SIMD matrix accumulators for this SIMD group's output region.
     simdgroup_matrix<A, 8, 8> c[FM][FN];
     UNROLL for (uint i = 0; i < FM; ++i) {
         UNROLL for (uint j = 0; j < FN; ++j) { c[i][j] = simdgroup_matrix<A, 8, 8>(0); }
     }
-    /// Multiplies the shared tiles into this simdgroup's accumulators; with `at` the lhs tile is held
-    /// transposed (`BK x BM`, M contiguous), with `bt` the rhs one (`BN x BK`, K contiguous).
     auto mma = [&](bool at, bool bt) {
         UNROLL for (uint kk = 0; kk < BK; kk += 8) {
             simdgroup_matrix<T, 8, 8> a[FM], b[FN];
-            // Each SIMD group loads 8-wide fragments from the shared tiles and
-            // accumulates their matrix products into c.
             simdgroup_barrier(mem_flags::mem_none);
             if (at) {
                 UNROLL for (uint i = 0; i < FM; ++i) {
@@ -312,19 +277,12 @@ inline void matmul_sg_impl(device const T *lhs,
     const bool vector = !HALVES && (at || (sk == 1 && sm % WA == 0 && K % WA == 0)) &&
                         ulong(lhs0) % (WA * sizeof(T)) == 0 && (bt || (p[8] == 1 && rk % WB == 0 && N % WB == 0)) &&
                         ulong(rhs0) % (WB * sizeof(T)) == 0;
-    // The vector loop, its lhs and rhs layouts `AT` and `BT` (transposed or not) compile-time constants so
-    // no layout's loop branches on them.
     auto vector_loop = [&](auto lhs_layout, auto rhs_layout) {
         constexpr bool AT = decltype(lhs_layout)::value, BT = decltype(rhs_layout)::value;
-        // Contiguous, aligned inputs use packed vector loads to reduce memory transactions.
         using CA = typename Bytes<WA * sizeof(T)>::type;
         using CB = typename Bytes<WB * sizeof(T)>::type;
-        // This thread's lhs vector row and column in the tile (M and K, or K and M when transposed), the
-        // distance between its vectors and the step to the next K slice.
         const uint avr = AT ? flat / TAT : flat / TA, avc = AT ? flat % TAT : flat % TA;
         const ulong astep = AT ? ulong(VRAT) * sk : ulong(VRA) * sm, aadvance = AT ? BK * sk : BK;
-        // This thread's rhs vector row and column in the tile (K and N, or N and K when transposed), the
-        // distance between its vectors and the step to the next K slice.
         const uint bvr = BT ? flat / TT : flat / TB, bvc = BT ? flat % TT : flat % TB;
         const ulong bstep = BT ? ulong(VRT) * p[8] : ulong(VRB) * rk, badvance = BT ? BK : BK * rk;
         device const T *lv = AT ? lhs0 + ulong(avr) * sk + m0 + avc * WA : lhs0 + (m0 + avr) * sm + avc * WA;
@@ -333,14 +291,11 @@ inline void matmul_sg_impl(device const T *lhs,
         CA va[PA];
         CB vb[PB];
         const bool whole = full_m && n0 + BN <= N;
-        /// Loads this thread's packed lhs and rhs vectors of the next K slice and advances.
         auto fetch_v = [&](ulong k0) {
             if (whole && k0 + BK <= K) {
-                // The vector fast path can load without bounds checks for full tiles.
                 UNROLL for (uint t = 0; t < PA; ++t) { va[t] = *(device const CA *)(lv + t * astep); }
                 UNROLL for (uint t = 0; t < PB; ++t) { vb[t] = *(device const CB *)(rv + t * bstep); }
             } else {
-                // Partial vector tiles are zero-filled lane by lane.
                 const bool in_k = k0 + avc * WA < K;
                 UNROLL for (uint t = 0; t < PA; ++t) {
                     bool in = AT ? k0 + avr + VRAT * t < K && m0 + avc * WA < M : in_k && m0 + avr + VRA * t < M;
@@ -387,7 +342,6 @@ inline void matmul_sg_impl(device const T *lhs,
     } else if (vector) {
         vector_loop(Layout<false>(), Layout<false>());
     } else {
-        // General strided path for non-contiguous or unaligned inputs.
         fetch(0);
         for (ulong k0 = 0; k0 < K; k0 += BK) {
             UNROLL for (uint t = 0; t < LA; ++t) { lt[(ar + RA * t) * LDA + ac] = ra[t]; }
@@ -402,7 +356,6 @@ inline void matmul_sg_impl(device const T *lhs,
     }
     threadgroup A *stage = (threadgroup A *)lt + sg * 64;
     if constexpr (TILE) {
-        // TILE epilogues consume the SIMD fragments directly.
         epi.template tile<FM, FN>(c, m0, n0, sy, sx, flat, lane);
     } else {
         UNROLL for (uint i = 0; i < FM; ++i) {

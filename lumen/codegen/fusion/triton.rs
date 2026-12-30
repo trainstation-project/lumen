@@ -43,9 +43,6 @@ pub(crate) fn fusible(graph: &Graph, node: &Node) -> bool {
     op && node.inputs.iter().chain([&node.output]).all(typed)
 }
 
-/// The name of a fused `body`, by its kind as MPS's codegen reads it (`codegen::kinds`): a GEMM and the
-/// row reading it, a normalization row, a GEMM with its epilogue, a split-K combine with the epilogue its GEMM
-/// would run, a reduction with its prologue and epilogue, or an elementwise fusion.
 pub(crate) fn named(body: &Graph) -> String {
     let row = !row_reductions(body).is_empty();
 

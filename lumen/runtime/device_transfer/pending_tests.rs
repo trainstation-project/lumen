@@ -6,7 +6,6 @@ use super::*;
 use crate::device::Device;
 use crate::runtime::event::Recorded;
 
-/// An event done once its flag is set, or once it is waited for.
 struct Flag(Arc<AtomicBool>);
 
 impl Event for Flag {
@@ -43,7 +42,6 @@ impl Event for Flag {
 /// The tests share `PENDING`, and starting a copy completes the finished ones.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-/// Starts a copy of `value` into all of `dst`, its flag returned.
 fn start(dst: &Tensor, value: f32) -> Arc<AtomicBool> {
     let done = Arc::new(AtomicBool::new(false));
     let to = dst.clone();

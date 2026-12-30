@@ -1,7 +1,3 @@
-//! Metal reductions: ReduceSum and ReduceMax steps launched as a strided, grouped, row or column kernel (long
-//! reductions split into a partials pass plus a final pass), and the source of a reduction fused with an
-//! elementwise prologue and epilogue.
-
 use crate::codegen::devices::mps::Mps;
 use crate::runtime::kernel::Launch as _;
 use crate::runtime::kernel::mps::MpsLaunch;
@@ -24,7 +20,6 @@ use crate::runtime::kernel::mps::{Grid, dims_arg, dims32_arg, element_arg, u32_a
 use crate::tensor::contiguous_strides;
 use crate::{DType, Scalar, Tensor};
 
-/// Encodes a plain reduction step reading its single input into `output`.
 pub(crate) fn encode(
     step: &StepBase,
     inputs: &[*const u8],
@@ -52,24 +47,19 @@ pub(crate) fn encode(
     )
 }
 
-/// Which Metal reduction kernel family handles a reduction.
 pub(crate) enum Layout {
-    /// One thread per output over arbitrary strides; for inputs too large for 32-bit indexing.
+    /// One thread per output over arbitrary strides (inputs exceeding `u32`).
     Generic,
-    /// Several lanes per output with 32-bit indexing.
     Grouped,
-    /// Contiguous reduced axes at the end: chunked per-row threadgroups.
     Rows,
-    /// Contiguous reduced axes followed by kept ones: one thread per column chunk.
     Cols,
 }
 
-/// Chooses the kernel family for reducing `axes` of `x`.
 pub(crate) fn layout(x: &TensorType, axes: &[usize]) -> Layout {
     let (x, reduced) = normalize(x, axes);
     let grouped = x.numel() <= u32::MAX as usize;
 
-    // reduced axes form one block after normalisation; short trailing rows prefer the grouped kernel
+    // Short trailing rows prefer the grouped kernel.
     if reduced.windows(2).all(|w| w[1] == w[0] + 1) {
         let Split { count, b, .. } = split(&x, &reduced);
         let lanes = count.div_ceil((LANE_BYTES / x.dtype.size_of()).max(1));
@@ -87,8 +77,6 @@ pub(crate) fn layout(x: &TensorType, axes: &[usize]) -> Layout {
     }
 }
 
-/// Drops size-1 dims and merges adjacent dims that are both reduced or both kept; returns the new type and the
-/// reduced dims' positions in it.
 fn normalize(x: &TensorType, axes: &[usize]) -> (TensorType, Vec<usize>) {
     let (mut shape, mut reduced) = (Vec::new(), Vec::new());
     let mut last = None;
@@ -113,11 +101,7 @@ fn normalize(x: &TensorType, axes: &[usize]) -> (TensorType, Vec<usize>) {
     (TensorType::new(x.dtype, &shape), reduced)
 }
 
-/// Encodes reduction `op` over `x`, running kernel `fused` (and `last` for the final pass) in place of the
-/// built-in ones when a fused prologue/epilogue kernel was generated.
-///
-/// `launches` names the partial and final passes for the profiler; `extra` buffers follow the output and
-/// `scalars` precede the reduction's own arguments.
+/// `launches` names the partial and final passes for the profiler; `extra` follows output, `scalars` precede kernel args.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_reduction(
     step: &StepBase,
@@ -176,7 +160,6 @@ pub(crate) fn encode_reduction(
         u32_arg(reduced.len() as u32),
     ];
 
-    // pick a power-of-two lane count so each lane reads about LANE_BYTES, capped at one threadgroup
     let (kernel, grid) = if let Layout::Grouped = layout {
         let per_lane = (LANE_BYTES / x.dtype.size_of()).max(1);
 
@@ -223,12 +206,10 @@ pub(crate) fn encode_reduction(
     })
 }
 
-/// Threads per threadgroup; must match REDUCE_THREADS in kernel.metal.
+/// Must match REDUCE_THREADS in kernel.metal.
 pub(crate) const REDUCE_THREADS: usize = 256;
-/// Bytes each lane of a grouped reduction should read.
 const LANE_BYTES: usize = 32;
 
-/// Returns the identity of max for `dtype`: -inf for floats, the minimum for signed ints, 0 otherwise.
 fn lowest(dtype: DType) -> Scalar {
     match dtype {
         d if d.is_float() => Scalar::Float(f64::NEG_INFINITY),
@@ -239,7 +220,6 @@ fn lowest(dtype: DType) -> Scalar {
     }
 }
 
-/// A contiguous reduction viewed as `(a, count, b)` with the reduced axis split into `chunks` of `chunk` elements.
 struct Split {
     a: usize,
     count: usize,
@@ -248,8 +228,6 @@ struct Split {
     chunk: usize,
 }
 
-/// Views `x` as `(a, count, b)` around the reduced block and splits `count` into chunks so the launch has
-/// enough parallelism when the kept dims are small.
 fn split(x: &TensorType, reduced: &[usize]) -> Split {
     let first = reduced.first().copied().unwrap_or(0);
     let end = reduced.last().map_or(first, |last| last + 1);
@@ -257,8 +235,7 @@ fn split(x: &TensorType, reduced: &[usize]) -> Split {
     let count: usize = x.shape[first..end].iter().product();
     let b: usize = x.shape[end..].iter().product();
 
-    // aim for about 256 threadgroups on rows and 65536 threads on columns, without chunks shorter than 4096/64;
-    // an empty output has nothing to split
+    // Target ~256 threadgroups (rows) or ~65536 threads (cols), minimum chunk 4096/64.
     let chunks = if a * b == 0 {
         1
     } else if b == 1 {
@@ -285,12 +262,10 @@ fn split(x: &TensorType, reduced: &[usize]) -> Split {
     }
 }
 
-/// Reports whether reducing `axes` of `x` runs in two passes through scratch.
 pub(crate) fn splits(x: &TensorType, axes: &[usize]) -> bool {
     scratch_bytes(x, axes, x.dtype) > 0
 }
 
-/// Returns the accumulator dtype: ReduceSum's declared one, otherwise the input dtype.
 pub(crate) fn accum_dtype(op: &Primitive, dtype: DType) -> DType {
     match op {
         ReduceSum { accum_dtype, .. } => *accum_dtype,
@@ -298,7 +273,6 @@ pub(crate) fn accum_dtype(op: &Primitive, dtype: DType) -> DType {
     }
 }
 
-/// Returns the kernel name suffix: the input dtype, plus `_accum` when accumulating in a different one.
 pub(crate) fn kernel_dtype(x: DType, accum: DType) -> String {
     match x == accum {
         true => x.to_string(),
@@ -306,7 +280,6 @@ pub(crate) fn kernel_dtype(x: DType, accum: DType) -> String {
     }
 }
 
-/// Returns the scratch bytes for the `(a, chunks, b)` partials of a split reduction, or 0 when it runs in one pass.
 pub(crate) fn scratch_bytes(x: &TensorType, axes: &[usize], accum: DType) -> usize {
     let (x, reduced) = normalize(x, axes);
 
@@ -323,8 +296,6 @@ pub(crate) fn scratch_bytes(x: &TensorType, axes: &[usize], accum: DType) -> usi
     a * chunks * b * accum.size_of()
 }
 
-/// Launches the row or column kernel over the `(a, count, b)` view, in one pass or as a partials pass into
-/// `scratch` followed by a pass reducing the partials.
 #[allow(clippy::too_many_arguments)]
 fn consecutive(
     step: &StepBase,
@@ -359,7 +330,6 @@ fn consecutive(
 
     let layout = if rows { "rows" } else { "cols" };
 
-    // one launch over `count` elements in chunks of `chunk`; rows use a threadgroup per (chunk, row)
     let pass = |kernel: String,
                 srcs: &[*const u8],
                 dst: *const u8,
@@ -427,7 +397,6 @@ fn consecutive(
     let p = scratch.cast_const();
     let partials = TensorType::new(accum, &[a, chunks, b]);
 
-    // the profiler sees the first pass writing the partials tensor instead of the step's output
     crate::profiler::next_launch(launches.0, || {
         let extra = step.extra_outputs.iter().map(|(_, ty)| ty.clone());
         let mut output_strides = step.output_strides();
@@ -479,8 +448,6 @@ fn consecutive(
     )
 }
 
-/// Labels for the two launches of a split reduction: the reduction with its prologue, and the
-/// reduction root with its epilogue.
 pub(crate) fn split_launches(body: &Graph) -> (&'static str, &'static str) {
     let root = reduction_root(body).expect("a reduction fusion");
     let nodes = body.nodes();
@@ -514,19 +481,13 @@ pub(crate) fn split_launches(body: &Graph) -> (&'static str, &'static str) {
     (names(false), names(true))
 }
 
-/// Whether the body applies an epilogue after its reduction.
 pub(crate) fn has_epilogue(body: &Graph) -> bool {
     reduction_root(body).is_some_and(|r| r.output != body.outputs()[0])
 }
 
-/// Metal reductions: one kernel a fusion, its operand read through a fused functor, split into a second
-/// launch applying the epilogue when the reduction splits.
 impl ReductionCodegen for Mps {
-    /// The kernel's name and Metal source.
     type Code = (String, String);
 
-    /// Generates the reduction kernel for `root`, reading its operand through a fused `NAME_input`
-    /// functor and, when the reduction splits, a `NAME_final` kernel that applies the epilogue.
     fn reduction(body: &Graph, by_value: &[bool], root: &Node) -> Result<(String, String), String> {
         let x = root.inputs[0];
         let ty = body.type_of(x);
@@ -732,7 +693,6 @@ impl ReductionCodegen for Mps {
     }
 }
 
-/// The Metal reduction kernels of a lone `reduce_sum` or `reduce_max`.
 pub(crate) struct Reduction;
 
 impl crate::codegen::kernel::Kernel for Reduction {
@@ -740,7 +700,6 @@ impl crate::codegen::kernel::Kernel for Reduction {
     type Buffers = crate::plan::step::mps::Encoding;
     type Config = ();
 
-    /// Encodes the reduction.
     fn run(
         &self,
         step: &crate::plan::MpsStep,

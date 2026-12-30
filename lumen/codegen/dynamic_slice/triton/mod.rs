@@ -1,6 +1,3 @@
-//! Triton dynamic-update-slices, one at runtime starts or a fused chain at constant starts: the `BODY` of
-//! the fixed `dynamic_update_slice_kernel` (`kernel.py`).
-
 use std::fmt::Write;
 
 use super::DynamicSliceCodegen;
@@ -8,17 +5,10 @@ use crate::codegen::devices::triton::*;
 use crate::graph::{Graph, TensorType};
 use crate::tensor::contiguous_strides;
 
-/// Triton dynamic slices: the fixed `dynamic_update_slice_kernel` runs a generated `BODY` over the update's
-/// elements, loading and storing through helpers for its tensors' layouts.
 impl DynamicSliceCodegen for Triton {
-    /// The `BODY` function's name and Python source.
     type Code = (String, String);
     type Options = Tensors;
 
-    /// The `BODY(EXTRA, BLOCK, MASK)` of `updates` fusion `body`: every update (inputs `1..`, one shape)
-    /// written into `out` (already holding operand input `0`) at its constant start indices, clamped so it
-    /// stays in bounds; element `BLOCK` of every update is written, except where a later update
-    /// overlapping it writes over it.
     fn updates(body: &Graph, layouts: &Tensors) -> Result<(String, String), String> {
         let starts: Vec<Vec<i64>> = crate::graph_compiler::passes::updates::starts(body)
             .into_iter()
@@ -105,15 +95,12 @@ impl DynamicSliceCodegen for Triton {
         ))
     }
 
-    /// The `BODY(EXTRA, BLOCK, MASK)` writing elements `BLOCK` of `update` into `out` (already holding
-    /// `x`) at runtime start indices (inputs `2..`), clamped so the update stays in bounds.
     fn update(
         x: &TensorType,
         update: &TensorType,
         by_value: &[bool],
         layouts: &Tensors,
     ) -> Result<(String, String), String> {
-        // Input `k` read as an int64 scalar, from a by-value argument or a 1-element tensor.
         let scalar = |k: usize| match by_value[k] {
             true => format!("tl.full([], in{k}, tl.int64)"),
             false => format!("LOAD{k}(in{k}, 0, None).to(tl.int64)"),

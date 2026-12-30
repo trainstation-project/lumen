@@ -1,5 +1,3 @@
-//! Collects fusion members from roots and hosts and rebuilds the graph with `Fusion` nodes.
-
 use super::analysis::Analysis;
 use super::dot_epilogues::DotEpilogues;
 use super::reduction_epilogues::ReductionEpilogues;
@@ -7,12 +5,9 @@ use super::{Backend, label};
 use crate::graph::{Graph, Primitive, Var};
 use crate::graph_compiler::passes::diamonds::Row;
 
-/// Per root node, its fusion's member nodes and the values it reads, both sorted.
 pub(super) type Fusions = Vec<Option<(Vec<usize>, Vec<Var>)>>;
 
-/// Gathers each unhosted root's fusion, splitting fusions that read more than the backend's
-/// `max_inputs` values, and those of reshapes alone (each a free view of its operand once emitted plain,
-/// a copy kernel as a fusion), by turning all their members into roots and retrying.
+/// Splits fusions exceeding `max_inputs` or consisting solely of reshapes (plain views).
 pub(super) fn fusions(
     a: &Analysis,
     backend: &Backend,
@@ -93,8 +88,6 @@ pub(super) fn fusions(
     }
 }
 
-/// Moves a GEMM and its epilogue into the normalization row fusion that reads its result, when the
-/// row kernel can compute the dot itself; reverts the move if the resulting body doesn't fit.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn row_dots(
     a: &Analysis,
@@ -187,8 +180,6 @@ pub(super) fn row_dots(
 }
 
 #[allow(clippy::too_many_arguments)]
-/// Emits the fused graph, ordering steps so each runs after the values it reads, with hosted values
-/// exposed through `FusionOutput` nodes.
 pub(super) fn emitted(
     a: &Analysis,
     scalars: &[Var],
@@ -225,7 +216,7 @@ pub(super) fn emitted(
         None => true,
     };
 
-    // Topological order over steps, since hosting can make a fusion read values produced later in node order.
+    // Topological order: hosting can make a fusion read values produced later in node order.
     let order = {
         let mut ready = vec![false; n];
         graph.inputs().iter().for_each(|&v| ready[v] = true);
@@ -355,7 +346,6 @@ pub(super) fn emitted(
     fused
 }
 
-/// Nodes reachable from `starts` through non-root producers, and the values read from outside them.
 fn members(
     graph: &Graph,
     producer: &[Option<usize>],
@@ -389,7 +379,6 @@ fn members(
     (members, reads)
 }
 
-/// Builds a fusion body over `members` with `reads` as inputs and `root` then `hosted` as outputs.
 fn body(graph: &Graph, members: &[usize], reads: &[Var], root: Var, hosted: &[Var]) -> Graph {
     let mut body = Graph::new();
     let mut var = std::collections::HashMap::new();

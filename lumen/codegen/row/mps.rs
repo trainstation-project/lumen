@@ -1,5 +1,3 @@
-//! Metal source for row kernels: bodies whose reductions run over the last axis (softmax, norms),
-//! computed one row per threadgroup or SIMD group with values kept in registers between passes.
 use super::RowCodegen;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -21,8 +19,6 @@ use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::CompilerConfig;
 use crate::graph_compiler::passes::diamonds::{Partials, depends_on, softmax_pair};
 
-/// How column sums ride along row kernels: at most 16 `REDUCE_THREADS`-wide column chunks a row,
-/// split into 16 to 64 row groups.
 pub(crate) const ROW_PARTIALS: Partials = Partials {
     columns: 16 * reduce::REDUCE_THREADS,
     groups: 64,
@@ -31,8 +27,6 @@ pub(crate) const ROW_PARTIALS: Partials = Partials {
 
 pub(crate) use crate::codegen::row::wide::row_shape;
 
-/// Whether `v`, or an elementwise op or reshape of it of `rows` elements, is broadcast along the
-/// last axis.
 fn spread_along_rows(body: &Graph, rows: usize, v: Var) -> bool {
     body.nodes()
         .iter()
@@ -53,8 +47,6 @@ fn spread_along_rows(body: &Graph, rows: usize, v: Var) -> bool {
         })
 }
 
-/// Threadgroups the row kernel launches: the partials' leading dim, one per `SIMD_ROWS` rows, or
-/// one per row.
 pub(crate) fn row_groups(body: &Graph) -> usize {
     let (rows, _) = row_shape(body);
 
@@ -65,13 +57,9 @@ pub(crate) fn row_groups(body: &Graph) -> usize {
     }
 }
 
-/// Rows one threadgroup handles in the SIMD form, one per SIMD group.
 pub(crate) const SIMD_ROWS: usize = 8;
-
-/// Longest row the SIMD form handles with one SIMD group per row.
 pub(crate) const SIMD_ROW: usize = 256;
 
-/// Whether rows are short enough and reductions SIMD-reducible to give each row one SIMD group.
 pub(crate) fn simd_rows(body: &Graph) -> bool {
     let (_, n) = row_shape(body);
 
@@ -86,9 +74,6 @@ pub(crate) fn simd_rows(body: &Graph) -> bool {
     n <= SIMD_ROW && reductions.iter().all(simd)
 }
 
-/// Generates the row kernel for `body`: one pass over each row per group of independent
-/// reductions, then a final pass writing the outputs. `tile` carries the original body, dot and
-/// GEMM config when the rows come from a fused matmul.
 pub(crate) fn row_kernel(
     body: &Graph,
     by_value: &[bool],
@@ -101,9 +86,7 @@ pub(crate) fn row_kernel(
     let (rows, n) = row_shape(body);
     let mut e = Emitter::new(body, by_value);
 
-    // A value is per-row when it has one element per row and is never broadcast along the last axis,
-    // nor is an elementwise op of it (a `[n]` weight cast, then broadcast, scales columns even when
-    // `n == rows`).
+    // Exclude values broadcast along the last axis (e.g. a `[n]` weight when `n == rows`).
     let per_row = |v: Var| {
         body.type_of(v).numel() == rows
             && body
@@ -126,8 +109,6 @@ pub(crate) fn row_kernel(
                 })
     };
 
-    // Mark values that are the same across a row (constants, per-row values and reduction results),
-    // so the emitter hoists them out of the per-element loop.
     let mut constant = vec![false; body.types.len()];
 
     for &v in body.inputs() {
@@ -167,8 +148,7 @@ pub(crate) fn row_kernel(
     };
 
     let reads = |v: Var, of: &[Var]| depends_on(body, v, of);
-    // Group reductions into passes: a reduction joins the current pass unless it reads one of its
-    // results; a max followed by its softmax sum becomes one online-softmax step.
+    // Max followed by its softmax sum merges into one online-softmax pass.
     let mut passes: Vec<Vec<(usize, bool)>> = Vec::new();
     let mut k = 0;
 
@@ -201,7 +181,6 @@ pub(crate) fn row_kernel(
         })
         .collect();
 
-    // Wide matmul rows write outputs that read no reduction in the partials pass, not here.
     let early = match tile.is_some() && n > ROW_TILE {
         true => early_outputs(body),
         false => Vec::new(),
@@ -209,8 +188,6 @@ pub(crate) fn row_kernel(
 
     let root_early = early.contains(&0);
 
-    // A wide combine reads its rows from the partials pass's cut, never past it (the dot, the inputs
-    // before it): an output written there, or a value kept in scratch.
     let cut = match tile.is_some() && n > ROW_TILE {
         true => cut(body, body.inputs()[body.inputs().len() - 1]),
         false => Cut::Dot,
@@ -241,7 +218,6 @@ pub(crate) fn row_kernel(
 
     let per_thread = n.div_ceil(lanes);
 
-    // Keep element values in registers across passes when each thread's share of the row fits.
     let mut kept = match per_thread <= config.row_cache {
         true => kept_values(body, &e.invariant, &roots),
         false => Vec::new(),
@@ -250,7 +226,7 @@ pub(crate) fn row_kernel(
     let wide = tile.is_some() && n > ROW_TILE;
     let tiles = n.div_ceil(ROW_TILE);
 
-    // Wide matmul rows get their first pass from per-tile partials, so nothing is kept from it.
+    // Pass 0 comes from per-tile partials on wide matmuls, so nothing is kept from it.
     if wide {
         kept.retain(|&(_, p)| p > 0);
     }
@@ -291,8 +267,6 @@ pub(crate) fn row_kernel(
         }
     };
 
-    // Emits the values of pass `k`'s roots, reading values kept by earlier passes and storing those
-    // that later passes reuse.
     let pass = |e: &mut Emitter, k: usize| {
         (e.lines, e.hoisted) = (String::new(), String::new());
         (e.values, e.indices) = (HashMap::new(), HashMap::new());
@@ -343,7 +317,6 @@ pub(crate) fn row_kernel(
 
             let a = metal_type(body.type_of(r.output).dtype);
 
-            // Online softmax: track the running max and the sum rescaled to it in one sweep.
             if online {
                 let sum = reductions[k + 1];
                 writeln!(init, "    {a} m{k} = -INFINITY, s{k} = 0;").unwrap();
@@ -474,8 +447,6 @@ pub(crate) fn row_kernel(
     let (mut once, mut each) = (String::new(), String::new());
     let (mut init, mut written) = (String::new(), String::new());
 
-    // Column partial outputs accumulate per thread across the group's rows, then sum across SIMD
-    // groups before the store.
     for (k, &v) in body.outputs()[1..].iter().enumerate() {
         if early.contains(&(k + 1)) {
             continue;
@@ -629,13 +600,10 @@ pub(crate) fn row_kernel(
     }
 
     let (params, _) = io_params(body, by_value, metal_type(out_type.dtype), &extra);
-    // A wide row matmul's row kernel combines the partials pass's tiles.
     let kernel = if wide { "NAME_combine" } else { "NAME" };
     let signature = format!("kernel void {kernel}({params}{THREAD_ARGS})");
     let staged = body.inputs().len() - 1;
 
-    // A fused matmul either stages the whole row block in one kernel or, for wide rows, adds a
-    // tiles kernel that the row kernel reads partials from.
     let prelude = match tile {
         Some((real, by_value, dot, _)) if !wide => {
             let source = read_staged(&source, staged, |x| format!("staged[({x}) - m0n]"));
@@ -710,8 +678,6 @@ pub(crate) fn row_kernel(
     ))
 }
 
-/// Values that later passes recompute from an earlier pass's inputs, each with the first pass
-/// that computes it, so they can be kept in registers instead.
 pub(crate) fn kept_values(
     body: &Graph,
     invariant: &[bool],
@@ -765,7 +731,6 @@ pub(crate) fn kept_values(
     kept
 }
 
-/// Metal functor that combines a reduction's values.
 pub(crate) fn functor_of_reduction(p: &Primitive) -> &'static str {
     match p {
         Primitive::ReduceSum { .. } => "Add",
@@ -773,13 +738,10 @@ pub(crate) fn functor_of_reduction(p: &Primitive) -> &'static str {
     }
 }
 
-/// Metal row fusions: one generated kernel per body, a row a threadgroup or SIMD group.
 impl RowCodegen for Mps {
-    /// The kernel's name and source.
     type Code = (String, String);
     type Options = CompilerConfig;
 
-    /// The row kernel of `body` for `config`.
     fn row(
         body: &Graph,
         by_value: &[bool],

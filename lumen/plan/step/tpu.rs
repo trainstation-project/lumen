@@ -1,6 +1,3 @@
-//! Running plan steps on TPU: each step's kernel (`codegen::kernel`), which codegen picked: its Pallas kernel,
-//! generated when its plan compiles, lowered once per device and launched into the device's batch.
-
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
@@ -16,8 +13,6 @@ use crate::runtime::kernel::tpu::{Assembled, Operand};
 use crate::runtime::stream::tpu::Batch;
 use crate::{Device, Tensor};
 
-/// The operands a TPU step runs on: its TPU, its inputs (then its further outputs) and its output; and the operand
-/// whose first block its kernel starts for the next step's (`Kernel::carry_out`).
 pub(crate) struct Pointers {
     pub(crate) index: usize,
     pub(crate) inputs: Vec<Operand>,
@@ -25,15 +20,12 @@ pub(crate) struct Pointers {
     pub(crate) prefetch: Option<Operand>,
 }
 
-/// How a plan's tensors lie in TPU buffers: for each, its buffer (its position among theirs) and its byte offset
-/// there (`None` when empty), and each buffer's rows.
 #[derive(PartialEq)]
 struct Layout {
     at: Vec<Option<(usize, usize)>>,
     rows: Vec<usize>,
 }
 
-/// The layout of TPU `tensors`, and their buffers.
 fn laid_out(tensors: &[&Tensor]) -> (Layout, Vec<Arc<TpuBuffer>>) {
     let mut buffers: Vec<Arc<TpuBuffer>> = Vec::new();
     let mut at = Vec::with_capacity(tensors.len());
@@ -59,33 +51,25 @@ fn laid_out(tensors: &[&Tensor]) -> (Layout, Vec<Arc<TpuBuffer>>) {
     (Layout { at, rows }, buffers)
 }
 
-/// Where a recorded program's buffer comes from: one of the plan's tensors' (its position among theirs), or one of
-/// its own.
 enum Slot {
     Tensor(usize),
     Own(Arc<TpuBuffer>),
 }
 
-/// A plan's last run on a TPU: how its tensors lay, and the program it ran, each of whose buffers is a slot.
 struct Recorded {
     layout: Layout,
     program: Assembled,
     slots: Vec<Slot>,
 }
 
-/// A step on a TPU: the step, the kernel it runs, and the Pallas kernel codegen generated for it.
 #[derive(Debug, Clone)]
 pub struct TpuStep {
     base: StepBase,
-    /// The Pallas kernel codegen generated for the step; none when it has nothing to launch, or is a gather only
-    /// the SparseCore may take.
     pub(crate) code: Option<Kernel>,
-    /// The kernel the step runs.
     pub(crate) kernel: Arc<dyn Runner<TpuStep, Pointers>>,
 }
 
 impl TpuStep {
-    /// `base`, running `kernel`, with the Pallas kernel `code` codegen generated for it.
     pub(crate) fn new(
         base: StepBase,
         code: Option<Kernel>,
@@ -98,22 +82,18 @@ impl TpuStep {
 impl Deref for TpuStep {
     type Target = StepBase;
 
-    /// The step's primitive and buffers.
     fn deref(&self) -> &StepBase {
         &self.base
     }
 }
 
 impl DerefMut for TpuStep {
-    /// The step's primitive and buffers.
     fn deref_mut(&mut self) -> &mut StepBase {
         &mut self.base
     }
 }
 
 impl Step for TpuStep {
-    /// Runs the step's kernel on its TPU's buffers, launched into the device's batch; profiled, its kernel is timed
-    /// under the step's label with its types.
     fn run(&self, buffers: &Buffers) -> Result<(), String> {
         let Device::Tpu(index) = buffers.device else {
             unreachable!("a TPU plan runs on a TPU")
@@ -148,8 +128,6 @@ impl Step for TpuStep {
         ran
     }
 
-    /// Errors unless `device` is a TPU, no step reads runtime scalars, and only matmuls (`place_views`) read an
-    /// operand through a view.
     fn check(steps: &[Self], device: Device) -> Result<(), String> {
         let runs = |d| matches!(d, Device::Tpu(_));
 
@@ -187,9 +165,6 @@ impl Step for TpuStep {
         }
     }
 
-    /// Runs `run` in a batch on the TPU, then the batch's launches as one program. With `replay`, a plan whose
-    /// tensors lie in their buffers as on its last run runs the program it ran then, on their buffers now, without
-    /// launching a step; else it records the program it runs, when that is one.
     fn batched(
         device: Device,
         replay: Option<(&Replay, &[&Tensor])>,
@@ -246,7 +221,6 @@ impl Step for TpuStep {
         Ok(())
     }
 
-    /// The step without its kernel.
     fn into_base(self) -> StepBase {
         self.base
     }

@@ -1,28 +1,11 @@
-//! Pass joining a row gather with the `row` fusion that reads its rows: `gather(table, ids)` of a `[vocab, n]` table's
-//! rows at int32 indices (an embedding lookup) feeding a row fusion (the first norm) becomes that fusion's first node,
-//! so its kernel fetches the rows itself instead of a gather kernel writing them for the row to read back.
-//!
-//! - Matches a `Gather { axis: 0 }` of a 2-D table at int32 `ids` whose dims are all 1 but the last, its result read
-//!   by a `row` fusion, directly or through one reshape adding or dropping size-1 dims (a lookup at flattened ids
-//!   reshaped back to `[batch, seq, n]`) that only the row reads; no other reader of what the row reads is one the row
-//!   depends on. Those readers then wait for the fusion.
-//! - The joined body reads the table, the ids, then the row's other operands; it gathers (and reshapes), then runs the
-//!   row's nodes. What the row read is one more output of the fusion (read back with `FusionOutput`) when something
-//!   else reads it or the graph returns it (the residual stream).
-//! - Each gather joins at most one row; the joined body must pass the device's `fits`.
-//!
-//! Devices: TPU runs it, with `normalization_diamonds`, right after `dot_rows` (`fits` is `codegen::row::tpu::fits`,
-//! which takes a body opening with such a gather). Elsewhere a gather fuses into elementwise kernels already.
-
 use crate::DType;
 use crate::graph::{FUSION_SEPARATOR, Graph, Node, Primitive, Var, intern};
 use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::CompilerPass;
 
-/// A matched gather and row: the gather's node, the reshape between them if any, and the row's operand slot they feed.
+/// `(gather node, optional reshape, row operand slot)`.
 type Joined = (usize, Option<usize>, usize);
 
-/// Whether `node` gathers rows of a 2-D table at int32 indices whose dims are all 1 but the last.
 fn row_gather(graph: &Graph, node: &Node) -> bool {
     let Primitive::Gather { axis: 0 } = node.primitive else {
         return false;
@@ -37,7 +20,6 @@ fn row_gather(graph: &Graph, node: &Node) -> bool {
         && ids.shape[..rank - 1].iter().all(|&d| d == 1)
 }
 
-/// Whether `node` is a reshape adding or dropping size-1 dims only.
 fn unit_reshape(graph: &Graph, node: &Node) -> bool {
     let dims = |v: Var| -> Vec<usize> {
         graph
@@ -52,7 +34,6 @@ fn unit_reshape(graph: &Graph, node: &Node) -> bool {
     matches!(node.primitive, Primitive::Reshape { .. }) && dims(node.inputs[0]) == dims(node.output)
 }
 
-/// The nodes `row` (node `r`) depends on, directly or not.
 fn ancestors(graph: &Graph, producer: &[Option<usize>], r: usize) -> Vec<bool> {
     let nodes = graph.nodes();
     let mut seen = vec![false; nodes.len()];
@@ -72,8 +53,6 @@ fn ancestors(graph: &Graph, producer: &[Option<usize>], r: usize) -> Vec<bool> {
     seen
 }
 
-/// The gather feeding `row` (node `r`), directly or through a unit reshape only the row reads, when the row depends on
-/// no other reader of what it reads.
 fn joined(graph: &Graph, producer: &[Option<usize>], (r, row): (usize, &Node)) -> Option<Joined> {
     let Primitive::Fusion { name, .. } = &row.primitive else {
         return None;
@@ -116,7 +95,6 @@ fn joined(graph: &Graph, producer: &[Option<usize>], (r, row): (usize, &Node)) -
     })
 }
 
-/// The values a matched pair reads: the table, the ids, then the row's other operands.
 fn reads(graph: &Graph, (g, _, at): Joined, row: &Node) -> Vec<Var> {
     let gather = &graph.nodes()[g];
 
@@ -132,12 +110,10 @@ fn reads(graph: &Graph, (g, _, at): Joined, row: &Node) -> Vec<Var> {
         .collect()
 }
 
-/// What the row reads: the reshape's value, or the gather's.
 fn read(graph: &Graph, (g, reshape, _): Joined) -> Var {
     graph.nodes()[reshape.unwrap_or(g)].output
 }
 
-/// Whether what the row reads is read outside it, so the fusion writes it too.
 fn kept(graph: &Graph, pair: Joined, row: &Node) -> bool {
     let v = read(graph, pair);
 
@@ -148,8 +124,6 @@ fn kept(graph: &Graph, pair: Joined, row: &Node) -> bool {
             .any(|n| n.inputs.contains(&v) && !std::ptr::eq(n, row))
 }
 
-/// The joined body: the pair's reads in, the gather (and reshape), the row's nodes on it, the row's values out, then
-/// what the row read when it is `kept`.
 fn body(graph: &Graph, pair @ (g, reshape, at): Joined, row: &Node) -> Graph {
     let Primitive::Fusion { body: rows, .. } = &row.primitive else {
         unreachable!("a row fusion")
@@ -176,7 +150,6 @@ fn body(graph: &Graph, pair @ (g, reshape, at): Joined, row: &Node) -> Graph {
     let mut others = inputs[2..].iter().copied();
     let mut map: Vec<Var> = vec![usize::MAX; rows.types.len()];
 
-    // Slot `at` of the row now reads the gathered rows; the rest map to the new inputs in order.
     for (k, &v) in rows.inputs().iter().enumerate() {
         map[v] = match k == at {
             true => gathered,
@@ -203,7 +176,6 @@ fn body(graph: &Graph, pair @ (g, reshape, at): Joined, row: &Node) -> Graph {
     out
 }
 
-/// `graph` with each row gather joined to the row fusion reading its rows, where the device `fits` the joined body.
 pub(crate) fn gather_rows(graph: &Graph, fits: fn(&Graph) -> bool) -> Graph {
     let nodes = graph.nodes();
     let mut producer: Vec<Option<usize>> = vec![None; graph.types.len()];
@@ -237,12 +209,10 @@ pub(crate) fn gather_rows(graph: &Graph, fits: fn(&Graph) -> bool) -> Graph {
         map[v] = out.input(graph.type_of(v).clone());
     }
 
-    // Emit nodes in order, deferring any whose reads aren't mapped yet: a reader of a joined value emitted before its
-    // row now reads the fusion's output, so it waits for it.
+    // Defer readers whose joined value now comes from a later row fusion.
     let mut deferred: Vec<usize> = Vec::new();
 
     for (i, &inside) in taken.iter().enumerate() {
-        // Taken gathers (and reshapes) are emitted inside the fusion of their row.
         if inside {
             continue;
         }
@@ -272,7 +242,6 @@ pub(crate) fn gather_rows(graph: &Graph, fits: fn(&Graph) -> bool) -> Graph {
     out
 }
 
-/// Emits node `i` of `graph` into `out`: the joined fusion of its row and gather when `joined`, else the node itself.
 fn emit(out: &mut Graph, map: &mut [Var], graph: &Graph, i: usize, joined: Option<Joined>) {
     let nodes = graph.nodes();
     let node = &nodes[i];
@@ -325,19 +294,15 @@ fn emit(out: &mut Graph, map: &mut [Var], graph: &Graph, i: usize, joined: Optio
     }
 }
 
-/// Joins row gathers with the row fusions reading them, keeping the joined bodies the device `fits`.
 pub(crate) struct GatherRows {
-    /// Whether the device's row kernel runs a joined body.
     pub(crate) fits: fn(&Graph) -> bool,
 }
 
 impl<D> CompilerPass<DeviceModule<'_, D>> for GatherRows {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "gather_rows"
     }
 
-    /// Joins the module's row gathers with the row fusions reading them.
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
         m.graph = gather_rows(&m.graph, self.fits);
         Ok(())

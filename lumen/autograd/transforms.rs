@@ -10,10 +10,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::collections::{HashMap, HashSet};
 
-/// Name of a `Function` call's entry on a tape (`lumen.autograd.function._FUNCTION`).
 const FUNCTION: &str = "autograd.Function";
 
-/// A recorded node: a primitive applied in the graph (by its output), or a `Function` call.
 pub(crate) enum Entry {
     Node(Var),
     Function {
@@ -21,8 +19,6 @@ pub(crate) enum Entry {
         inputs: Vec<Var>,
         outputs: Vec<Var>,
     },
-    /// A pattern differentiated as a whole (`fused::substitute`); linearized, `inputs` are its arguments' tangents
-    /// and `tangents` the tangent of each argument it transposes into.
     Fused {
         fused: Py<Fused>,
         inputs: Vec<Var>,
@@ -32,7 +28,6 @@ pub(crate) enum Entry {
 }
 
 impl Entry {
-    /// Reads a tape entry `(name, inputs, params, out)`.
     pub(crate) fn of(entry: &Bound<'_, PyAny>) -> PyResult<Self> {
         let name: String = entry.get_item(0)?.extract()?;
 
@@ -52,7 +47,6 @@ impl Entry {
         }
     }
 
-    /// The value whose scope the entry's derivative takes: its output, a `Function`'s first.
     fn forward(&self) -> Var {
         match self {
             Entry::Node(v) => *v,
@@ -61,14 +55,11 @@ impl Entry {
     }
 }
 
-/// The linear program at the primals: its nodes in order and the values that depend on the seeds.
 pub(crate) struct Linear {
     pub(crate) entries: Vec<Entry>,
     pub(crate) vars: HashSet<Var>,
 }
 
-/// The traced graph as autograd appends to it: the nodes it made, recorded in the trace before any Python runs and
-/// when it is done, so the tapes and source lines stay in order.
 pub(crate) struct Tracer<'py> {
     py: Python<'py>,
     graph: Py<PyGraph>,
@@ -78,7 +69,6 @@ pub(crate) struct Tracer<'py> {
 }
 
 impl<'py> Tracer<'py> {
-    /// A tracer appending to `graph`.
     pub(crate) fn new(py: Python<'py>, graph: Py<PyGraph>) -> Self {
         let mut producers = Producers::default();
         producers.sync(&graph.borrow(py).inner);
@@ -92,7 +82,6 @@ impl<'py> Tracer<'py> {
         }
     }
 
-    /// Runs `f` on a builder over the graph.
     pub(crate) fn build<R>(
         &mut self,
         f: impl FnOnce(&mut Builder) -> Result<R, Error>,
@@ -109,24 +98,19 @@ impl<'py> Tracer<'py> {
         f(&mut b).map_err(raised)
     }
 
-    /// The graph's current scope.
     fn scope(&self) -> Scope {
         self.graph.borrow(self.py).inner.scope
     }
 
-    /// Stamps `scope` on the nodes appended from now on.
     fn set_scope(&self, scope: Scope) {
         self.graph.borrow_mut(self.py).inner.set_scope(scope);
     }
 
-    /// The scope `v`'s node was traced in (empty for an input).
     fn scope_of(&self, v: Var) -> Scope {
         let graph = self.graph.borrow(self.py);
         self.producers.of(&graph.inner, v).map_or(&[], |n| n.scope)
     }
 
-    /// The scope of `v`'s derivative: `base`, then each range `v` was traced in as `name (backward)` (one backward
-    /// range per forward call).
     fn backward_scope(&self, v: Var, base: Scope) -> Scope {
         let ranges: Vec<Range> = base
             .iter()
@@ -140,8 +124,7 @@ impl<'py> Tracer<'py> {
         intern_scope(&ranges)
     }
 
-    /// Records the nodes made since the last flush in the trace (`trace::record`: tapes and source lines), before
-    /// Python code runs and when autograd is done.
+    /// Flush before Python runs so tapes and source lines stay ordered.
     pub(crate) fn flush(&mut self) -> PyResult<()> {
         let mut nodes = Vec::new();
 
@@ -174,7 +157,6 @@ impl<'py> Tracer<'py> {
         Ok(())
     }
 
-    /// Calls `f`, Python code appending to the graph in `scope`, after recording the nodes made so far.
     fn python<R>(
         &mut self,
         scope: Scope,
@@ -188,12 +170,10 @@ impl<'py> Tracer<'py> {
     }
 }
 
-/// `lumen.autograd.function`, where `Function` nodes' Python side lives.
 fn function(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     py.import("lumen.autograd.function")
 }
 
-/// An autograd error as the Python exception its kind names.
 pub(crate) fn raised(e: Error) -> PyErr {
     use pyo3::exceptions::{PyNotImplementedError, PyValueError};
 
@@ -203,9 +183,6 @@ pub(crate) fn raised(e: Error) -> PyErr {
     }
 }
 
-/// Extends `tangents` (value -> its tangent) with the tangent of each of `tape`'s nodes. When `linear` is given,
-/// a `Function`'s tangents are placeholders, the outputs of one linear node its `backward` transposes, and every
-/// node made is logged to `linear` in order (`linearize`).
 pub(crate) fn jvp_tape(
     t: &mut Tracer,
     tape: &[Entry],
@@ -352,8 +329,6 @@ pub(crate) fn jvp_tape(
     t.flush()
 }
 
-/// The linear program of `tape` at the primals whose tangent seeds are `seeds` (primal -> seed placeholder), and
-/// the tangent of every value (value -> tangent). Only the nodes depending on the seeds are kept.
 pub(crate) fn linearize(
     t: &mut Tracer,
     tape: &[Entry],
@@ -392,8 +367,6 @@ pub(crate) fn linearize(
     Ok((Linear { entries, vars }, tangents))
 }
 
-/// Extends `cts` (value -> cotangent) of the linear program's outputs to its inputs, each node's transpose applied
-/// in reverse order (JAX's `backward_pass`); its nodes compute gradients (`Node::backward`).
 pub(crate) fn backward_pass(
     t: &mut Tracer,
     linear: &Linear,
@@ -442,7 +415,6 @@ pub(crate) fn backward_pass(
                 let py = t.py;
                 let graph = crate::graph::tracing::trace::current_graph(py)?;
 
-                // Each output's cotangent, zeros for one without.
                 let cs = given
                     .iter()
                     .zip(outputs)
@@ -526,12 +498,10 @@ pub(crate) fn backward_pass(
     t.flush()
 }
 
-/// Converts a Python dict of vars to a map.
 pub(crate) fn vars(dict: &Bound<'_, PyDict>) -> PyResult<HashMap<Var, Var>> {
     dict.extract()
 }
 
-/// The tape's entries.
 pub(crate) fn entries(tape: &Bound<'_, PyAny>) -> PyResult<Vec<Entry>> {
     tape.try_iter()?.map(|e| Entry::of(&e?)).collect()
 }

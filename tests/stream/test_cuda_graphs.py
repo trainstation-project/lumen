@@ -8,26 +8,17 @@ import lumen.functional as F
 
 @pytest.fixture
 def cuda_graphs():
-    """Turns ``config.compiler.cuda_graphs`` on for the test, then back as it was."""
     with lumen.config.compiler.patch(cuda_graphs=True):
         yield
 
 
 def on_cpu(f, *arrays):
-    """``f`` of ``arrays`` compiled for the CPU, as numpy."""
     return lumen.to_numpy(lumen.compile(f, device="cpu")(*[lumen.from_numpy(a) for a in arrays]))
 
 
 @pytest.mark.parametrize("device", [TRITON_CUDA], indirect=True)
 def test_cuda_graphs_replay_each_call_on_its_arguments(device, cuda_graphs):
-    """A plan runs as usual on its first call, is captured on its second
-    and replays from then on, each call's arguments copied in: every call
-    gets its own arguments' result, the CPU's. The whole-vector sum splits
-    into partials allocated while capturing, which the graph keeps: tensors
-    taken between replays don't land on them."""
-
     def f(x, y):
-        """A whole-vector sum and a matmul of the first 4096 elements."""
         a, b = x[:4096].reshape(64, 64), y[:4096].reshape(64, 64)
         return F.sum(F.exp(x) * y) + F.matmul(a, b, "float32", "float32")[0, 0]
 
@@ -44,26 +35,19 @@ def test_cuda_graphs_replay_each_call_on_its_arguments(device, cuda_graphs):
 
 
 class Scaled(lumen.nn.Module):
-    """``tanh(x · w)``: one weight."""
-
     w: lumen.Tensor
 
     def __call__(self, x):
-        """``tanh(x · w)``."""
         return F.tanh(F.matmul(x, self.w, "float32", "float32"))
 
 
 @pytest.mark.parametrize("device", [TRITON_CUDA], indirect=True)
 def test_cuda_graphs_read_weights_in_place(device, cuda_graphs):
-    """A captured plan reads its weights where they were placed: one
-    loaded anew (in place) is read loaded, and another module's, placed
-    elsewhere, makes the plan captured again."""
     x, w = rand(32, 64), rand(64, 16, seed=1)
     compiled = lumen.compile(lambda m, x: m(x), device=device)
     X = lumen.from_numpy(x).to(device)
 
     def model(scale):
-        """A module whose weight is ``scale · w``, placed by a call."""
         m = Scaled(meta(64, 16))
         compiled(m, meta(32, 64))
         m.load_state_dict({"w": lumen.from_numpy(scale * w)})
@@ -84,22 +68,15 @@ def test_cuda_graphs_read_weights_in_place(device, cuda_graphs):
 
 
 class Counted(lumen.nn.Module):
-    """A weight and a step count, as an optimizer keeps them."""
-
     w: lumen.Tensor
     t: int
 
 
 @pytest.mark.parametrize("device", [TRITON_CUDA], indirect=True)
 def test_cuda_graphs_replay_runtime_scalars_and_write_back(device, cuda_graphs):
-    """A step reading a runtime scalar (the count, an int seen with two
-    values), writing its weight in place and counting itself, as AdamW's
-    does, is captured with the count a device input: every replay reads
-    that call's count, and the weight and count are written back."""
     x, w = rand(256), rand(256, seed=1)
 
     def step(m, x):
-        """Adds ``x · t`` to the weight, ``t`` the step's number, and returns the weight's sum."""
         m.t = m.t + 1
         m.w.copy_(m.w + x * m.t)
         return F.sum(m.w)
@@ -121,10 +98,6 @@ def test_cuda_graphs_replay_runtime_scalars_and_write_back(device, cuda_graphs):
 
 @pytest.mark.parametrize("device", [TRITON_CUDA], indirect=True)
 def test_cuda_graphs_replay_under_the_profiler(device, cuda_graphs):
-    """Profiled with CUDA timing, a captured plan still replays: each call
-    is a ``CUDA graph`` range, and each kernel it ran is timed under the
-    step that launched it while capturing, as uncaptured runs name them,
-    with that step's input and output types when recording shapes."""
     from lumen.profiler import ProfilerActivity, profile
 
     if ProfilerActivity.CUDA not in lumen.profiler.supported_activities():

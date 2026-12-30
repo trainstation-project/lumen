@@ -1,5 +1,3 @@
-"""Tests of lumen.functional's ops against numpy: matmul, reductions, softmax, comparisons, shapes, indexing, concatenation and norms."""
-
 import numpy as np
 import pytest
 from helpers import CPU, MPS, TPU, TRITON_CUDA, rand, run
@@ -14,14 +12,12 @@ from lumen import prims
     [((3,), (3,)), ((2, 3), (3,)), ((3,), (3, 4)), ((2, 3), (3, 4)), ((5, 2, 3), (3, 4)), ((1, 2, 3), (4, 3, 2))],
 )
 def test_matmul(a_shape, b_shape):
-    """F.matmul of vectors, matrices and batches matches numpy."""
     a, b = rand(*a_shape), rand(*b_shape, seed=1)
     out = run(lambda a, b: F.matmul(a, b, "float32", a.dtype), lumen.from_numpy(a), lumen.from_numpy(b))
     np.testing.assert_allclose(out, a @ b, rtol=1e-5, atol=1e-6)
 
 
 def test_reductions():
-    """sum, mean and max over all or some dims match numpy; mean of integers raises."""
     x = rand(2, 3, 4)
     t = lumen.from_numpy(x)
     np.testing.assert_allclose(run(lambda x: F.sum(x), t), x.sum(), rtol=1e-5)
@@ -36,7 +32,6 @@ def test_reductions():
 
 
 def test_softmax_and_friends():
-    """softmax, log_softmax, sigmoid and relu match numpy."""
     x = rand(3, 5)
     e = np.exp(x - x.max(-1, keepdims=True))
     t = lumen.from_numpy(x)
@@ -50,7 +45,6 @@ def test_softmax_and_friends():
 
 
 def test_comparisons_and_where():
-    """Comparison operators, where, minimum and NaN-propagating maximum match numpy."""
     x, y = rand(6), rand(6, seed=1)
     tx, ty = lumen.from_numpy(x), lumen.from_numpy(y)
     for op in ("__lt__", "__le__", "__gt__", "__ge__", "__eq__", "__ne__"):
@@ -62,7 +56,6 @@ def test_comparisons_and_where():
 
 
 def test_shape_methods():
-    """reshape, view, flatten, permute, transpose, mT, squeeze and expand follow numpy; bad shapes and dims raise."""
     x = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
     t = lumen.from_numpy(x)
     cases = {
@@ -84,7 +77,6 @@ def test_shape_methods():
 
 
 def test_indexing_and_splitting_follow_numpy():
-    """Integer, slice, ellipsis and narrow indexing and split/chunk follow numpy; invalid indices raise."""
     x = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
     t = lumen.from_numpy(x)
     cases = {
@@ -122,7 +114,6 @@ def test_indexing_and_splitting_follow_numpy():
 
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA, TPU], indirect=True)
 def test_concatenate(device):
-    """prims.concatenate joins empty and non-empty operands along a dim and rejects mismatched shapes."""
     a, b, c = rand(2, 3, 4), rand(2, 0, 4, seed=1), rand(2, 5, 4, seed=2)
     try:
         args = [lumen.from_numpy(v).to(device) for v in (a, b, c)]
@@ -135,22 +126,15 @@ def test_concatenate(device):
 
 
 class Norm(lumen.nn.Module):
-    """RMS norm through `F.rms_norm`."""
-
     weight: lumen.Tensor
     eps: float
 
     def __call__(self, x):
-        """Normalizes `x` over the weight's shape."""
         return F.rms_norm(x, self.weight.shape, self.weight, self.eps)
 
 
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA, TPU], indirect=True)
 def test_rms_norm(device):
-    """F.rms_norm (torch.nn.functional.rms_norm), in a module too: traced
-    as primitives, which the MPS compiler recognizes, as it does an RMS norm
-    written by hand, and fuses into one kernel (its reduction inside) with
-    the ops computing its input."""
     x, w = rand(8, 300), rand(300, seed=1)
     try:
         X, W = lumen.from_numpy(x).to(device), lumen.from_numpy(w).to(device)
@@ -158,7 +142,6 @@ def test_rms_norm(device):
         pytest.skip(str(e))
 
     def expected(x, w, eps):
-        """numpy RMS norm of `x`, scaled by `w` if given."""
         y = x / np.sqrt((x.astype(np.float64) ** 2).mean(-1, keepdims=True) + eps)
         return y * w if w is not None else y
 
@@ -190,8 +173,6 @@ def test_rms_norm(device):
 
 @pytest.mark.parametrize("device", [CPU, MPS, TPU, TRITON_CUDA], indirect=True)
 def test_sqrt(device):
-    """sqrt is a primitive (rsqrt is not: write 1 / F.sqrt(x)); on MPS a fused
-    division by a fused sqrt stays a sqrt and a division, as traced."""
     x = rand(8, 16) ** 2 + 0.1
     try:
         t = lumen.from_numpy(x).to(device)
@@ -215,9 +196,6 @@ def test_sqrt(device):
 
 
 def test_ops_are_functions():
-    """The ops are functions in lumen.functional (``import lumen.functional
-    as F``), as torch's are; a traced tensor keeps only its operators, layout
-    and dtype casts, and lumen itself re-exports no op."""
     ops = ["exp", "log", "sqrt", "tanh", "sigmoid", "relu", "sum", "mean", "amax", "max", "softmax"]
     ops += ["log_softmax", "rms_norm", "matmul", "where", "maximum", "minimum", "add", "mul", "div", "eq", "gt"]
     for name in ops:
@@ -234,9 +212,6 @@ def test_ops_are_functions():
 
 
 def test_matmul_takes_accum_and_output_dtypes():
-    """F.matmul takes ``accum_dtype`` and ``output_dtype`` (required): its
-    dot accumulates in ``accum_dtype`` and a narrower ``output_dtype`` is a
-    cast after it."""
     x = lumen.empty([4, 8], dtype="bfloat16", device="meta")
     y = lumen.empty([8, 3], dtype="bfloat16", device="meta")
     g = lumen.make_graph(lambda x, y: F.matmul(x, y, "float32", x.dtype))(x, y)

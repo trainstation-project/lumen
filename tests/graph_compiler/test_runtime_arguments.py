@@ -1,6 +1,3 @@
-"""Tests of a compiled program run again with new runtime arguments: float scalars and tensors at other
-addresses, each run computing with its own values (on CUDA, a cached Triton kernel launched from Rust)."""
-
 import numpy as np
 import pytest
 from helpers import CPU, MPS, TRITON_CUDA
@@ -9,7 +6,6 @@ import lumen
 
 
 def _device(device):
-    """Skips the test when `device` can't hold tensors."""
     try:
         lumen.zeros([1], device=device)
     except RuntimeError as e:
@@ -19,15 +15,11 @@ def _device(device):
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("dtype", ["float32", "float16"])
 def test_float_scalars_change_between_runs(device, dtype):
-    """``x + c`` for a Python float `c` is traced once and runs with each new
-    `c` (zero, negatives, a whole number, tiny and huge ones), each run adding
-    its own; ints are part of the program, each value traced on its own."""
     _device(device)
     x = np.arange(1000).astype(dtype)
     traces = []
 
     def f(x, c):
-        """Counts the trace and adds `c`."""
         traces.append(1)
         return x + c
 
@@ -44,9 +36,6 @@ def test_float_scalars_change_between_runs(device, dtype):
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("dtype", ["float32", "float16", "int8"])
 def test_tensors_at_other_addresses(device, dtype):
-    """One compiled ``x * 3 + 1`` on views of a buffer at each offset from 0
-    to 17 elements (16-byte aligned or not, which kernels may be specialized
-    on), and on fresh buffers: each run reads its own elements."""
     _device(device)
     base = (np.arange(1041) % 100).astype(dtype)
     bt = lumen.from_numpy(base).to(device)

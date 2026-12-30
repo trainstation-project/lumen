@@ -1,7 +1,3 @@
-//! Running `linear_cross_entropy` steps: the Triton GEMM of the hidden states and the weight with a
-//! cross-entropy epilogue writing each output tile's per-row max and sum of exponentials (and the label's
-//! logit), then a kernel combining a row's tiles into its loss and `logsumexp`.
-
 use crate::codegen::devices::triton::{Kernel, Template};
 use crate::codegen::dot_general::triton::launch::{Epilogue, Gemm};
 use crate::codegen::dot_general::triton::{self as codegen, Config};
@@ -13,23 +9,17 @@ use crate::runtime::kernel::triton::{Function, Launches, launch};
 use crate::tensor::contiguous_strides;
 use crate::{DType, Device, Tensor, TensorOptions};
 
-/// The fixed GEMM epilogue (lumen.codegen.dot_general.triton.linear_cross_entropy_kernel), bound by the source
-/// importing it.
 const EPILOGUE: &str = "cross_entropy_epilogue";
 
-/// A linear cross entropy's prologues for its tensors' layouts and its fixed epilogue.
 struct Prepared {
     functions: Vec<Function>,
-    /// The kernels compiled for the GEMM and the combine.
     launches: Launches,
-    /// `[batch, m, k, n]`: the rows, the hidden size and the classes.
+    /// `[batch, m, k, n]`.
     sizes: [usize; 4],
-    /// The epilogue's by-value scalars: the rows, the classes and the labels' stride.
+    /// `[rows, classes, label_stride]`.
     scalars: [Tensor; 3],
 }
 
-/// The prologues reading `h` (`[b, d]`) and `w` (`[v, d]`), the epilogue reducing their product's tiles,
-/// and the scalars it reads its labels `target` with.
 fn prepare(h: &Tensor, w: &Tensor, target: &Tensor) -> Prepared {
     let dot = Primitive::DotGeneral {
         lhs_contracting: vec![1],
@@ -68,9 +58,6 @@ fn prepare(h: &Tensor, w: &Tensor, target: &Tensor) -> Prepared {
     }
 }
 
-/// Runs linear cross entropy `step` on `[h, w, target]` into `out` (`[2, b]`: the losses, then the
-/// `logsumexp`s) with GEMM tile `config`: the GEMM writes a partial max and sum a row per tile of
-/// `BLOCK_SIZE_N` classes, then one program a row combines them.
 pub(crate) fn run(
     gemm: Gemm,
     step: &StepBase,

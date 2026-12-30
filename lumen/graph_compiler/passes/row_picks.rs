@@ -1,14 +1,4 @@
-//! Pass undoing a cross entropy's flat pick: `gather(reshape(x, [b * v]), iota(b) * v + t)`, each row's entry of a
-//! float `[b, v]` `x` at its class `t`, becomes `reduce_sum(select(iota_columns == t[:, None], x, 0), 1)`, the backward's
-//! one-hot form: an elementwise select and a row sum, fusing with the row's logsumexp, so `x` is never flattened (a
-//! flat view moves elements between tiles unless `v` is whole lanes). The sum is exact: every other entry it adds is
-//! 0 (a picked `-0.0` reads `+0.0`).
-//!
-//! - Matches a `Gather { axis: 0 }` of a `[b * v]` reshape of a 2-D float `[b, v]` value at `iota(b) * v + t`
-//!   (`linear_cross_entropy`'s `row_offsets_plus`). Reshapes and offsets nothing else reads are pruned.
-//! - The row sum keeps the gather's label; every other node is copied with its label.
-//!
-//! Devices: TPU runs it, right after `unsupported`.
+//! Rewrites flat row picks into one-hot selects and row sums so `x` stays unflattened (exact except `-0.0` -> `+0.0`).
 
 use crate::Scalar;
 use crate::graph::{Graph, Node, Primitive, Var};
@@ -16,7 +6,6 @@ use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::CompilerPass;
 use crate::graph_compiler::passes::linear_cross_entropy::row_offsets_plus;
 
-/// The `[b, v]` value and class indices `t` when `node` (a gather) picks each row's entry of the value at `t`.
 fn picked(graph: &Graph, producer: &[Option<usize>], node: &Node) -> Option<(Var, Var)> {
     let Primitive::Gather { axis: 0 } = node.primitive else {
         return None;
@@ -39,7 +28,6 @@ fn picked(graph: &Graph, producer: &[Option<usize>], node: &Node) -> Option<(Var
     x.dtype.is_float().then_some((flat.inputs[0], target))
 }
 
-/// `graph` with each flat row pick read as a select of the class's column and a sum along the row.
 pub(crate) fn row_picks(graph: &Graph) -> Graph {
     let nodes = graph.nodes();
     let mut producer: Vec<Option<usize>> = vec![None; graph.types.len()];
@@ -77,7 +65,7 @@ pub(crate) fn row_picks(graph: &Graph) -> Graph {
                     &[],
                 );
 
-                // The classes as a column, as the backward's one-hot reads them: TPU broadcasts `[b, 1]` along rows.
+                // TPU broadcasts `[b, 1]` along rows.
                 let classes = apply(
                     Primitive::Reshape {
                         new_sizes: vec![shape[0], 1],
@@ -131,16 +119,13 @@ pub(crate) fn row_picks(graph: &Graph) -> Graph {
     out.prune().0
 }
 
-/// Reads each flat row pick as a select of the class's column and a sum along the row.
 pub(crate) struct RowPicks;
 
 impl<D> CompilerPass<DeviceModule<'_, D>> for RowPicks {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "row_picks"
     }
 
-    /// Rewrites the module's flat row picks as a select of the class's column and a sum along the row.
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
         m.graph = row_picks(&m.graph);
         Ok(())

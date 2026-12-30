@@ -12,19 +12,16 @@ use crate::graph::tracing::trace::tensor::{
     self, T, TracedTensor, names, placement, shape, var_of,
 };
 
-/// Python's `list(shape)` text: `[2, 3]`.
 pub(crate) fn listed(shape: &[usize]) -> String {
     format!("{shape:?}")
 }
 
-/// Assign `value` (of its type) to `x`, in place (torch's `copy_`): every reference to `x`, and every view of the
-/// same tensor, reads it from here on.
 pub(crate) fn copy<'py>(x: &T<'py>, value: Any<'py>) -> PyResult<T<'py>> {
     let py = x.py();
     let mut value = lift(value)?;
     let own = placement(x);
 
-    // A sharded tensor takes the value placed as it is (DTensor's copy_ redistributes).
+    // DTensor's copy_ redistributes to match the target placement.
     if let Ok(v) = value.cast::<TracedTensor>()
         && !own.is_none()
         && placement(v).ne(&own)?
@@ -91,7 +88,6 @@ pub(crate) fn copy<'py>(x: &T<'py>, value: Any<'py>) -> PyResult<T<'py>> {
     Ok(x.clone())
 }
 
-/// Assign `value`, `op` of `x` computed out of place, as torch's in-place `op`: of `x`'s shape and dtype.
 pub(crate) fn assign<'py>(x: &T<'py>, value: Any<'py>, op: &str) -> PyResult<T<'py>> {
     let v = value.cast::<TracedTensor>()?;
 
@@ -114,14 +110,12 @@ pub(crate) fn assign<'py>(x: &T<'py>, value: Any<'py>, op: &str) -> PyResult<T<'
     copy(x, value)
 }
 
-/// In-place `p` of `x`, a float tensor (`exp_`, `log_`, ...).
 pub(crate) fn assign_float<'py>(x: &T<'py>, p: Primitive, op: &str) -> PyResult<T<'py>> {
     super::require_float(&tensor::dtype(x), op)?;
     let value = emit(x.py(), p, &[x])?;
     assign(x, value.into_any(), op)
 }
 
-/// In-place clamp of `x` to `[min, max]`.
 pub(crate) fn clamp<'py>(
     x: &T<'py>,
     min: Option<Any<'py>>,
@@ -148,7 +142,6 @@ pub(crate) fn clamp<'py>(
     assign(x, value.into_any(), "clamp_")
 }
 
-/// Fill `x` with the 0-d `value`, a scalar or tensor of its dtype.
 pub(crate) fn fill<'py>(x: &T<'py>, value: Any<'py>) -> PyResult<T<'py>> {
     let value = as_tensor(value, &tensor::dtype(x), "fill_")?;
     let ndim = shape(&value).len();
@@ -162,7 +155,6 @@ pub(crate) fn fill<'py>(x: &T<'py>, value: Any<'py>) -> PyResult<T<'py>> {
     assign(x, broadcast_to(&value, &shape(x))?.into_any(), "fill_")
 }
 
-/// `value` where `mask` (a bool tensor broadcast to `x`), in place.
 pub(crate) fn masked_fill<'py>(x: &T<'py>, mask: Any<'py>, value: Any<'py>) -> PyResult<T<'py>> {
     let mask = match lift(mask)?.cast_into::<TracedTensor>() {
         Ok(m) if tensor::dtype(&m) == "bool" => m,
@@ -179,8 +171,6 @@ pub(crate) fn masked_fill<'py>(x: &T<'py>, mask: Any<'py>, value: Any<'py>) -> P
     assign(x, select(&mask, &value, x)?.into_any(), "masked_fill_")
 }
 
-/// `x[key] = value`: the indexed view of `x` assigned `value` (a Python scalar, or a tensor of its dtype broadcast to
-/// the view).
 pub(crate) fn set_item<'py>(x: &T<'py>, key: Any<'py>, value: Any<'py>) -> PyResult<()> {
     let view = super::index(x, key)?;
 
@@ -212,7 +202,7 @@ pub(crate) fn set_item<'py>(x: &T<'py>, key: Any<'py>, value: Any<'py>) -> PyRes
     let (full, target) = (shape(&value), shape(&view));
     let mut short = &full[..];
 
-    // Drop leading size-1 dims of the value so it can broadcast to a lower-rank view, as torch does.
+    // Drop leading size-1 dims to match torch broadcast-to-lower-rank view.
     while short.len() > target.len() && short[0] == 1 {
         short = &short[1..];
     }
@@ -233,7 +223,6 @@ pub(crate) fn set_item<'py>(x: &T<'py>, key: Any<'py>, value: Any<'py>) -> PyRes
     Ok(())
 }
 
-/// The type of device `d` (`"cpu"` of `"cpu:0"`), None for none.
 pub(crate) fn device_type(d: &Any<'_>) -> PyResult<Option<String>> {
     match d.is_none() {
         true => Ok(None),
@@ -248,7 +237,6 @@ pub(crate) fn device_type(d: &Any<'_>) -> PyResult<Option<String>> {
     }
 }
 
-/// Whether `x` names a device (`"cpu"`, `"mps"`, `"cuda:0"`, a `lumen.device`), not a dtype.
 pub(crate) fn is_device(x: &Any<'_>) -> PyResult<bool> {
     if x.is_instance(&x.py().import("lumen.device")?.getattr("device")?)? {
         return Ok(true);
@@ -261,8 +249,6 @@ pub(crate) fn is_device(x: &Any<'_>) -> PyResult<bool> {
         ))
 }
 
-/// `x` converted to `dtype` and/or on `device` (`Tensor.to`): on the CPU, `cpu`; on another, a host value copied to
-/// the plan's device (`prims.to_device`), a device value as it is.
 pub(crate) fn to<'py>(
     x: &T<'py>,
     dtype: Option<Any<'py>>,
@@ -293,8 +279,6 @@ pub(crate) fn to<'py>(
     Ok(out)
 }
 
-/// `x` on the host (`Tensor.cpu`): itself if it is there, else copied there (`prims.to_host`) and waited for,
-/// which the scheduler does as late as it can.
 pub(crate) fn cpu<'py>(x: &T<'py>) -> PyResult<T<'py>> {
     if device_type(x.borrow().device.bind(x.py()))?.as_deref() == Some("cpu") {
         return Ok(x.clone());
@@ -306,8 +290,6 @@ pub(crate) fn cpu<'py>(x: &T<'py>) -> PyResult<T<'py>> {
     Ok(out)
 }
 
-/// Traced `t`, a value of `reference`'s type (a gradient, a tangent), named as `reference`: aligned to it by name if
-/// both are named (a ValueError naming `op` if their names differ), renamed if only `reference` is.
 pub(crate) fn like<'py>(t: Any<'py>, reference: &T<'py>, op: &str) -> PyResult<Any<'py>> {
     let py = t.py();
     let ref_names = names(reference);
@@ -340,7 +322,6 @@ pub(crate) fn like<'py>(t: Any<'py>, reference: &T<'py>, op: &str) -> PyResult<A
     Ok(renamed(&tt, ref_names)?.into_any())
 }
 
-/// `x`'s local shard, a local value (DTensor's `to_local`): no op.
 pub(crate) fn to_local<'py>(x: &T<'py>) -> PyResult<T<'py>> {
     if placement(x).is_none() {
         return Ok(x.clone());
@@ -355,7 +336,6 @@ pub(crate) fn to_local<'py>(x: &T<'py>) -> PyResult<T<'py>> {
     view_as(x, names(x), py.None().into_bound(py), local)
 }
 
-/// `lumen.tensor.names`, for `rename`, `refine_names` and `dim_of`.
 pub(crate) fn renamed_by<'py>(
     x: &T<'py>,
     how: &str,

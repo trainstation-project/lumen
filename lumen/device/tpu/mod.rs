@@ -3,25 +3,20 @@ use super::DeviceBackend;
 pub mod chip;
 pub mod layout;
 
-/// The TPU device backend.
 pub struct Tpu;
-/// The TPU backend as a `DeviceBackend`.
 pub static TPU: &dyn DeviceBackend = &Tpu;
 
 impl Tpu {
-    /// Whether the TPU runtime is open.
     pub fn opened(&self) -> bool {
         super::tpu_backend::opened()
     }
 }
 
-/// The message of the last failed TPU call.
 #[allow(dead_code)]
 pub(crate) fn error() -> String {
     super::tpu_backend::error()
 }
 
-/// The bytes in use and the memory limit of TPU `index`.
 pub(crate) fn memory(index: usize) -> Result<(usize, usize), String> {
     super::tpu_backend::memory(index)
 }

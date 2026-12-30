@@ -1,10 +1,7 @@
-"""Helpers shared by the TPU Pallas kernels that rebuild an elementwise fusion's nodes as primitives on kernel blocks."""
-
 from lumen.graph.tracing import prims
 
 
 def computed(nodes, values, shape):
-    """``values`` and each of ``nodes``' after them, on blocks of ``shape``."""
     values = list(values)
     for node in nodes:
         args = [values[i] for i in node["args"]]
@@ -21,8 +18,6 @@ def computed(nodes, values, shape):
 
 
 def per_row(nodes, values, shapes):
-    """``values`` and each of ``nodes``' after them on row blocks, where ``shapes[node["kind"]]``
-    is the block shape of a node of that kind and reductions run over axis 1."""
     values = list(values)
     for node in nodes:
         args = [values[i] for i in node["args"]]
@@ -39,7 +34,6 @@ def per_row(nodes, values, shapes):
         elif name == "full":
             values.append(prims.full(shape, params["fill_value"], params["dtype"]))
         elif name == "iota":
-            # An iota along the rows' last axis: each element's column.
             values.append(prims.iota(params["dtype"], shape, len(shape) - 1))
         else:
             values.append(prims.bind(name, *args, **params))

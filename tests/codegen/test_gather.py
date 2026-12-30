@@ -1,5 +1,3 @@
-"""Tests for gather, scatter_add and take_along_axis: values, fusion, gradients, determinism and operand checks."""
-
 import pathlib
 import tempfile
 
@@ -16,7 +14,6 @@ DEVICES = [CPU, MPS, TRITON_CUDA, TPU]
 
 
 def _tensor(a, device, dtype=None):
-    """Returns numpy array ``a`` on ``device`` (cast to ``dtype`` when given), skipping the test when the device is unavailable."""
     try:
         t = lumen.from_numpy(a).to(device)
     except RuntimeError as e:
@@ -33,9 +30,6 @@ IDS = np.array([[2, 0, 2], [1, 0, 1]])
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16", "int32"])
 @pytest.mark.parametrize("axis", [0, 1])
 def test_gather(device, index_dtype, dtype, axis):
-    """The entries the indices pick along the axis, the
-    axis replaced by the indices' shape, for any dtype; ``weight[ids]`` is
-    one along the first."""
     x = (np.random.default_rng(0).standard_normal((4, 5, 3)) * 4).astype(np.float32)
     xt = _tensor(x, device, dtype)
     x = lumen.to_numpy(xt.to(dtype="float32"))
@@ -52,16 +46,11 @@ def test_gather(device, index_dtype, dtype, axis):
 @pytest.mark.parametrize("index_dtype", [np.int32, np.int64])
 @pytest.mark.parametrize("axis", [0, 1, 2])
 def test_gather_fuses(device, index_dtype, axis):
-    """A gather computes its elements in the kernel reading them (an elementwise
-    fusion's, or a row kernel's: an embedding's lookup, its positions added,
-    then normalized), reading the operand at each picked index:
-    no kernel of its own; the values the CPU's."""
     rng = np.random.default_rng(3)
     x = rng.standard_normal((4, 5, 3)).astype(np.float32)
     xt, ids = _tensor(x, device), _tensor(IDS.astype(index_dtype), device)
 
     def f(x, i):
-        """Returns a gather of ``x * 2`` plus one, and that result RMS-normalized."""
         g = prims.gather(x * 2.0, i, axis) + 1.0
         return g, F.rms_norm(g, g.shape[-1])
 
@@ -75,10 +64,6 @@ def test_gather_fuses(device, index_dtype, axis):
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 def test_gather_of_a_table_of_as_many_elements_as_rows(device):
-    """A lookup in a row kernel (an embedding, its positions added, then
-    normalized) whose table has as many elements as the kernel has rows
-    (16 x 64 entries, 32 x 32 tokens): read at its ids, not as a value a
-    row (a saved statistic is), its gradient the CPU's too."""
     rng = np.random.default_rng(5)
     table, positions = rng.standard_normal((16, 64)).astype(np.float32), rng.standard_normal((32, 64)).astype(
         np.float32
@@ -86,7 +71,6 @@ def test_gather_of_a_table_of_as_many_elements_as_rows(device):
     ids, c = rng.integers(0, 16, (32, 32)), rng.standard_normal((1024, 64)).astype(np.float32)
 
     def loss(table, positions, ids, c):
-        """Returns the summed product of ``c`` with the RMS-normalized embedding of ``ids`` plus ``positions``."""
         h = (table[ids] + positions).reshape(1024, 64)
         return F.sum(F.rms_norm(h, 64) * c)
 
@@ -103,8 +87,6 @@ def test_gather_of_a_table_of_as_many_elements_as_rows(device):
 @pytest.mark.parametrize("dtype", ["float32", "int32"])
 @pytest.mark.parametrize("axis", [0, 1])
 def test_scatter_add(device, dtype, axis):
-    """Each update added at its index, those at
-    one entry summed."""
     rng = np.random.default_rng(1)
     x = (rng.standard_normal((4, 5, 3)) * 4).astype(np.float32)
     u = (rng.standard_normal(np.take(x, IDS, axis=axis).shape) * 4).astype(np.float32)
@@ -120,8 +102,6 @@ def test_scatter_add(device, dtype, axis):
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
 def test_gather_gradient(device, dtype):
-    """A lookup's gradient: each row's cotangent summed over its reads,
-    zeros where none read it, accumulated in float32."""
     rng = np.random.default_rng(2)
     w, c = rng.standard_normal((4, 3)).astype(np.float32), rng.standard_normal((2, 3, 3)).astype(np.float32)
     wt, ct = _tensor(w, device, dtype), _tensor(c, device, dtype)
@@ -139,8 +119,6 @@ def test_gather_gradient(device, dtype):
 
 
 def test_gather_checks_its_operands():
-    """Indices are int32 or int64; the axis one of the operand's; a
-    scatter's updates shaped as the gather at its indices."""
     m = lambda shape, dtype="float32": lumen.empty(shape, dtype=dtype, device="meta")  # noqa: E731
     g = lumen.make_graph(lambda x, i: prims.gather(x, i, 1))(m([4, 6, 2]), m([3, 5], "int32"))
     assert "f32[4,3,5,2] = gather[axis=1]" in str(g)
@@ -157,15 +135,6 @@ def test_gather_checks_its_operands():
 @pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16", "int32", "int8"])
 @lumen.config.compiler.patch(deterministic=True)
 def test_scatter_add_is_deterministic(device, dtype, width, rows, picks):
-    """A deterministic scatter_add (``deterministic``;
-    by default it adds by atomics, as torch's ``index_add``) adds each element's
-    updates in index order (MPS and Triton sort the picks by position, then a
-    thread a column adds its row's in order; no atomics on the values; TPU
-    walks the updates in order, always): the
-    CPU's result bit for bit, for any dtype (bfloat16 too, each sum rounded as
-    the reference rounds it), the same each run; a lookup's gradient too
-    (deterministic training). 2500 picks at one row are more than either sorts
-    at once (1024), so that row walks every index in order instead."""
     rng = np.random.default_rng(4)
     x = (rng.standard_normal((rows, width)) * 4).astype(np.float32)
     ids = rng.integers(0, rows, (picks,)).astype(np.int32)
@@ -190,14 +159,6 @@ ROUNDOFF = {"float64": 2.0**-53, "float32": 2.0**-24, "float16": 2.0**-11, "bflo
     "dtype", ["float64", "float32", "float16", "bfloat16", "int64", "uint64", "int32", "uint32", "int16", "int8"]
 )
 def test_scatter_add_atomic(device, dtype):
-    """By default (not deterministic) a scatter_add adds each update element
-    atomically where its dtype has atomic adds, as torch's ``index_add`` (MPS:
-    float32, float16, bfloat16, int32 and uint32; Triton: those, float64, int64
-    and uint64), the others as deterministic: with about 60 updates at each of
-    5 rows, integers match the CPU bit for bit, and floats, summed in an
-    arbitrary order, are within twice the worst-case rounding error of any
-    order of their sum (``gamma(k) * sum|terms|`` for ``k`` adds) of the CPU's
-    result. MPS has no float64."""
     if device == "mps" and dtype == "float64":
         pytest.skip("MPS has no float64")
     rng = np.random.default_rng(5)
@@ -235,8 +196,6 @@ def test_scatter_add_atomic(device, dtype):
 
 
 def test_scatter_add_in_place():
-    """Its value is its operand's memory where nothing reads the operand
-    after it (a gradient's zeros): the updates added there alone."""
     args = [
         lumen.empty(s, dtype=d, device="meta") for s, d in (([4, 6], "float32"), ([3], "int64"), ([3, 6], "float32"))
     ]
@@ -250,10 +209,6 @@ def test_scatter_add_in_place():
 @pytest.mark.parametrize("index_dtype", [np.int8, np.int32, np.int64])
 @pytest.mark.parametrize("axis", [0, 1, 2])
 def test_take_along_axis(device, index_dtype, axis):
-    """``F.gather`` (``torch.gather``, ``np.take_along_axis``): each entry
-    along the axis at its index, the others where they are; the indices no
-    larger than the operand off the axis, of any integer dtype. CUDA (CuTe)
-    runs it as its lowered flat gather in an elementwise kernel."""
     rng = np.random.default_rng(4)
     x = rng.standard_normal((4, 5, 6)).astype(np.float32)
     shape = [3, 4, 5]
@@ -266,8 +221,6 @@ def test_take_along_axis(device, index_dtype, axis):
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_take_along_axis_gradient(device):
-    """Its gradient: each entry's cotangent summed over its reads, zeros
-    where none read it."""
     rng = np.random.default_rng(6)
     x, c = rng.standard_normal((4, 3)).astype(np.float32), rng.standard_normal((5, 3)).astype(np.float32)
     ids = rng.integers(0, 4, (5, 3)).astype(np.int64)
@@ -279,7 +232,6 @@ def test_take_along_axis_gradient(device):
 
 
 def test_take_along_axis_checks_its_operands():
-    """Indices are integers of the operand's rank, no larger off the axis."""
     m = lambda shape, dtype="float32": lumen.empty(shape, dtype=dtype, device="meta")  # noqa: E731
     g = lumen.make_graph(lambda x, i: prims.take_along_axis(x, i, 1))(m([4, 6]), m([3, 9], "int8"))
     assert "f32[3,9] = take_along_axis[axis=1]" in str(g)

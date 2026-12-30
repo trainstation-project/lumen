@@ -5,22 +5,17 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use crate::device::cuda::CUDA;
 
-/// Queue holds in force, which defer frees; while none is, freeing skips `HeldMemory::all`.
+/// Active queue holds; skips `HeldMemory::all` when zero.
 static HOLDS: AtomicUsize = AtomicUsize::new(0);
 
-/// A device's blocks freed while its queue is stalled (`runtime::stream::hold`). `cudaFree` drains the device,
-/// which a stalled queue cannot do until the hold is released, so freeing one there would deadlock: they are
-/// freed when the hold ends instead.
+/// Frees deferred while the queue is stalled (`cudaFree` would drain it and deadlock).
 #[derive(Default)]
 pub(crate) struct HeldMemory {
-    /// Opens the gate the stalled queue waits on, while the hold is in force.
     release: Option<Box<dyn FnOnce() + Send>>,
-    /// Blocks freed since the hold began, with their size and alignment.
     blocks: Vec<(usize, usize, usize)>,
 }
 
 impl HeldMemory {
-    /// Each device's deferred blocks.
     fn all() -> MutexGuard<'static, HashMap<usize, HeldMemory>> {
         static HELD: OnceLock<Mutex<HashMap<usize, HeldMemory>>> = OnceLock::new();
 
@@ -28,13 +23,11 @@ impl HeldMemory {
         held.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Starts deferring device `index`'s frees; `release` opens the gate its queue waits on.
     pub(crate) fn begin(index: usize, release: Box<dyn FnOnce() + Send>) {
         HOLDS.fetch_add(1, Ordering::AcqRel);
         Self::all().entry(index).or_default().release = Some(release);
     }
 
-    /// Records `ptr` of device `index` as freed if its queue is stalled; returns whether it does.
     pub(crate) fn defer(index: usize, ptr: NonNull<u8>, nbytes: usize, alignment: usize) -> bool {
         if HOLDS.load(Ordering::Acquire) == 0 {
             return false;
@@ -51,9 +44,7 @@ impl HeldMemory {
         true
     }
 
-    /// Releases device `index`'s hold early, so a host call that drains the device does not deadlock behind it.
-    /// The timed runs of `autotune::time` then start as they are enqueued, which only costs that measurement its
-    /// tightness. Does nothing when no hold is in force.
+    /// Releases early so draining host calls don't deadlock; only costs `autotune::time` tightness.
     pub(crate) fn release_early(index: usize) {
         if HOLDS.load(Ordering::Acquire) == 0 {
             return;
@@ -66,8 +57,7 @@ impl HeldMemory {
         }
     }
 
-    /// Ends device `index`'s hold: opens its gate if `release_early` has not, then frees what was deferred. The
-    /// gate opens first, so the queue drains and the frees do not block.
+    /// Opens the gate before freeing so the queue drains without blocking.
     pub(crate) fn end(index: usize) {
         let (release, blocks) = {
             let mut held = Self::all();

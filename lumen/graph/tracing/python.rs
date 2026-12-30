@@ -7,15 +7,13 @@ use pyo3::{PyTraverseError, PyVisit};
 
 use crate::tensor::python::PyTensor;
 
-/// Where a scalar or leaf field sits: in the walked module itself (held weakly through the cache's key, so the walk
-/// doesn't keep its module alive), or in another module, list or tuple of its tree.
 enum Holder {
+    /// Held weakly through the cache key so the walk doesn't keep its module alive.
     Root,
     Of(Py<PyAny>),
 }
 
 impl Holder {
-    /// The holder's object, `module` for the root.
     fn bind<'py>(&self, module: &Bound<'py, PyAny>) -> Bound<'py, PyAny> {
         match self {
             Holder::Root => module.clone(),
@@ -23,7 +21,6 @@ impl Holder {
         }
     }
 
-    /// The value at `key` of the holder (`module` for the root): an item of a list or tuple, else a field.
     fn get<'py>(
         &self,
         module: &Bound<'py, PyAny>,
@@ -38,9 +35,6 @@ impl Holder {
     }
 }
 
-/// One module argument's walk, kept while it holds: its structure (a `_Structure`, hashed once), its tensors' storage
-/// ids in walk order and the tensors, each scalar's path and `(holder, key)`, each leaf field's `(holder, key,
-/// value)` (`None` for a scalar, re-read each call), and each list in it with its elements' identities.
 #[pyclass(module = "lumen.graph.tracing._C")]
 pub(crate) struct ModuleWalk {
     structure: Option<Py<PyAny>>,
@@ -53,7 +47,6 @@ pub(crate) struct ModuleWalk {
 
 #[pymethods]
 impl ModuleWalk {
-    /// Visits the objects the walk holds, for Python's cycle collector.
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
         visit.call(&self.structure)?;
 
@@ -86,7 +79,6 @@ impl ModuleWalk {
         Ok(())
     }
 
-    /// Drops the held objects, breaking any cycle through them.
     fn __clear__(&mut self) {
         self.structure = None;
         self.tensors.clear();
@@ -97,8 +89,6 @@ impl ModuleWalk {
 }
 
 impl ModuleWalk {
-    /// Whether `module` still has this walk: every list holds the same elements, every leaf field the same object,
-    /// or a scalar where it held one.
     fn holds(&self, walker: &Walker, module: &Bound<'_, PyAny>) -> PyResult<bool> {
         let py = module.py();
 
@@ -132,8 +122,6 @@ impl ModuleWalk {
     }
 }
 
-/// A walk's state while it runs: each scalar's `(slot, value)`, the module tensors' storage ids and the tensors, and,
-/// while a module argument's walk is built, its record.
 #[derive(Default)]
 struct Found<'py> {
     slots: Vec<Bound<'py, PyAny>>,
@@ -142,7 +130,6 @@ struct Found<'py> {
     record: Option<Record<'py>>,
 }
 
-/// What a module argument's walk records besides its outputs: the module, and its scalars, leaf fields and lists.
 struct Record<'py> {
     module: Bound<'py, PyAny>,
     scalars: Vec<(Py<PyTuple>, Holder, Py<PyAny>)>,
@@ -151,7 +138,6 @@ struct Record<'py> {
 }
 
 impl Record<'_> {
-    /// `holder` as recorded: the root for the walked module.
     fn holder(&self, holder: &Bound<'_, PyAny>) -> Holder {
         match holder.is(&self.module) {
             true => Holder::Root,
@@ -160,9 +146,6 @@ impl Record<'_> {
     }
 }
 
-/// The tracer's walk over a compiled call's arguments, with what it needs from Python: the module class, the scalar
-/// test (`nn.is_scalar`), the scalar marker (`_SCALAR`), each module class's field names, the cached structure's
-/// class (`_Structure`) and the cache of module walks (a `WeakKeyDictionary` by module).
 #[pyclass(module = "lumen.graph.tracing._C")]
 pub(crate) struct Walker {
     module: Py<PyType>,
@@ -174,8 +157,6 @@ pub(crate) struct Walker {
 }
 
 impl Walker {
-    /// Whether `x` is a scalar a compiled function can take at runtime: a Python float, int or bool (not a subclass),
-    /// else as `nn.is_scalar` says (a numpy scalar).
     fn is_scalar(&self, x: &Bound<'_, PyAny>) -> PyResult<bool> {
         if x.is_exact_instance_of::<PyFloat>()
             || x.is_exact_instance_of::<PyInt>()
@@ -191,9 +172,6 @@ impl Walker {
         self.scalar.bind(x.py()).call1((x,))?.is_truthy()
     }
 
-    /// The structure of `x`, at `path` of argument `i` (inside a module when `module`), held at `key` of `holder`,
-    /// adding its scalars, module tensors and, into `found.record` (a module argument's walk being built), its
-    /// scalars' holders, leaf fields and lists.
     fn tree<'py>(
         &self,
         x: &Bound<'py, PyAny>,
@@ -205,7 +183,6 @@ impl Walker {
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = x.py();
 
-        // A path one step further: `(*path, key)`.
         let further = |key: &Bound<'py, PyAny>| -> PyResult<Bound<'py, PyTuple>> {
             PyTuple::new(
                 py,
@@ -322,7 +299,6 @@ impl Walker {
         Ok(PyTuple::new(py, [PyString::new(py, "static").into_any(), x.clone()])?.into_any())
     }
 
-    /// `module`'s walk as an argument: the cached one while it holds, else walked again and cached.
     fn module_walk<'py>(&self, module: &Bound<'py, PyAny>) -> PyResult<Bound<'py, ModuleWalk>> {
         let py = module.py();
         let walks = self.walks.bind(py);
@@ -366,8 +342,6 @@ impl Walker {
 
 #[pymethods]
 impl Walker {
-    /// A walker using the module class, the scalar test, the scalar marker, the field names of a module class, the
-    /// cached structure's class and the cache of module walks.
     #[new]
     fn new(
         module: Py<PyType>,
@@ -387,10 +361,7 @@ impl Walker {
         }
     }
 
-    /// One pass over `args`: `((structure, shared), slots, weights)`, the arguments' structure (a marker at each
-    /// scalar) with which module tensors share storage (each its first sharer's index), each scalar's `((argument,
-    /// path), value)`, and the modules' weights, each once, in order. A module argument's walk is cached and only its
-    /// scalars re-read while it holds.
+    /// Returns `((structure, shared), slots, weights)`; caches module walks and re-reads only scalars while valid.
     fn walk<'py>(
         &self,
         args: &Bound<'py, PyTuple>,

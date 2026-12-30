@@ -1,28 +1,20 @@
-//! A TPU kernel's estimated time, for passes choosing between graph shapes (fusing work into a kernel or running it
-//! alone): a fixed launch cost plus its HBM traffic at the measured bandwidth, both the chip's (`device::tpu::chip`).
-//! It only compares shapes of the graph; each kernel still picks its own blocks (TPU kernels aren't autotuned).
+//! Estimated TPU kernel time (launch + HBM traffic) for graph-shape decisions; not used for block selection.
 
 use crate::DType;
 use crate::graph::{Primitive, TensorType};
 
-/// Rows of the output a matmul block covers at most (`dot_general::tpu::caps`' M cap).
 const BLOCK_M: usize = 2048;
-
-/// Columns of the output a matmul block covers at most (`dot_general::tpu::caps`' N cap).
 const BLOCK_N: usize = 1024;
 
-/// Microseconds `bytes` of HBM traffic take.
 pub(crate) fn moving(bytes: usize) -> f64 {
     bytes as f64 / crate::device::tpu::chip::chip().bytes_per_us
 }
 
-/// Bytes of a `t`-shaped value stored as `dtype` (its tiled layout's, so padding counts).
 pub(crate) fn bytes(t: &TensorType, dtype: DType) -> usize {
     crate::device::tpu::layout::bytes(dtype, &t.shape).unwrap_or(t.numel() * dtype.size_of())
 }
 
-/// How many times the TPU matmul `dot` (of `lhs` and `rhs`) fetches each block of operand `k`: once per block of the
-/// other operand's free dims, which its blocks step through.
+/// Times the matmul fetches each block of operand `k` (once per block of the other operand's free dims).
 pub(crate) fn fetches(dot: &Primitive, [lhs, rhs]: [&TensorType; 2], k: usize) -> usize {
     let Primitive::DotGeneral {
         lhs_contracting,
@@ -48,10 +40,7 @@ pub(crate) fn fetches(dot: &Primitive, [lhs, rhs]: [&TensorType; 2], k: usize) -
     }
 }
 
-/// Microseconds saved by casting `operand` (stored as `stored`, read as its own dtype) in the prologue of each matmul
-/// reading it, rather than in a kernel of its own: `reads[d]` is how many times matmul `d` fetches each of its
-/// blocks. Alone, the cast launches, reads `stored` and writes the narrow copy, which each matmul then reads; fused,
-/// each matmul reads `stored` instead. Positive when fusing is cheaper.
+/// Positive when casting `operand` in each matmul's prologue saves time over a separate cast kernel.
 pub(crate) fn prologue_saves(operand: &TensorType, stored: DType, reads: &[usize]) -> f64 {
     let (wide, narrow) = (bytes(operand, stored), bytes(operand, operand.dtype));
     let fetched: usize = reads.iter().sum();

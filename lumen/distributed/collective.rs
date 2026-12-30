@@ -1,24 +1,11 @@
-//! The collectives and point-to-point transfers a plan runs, defined once over a backend's `Communicator`:
-//! NCCL on CUDA (`nccl.rs`), the default group's TCP store on the CPU (`host.rs`). A backend provides
-//! sends, receives and the reducing collectives; the moving ones (gathers, scatters, broadcasts,
-//! all-to-alls) default to grouped sends and receives, which a backend with native ones overrides.
 use crate::DType;
 use crate::graph::{Primitive, Reduction, TensorType};
 
-/// One process's view of a group of processes that exchange buffers of its device's memory. Positions
-/// (`peer`, `root`) index the group's ranks; counts are elements of `dtype`.
-///
-/// Every method is unsafe: its pointers must address that many elements of `dtype` in the backend's
-/// memory, readable (`send`) or writable (`recv`), until the transfer has finished.
+/// Every method is unsafe: buffers must remain valid until the transfer finishes.
 pub(crate) trait Communicator {
-    /// This process's position in the group.
     fn rank(&self) -> usize;
-
-    /// The number of processes in the group.
     fn size(&self) -> usize;
 
-    /// Sends `count` elements at `send` to the process at position `peer`.
-    ///
     /// # Safety
     /// `send` addresses `count` readable elements of `dtype`.
     unsafe fn send(
@@ -29,8 +16,6 @@ pub(crate) trait Communicator {
         peer: usize,
     ) -> Result<(), String>;
 
-    /// Receives `count` elements from the process at position `peer` into `recv`.
-    ///
     /// # Safety
     /// `recv` addresses `count` writable elements of `dtype`.
     unsafe fn recv(
@@ -41,19 +26,15 @@ pub(crate) trait Communicator {
         peer: usize,
     ) -> Result<(), String>;
 
-    /// Runs the sends and receives `transfers` posts as one group, none waiting for another of the group.
+    /// Runs `transfers` as one group so none blocks waiting on another in the group.
     fn grouped(&self, transfers: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String> {
         transfers()
     }
 
-    /// Fills `recv` with `count` zeros.
-    ///
     /// # Safety
     /// `recv` addresses `count` writable elements of `dtype`.
     unsafe fn zero(&self, recv: *mut u8, count: usize, dtype: DType) -> Result<(), String>;
 
-    /// Combines every process's `count` elements at `send` with `op` into each one's `recv`.
-    ///
     /// # Safety
     /// `send` and `recv` address `count` elements of `dtype`.
     unsafe fn all_reduce(
@@ -65,8 +46,7 @@ pub(crate) trait Communicator {
         op: Reduction,
     ) -> Result<(), String>;
 
-    /// Combines every process's `count` elements at `send` with `op` into `recv` of the process at position
-    /// `root`; the others' `recv` get zeros.
+    /// Non-root `recv` gets zeros.
     ///
     /// # Safety
     /// `send` and `recv` address `count` elements of `dtype`.
@@ -80,9 +60,6 @@ pub(crate) trait Communicator {
         root: usize,
     ) -> Result<(), String>;
 
-    /// Combines every process's `size() * count` elements at `send` with `op`; the process at position `r`
-    /// gets block `r` (`count` elements) of the result in `recv`.
-    ///
     /// # Safety
     /// `send` addresses `size() * count` elements of `dtype`, `recv` `count`.
     unsafe fn reduce_scatter(
@@ -94,9 +71,6 @@ pub(crate) trait Communicator {
         op: Reduction,
     ) -> Result<(), String>;
 
-    /// Places the `count` elements at `send` of the process at position `j` as block `j` of every process's
-    /// `recv`.
-    ///
     /// # Safety
     /// `send` addresses `count` elements of `dtype`, `recv` `size() * count`.
     unsafe fn all_gather(
@@ -118,8 +92,6 @@ pub(crate) trait Communicator {
         })
     }
 
-    /// Copies the `count` elements at `send` of the process at position `root` to every process's `recv`.
-    ///
     /// # Safety
     /// `send` and `recv` address `count` elements of `dtype`.
     unsafe fn broadcast(
@@ -140,9 +112,6 @@ pub(crate) trait Communicator {
         })
     }
 
-    /// Sends block `j` (`count` elements) of `send` to the process at position `j`, which receives it as
-    /// block `rank()` of its `recv`.
-    ///
     /// # Safety
     /// `send` and `recv` address `size() * count` elements of `dtype`.
     unsafe fn all_to_all(
@@ -164,8 +133,7 @@ pub(crate) trait Communicator {
         })
     }
 
-    /// Places the `count` elements at `send` of the process at position `j` as block `j` of the `recv` of
-    /// the process at position `root`; the others' `recv` get zeros.
+    /// Non-root `recv` gets zeros.
     ///
     /// # Safety
     /// `send` addresses `count` elements of `dtype`, `recv` `size() * count`.
@@ -192,9 +160,6 @@ pub(crate) trait Communicator {
         })
     }
 
-    /// Gives the process at position `j` block `j` (`count` elements) of the `send` of the process at
-    /// position `root`, in its `recv`.
-    ///
     /// # Safety
     /// `send` addresses `size() * count` elements of `dtype` (read on `root` only), `recv` `count`.
     unsafe fn scatter(
@@ -217,7 +182,6 @@ pub(crate) trait Communicator {
     }
 }
 
-/// The position of process `rank` in the group `ranks`, as `what` names it in errors.
 pub(crate) fn position(ranks: &[usize], rank: usize, what: &str) -> Result<usize, String> {
     ranks
         .iter()
@@ -225,7 +189,6 @@ pub(crate) fn position(ranks: &[usize], rank: usize, what: &str) -> Result<usize
         .ok_or_else(|| format!("{what} {rank} is not in the collective's group {ranks:?}"))
 }
 
-/// The group of processes the collective `primitive` spans, or `None` if it is not a collective.
 pub(crate) fn ranks(primitive: &Primitive) -> Option<&[usize]> {
     use Primitive::*;
     match primitive {
@@ -243,9 +206,6 @@ pub(crate) fn ranks(primitive: &Primitive) -> Option<&[usize]> {
     }
 }
 
-/// Runs the collective `primitive` through `comm` (its group's communicator): from `send`, the operand (of
-/// type `x`; null for a `recv`), into `recv`, the result (of type `out`; unwritten for a `send`).
-///
 /// # Safety
 /// `send` addresses an `x` and `recv` an `out` in `comm`'s memory, until the collective has finished.
 pub(crate) unsafe fn run(

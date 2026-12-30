@@ -1,5 +1,3 @@
-"""Tests of slices read in place: a matmul reading a slice of its operand's value instead of a copy of it."""
-
 import numpy as np
 import pytest
 from helpers import TPU, rand
@@ -9,7 +7,6 @@ import lumen.functional as F
 
 
 def _mm(a, b):
-    """``a @ b`` accumulated and returned in float32."""
     return F.matmul(a, b, "float32", "float32")
 
 
@@ -33,11 +30,6 @@ def _mm(a, b):
     ids=["lhs-rows", "rhs-columns", "rhs-rows-transposed", "both", "first-rows", "batched", "epilogue", "shared"],
 )
 def test_tpu_matmuls_read_slices_in_place(device, f, shapes, steps):
-    """On TPU, a slice read only by matmuls, of whole tiles of its value
-    (rows of whole 8- or 16-row tiles, a matrix's first rows, columns of
-    whole 128-lane tiles), is no copy: the matmul's blocks step through
-    the value from the slice's start. One also read elsewhere stays a
-    slice of its own. The CPU's values."""
     arrays = [rand(*s, seed=k) / 8 for k, s in enumerate(shapes)]
     try:
         args = [lumen.from_numpy(v).to(device) for v in arrays]
@@ -55,8 +47,6 @@ def test_tpu_matmuls_read_slices_in_place(device, f, shapes, steps):
 
 @pytest.mark.parametrize("device", [TPU], indirect=True)
 def test_tpu_bfloat16_matmul_reads_a_slice_in_place(device):
-    """A bfloat16 weight's column slice is read in place too (16-row
-    tiles), the cast to bfloat16 the matmul's epilogue."""
     x, w = rand(64, 256) / 8, rand(256, 512, seed=1) / 8
     try:
         args = [lumen.from_numpy(v).to(dtype="bfloat16").to(device) for v in (x, w)]
@@ -64,7 +54,6 @@ def test_tpu_bfloat16_matmul_reads_a_slice_in_place(device):
         pytest.skip(str(e))
 
     def f(x, w):
-        """x times a column slice of w, in bfloat16."""
         return F.matmul(x, w[:, 128:256], "float32", "bfloat16")
 
     labels = [s["label"] for s in lumen.graph_compiler.Plan(lumen.make_graph(f)(*args), device).steps()]

@@ -8,8 +8,6 @@ pub struct View {
 }
 
 impl Graph {
-    /// View of the `k`-th operand of concatenate `node` inside its output buffer.
-    /// Panics if `node` is not a concatenate.
     pub fn concat_operand_view(&self, node: &Node, k: usize) -> View {
         let Primitive::Concatenate { dimension, .. } = node.primitive else {
             panic!("{}: not a concatenate", node.primitive)
@@ -17,7 +15,6 @@ impl Graph {
 
         let strides = contiguous_strides(&self.types[node.output].shape);
 
-        // The slot starts after the earlier operands' extents along the concatenated dimension.
         let before: usize = node.inputs[..k]
             .iter()
             .map(|&v| self.types[v].shape[dimension])
@@ -29,8 +26,7 @@ impl Graph {
         }
     }
 
-    /// For each value stored inside another's buffer (view slices, operands of in-place concatenates),
-    /// the host value and the view; `None` for values with their own storage.
+    /// `(host, view)` for values stored inside another's buffer.
     pub fn views_into_other_buffers(&self) -> Vec<Option<(Var, View)>> {
         let mut placed = vec![None; self.types.len()];
 

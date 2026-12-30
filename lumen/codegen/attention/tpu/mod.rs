@@ -1,8 +1,3 @@
-//! TPU flash attention: the Pallas forward and backward programs (`forward_kernel.py`, `backward_kernel.py` and their
-//! helpers in `utils.py`, beside this file) and the specs generated per fusion for them: each attention
-//! operand and output checked to be read or written as whole tiles per head, and the blocks chosen
-//! (`config.rs`); and launching an attention fusion's program (`encode`).
-
 mod config;
 
 use super::AttentionCodegen;
@@ -22,25 +17,14 @@ use crate::plan::StepBase;
 use crate::tensor::contiguous_strides;
 use config::blocks;
 
-/// An attention operand or output as the kernel addresses it.
 struct Operand {
-    /// Its position among the kernel's buffers: body inputs first, then outputs.
     row: usize,
     ty: TensorType,
-    /// Where each head's elements sit in `ty`.
     acc: Access,
-    /// Columns each head spans.
     width: usize,
 }
 
-/// The JSON view the kernel reads `op` through: its memory as `[slabs, rows, width]` and each
-/// batch dim's step in slabs and column tiles.
-///
-/// `matrix` is the sequence length of a per-head matrix, `None` for a per-head vector such as the
-/// log-sum-exp. Fails unless every head starts at a whole slab and a whole head-width column.
-///
-/// With `shared` (the forward kernel's outputs), heads narrower than 128 lanes may share a 128-lane block (its
-/// `pack`): consecutive heads fill each block's lanes in order, as the kernel writes them one after another.
+/// With `shared`, heads narrower than 128 lanes may share a 128-lane block (`pack`), filled in order.
 fn view(
     name: &str,
     op: &Operand,
@@ -100,7 +84,6 @@ fn view(
         return failed("a head dimension that is neither a multiple of 128 nor its rows' width");
     }
 
-    // Splits an element offset into (slab, row, column).
     let split = |a: usize| (a / slab, (a % slab) / width, (a % slab) % width);
     let (l0, r0, c0) = split(op.acc.offset);
     let mut dims = Vec::new();
@@ -116,10 +99,8 @@ fn view(
         return failed("heads that don't fill their shared 128-lane blocks");
     }
 
-    // Each run of `pack` heads' (slab, 128-lane block).
     let mut blocks: Vec<(usize, usize)> = Vec::new();
 
-    // Check every head's start lands where the per-dim slab and column steps put it.
     for g in 0..heads {
         let (mut rest, mut address, mut at) = (g, op.acc.offset, (l0, r0, c0));
 
@@ -170,7 +151,6 @@ fn view(
     ))
 }
 
-/// The input position of `acc`'s base, or `n` when it is not a body input.
 fn rows_of(body: &Graph, acc: &Access, n: usize) -> usize {
     body.inputs()
         .iter()
@@ -178,7 +158,6 @@ fn rows_of(body: &Graph, acc: &Access, n: usize) -> usize {
         .unwrap_or(n)
 }
 
-/// A contiguous access of `ty` with one head per leading `batch` index.
 fn per_head(ty: &TensorType, batch: &[usize]) -> Access {
     let strides = contiguous_strides(&ty.shape);
     let nb = batch.len();
@@ -192,7 +171,6 @@ fn per_head(ty: &TensorType, batch: &[usize]) -> Access {
     }
 }
 
-/// The operand `acc` reads, `width` columns per head.
 fn operand(body: &Graph, acc: &Access, width: usize) -> Operand {
     let n = body.inputs().len();
 
@@ -204,7 +182,6 @@ fn operand(body: &Graph, acc: &Access, width: usize) -> Operand {
     }
 }
 
-/// Body output `k` written at `acc`, `width` columns per head.
 fn output(body: &Graph, k: usize, acc: Access, width: usize) -> Operand {
     let n = body.inputs().len();
 
@@ -216,7 +193,6 @@ fn output(body: &Graph, k: usize, acc: Access, width: usize) -> Operand {
     }
 }
 
-/// Fails for the dtypes the TPU attention kernels don't run: other than float32 or bfloat16.
 fn unsupported(dtype: DType) -> Result<(), String> {
     if !matches!(dtype, DType::F32 | DType::BF16) {
         return Err(format!(
@@ -227,10 +203,8 @@ fn unsupported(dtype: DType) -> Result<(), String> {
     Ok(())
 }
 
-/// The kernel's kind and spec for the attention fusion `body` named `name`: `flash_attention` or
-/// `flash_attention_backward`.
 pub(crate) fn kernel(name: &str, body: &Graph) -> Result<(&'static str, String), String> {
-    // The TPU kernels read their operands contiguous.
+    // TPU kernels require contiguous operands.
     let strides = Strides::default();
 
     match name {
@@ -249,18 +223,12 @@ pub(crate) fn kernel(name: &str, body: &Graph) -> Result<(&'static str, String),
     }
 }
 
-/// The Pallas flash-attention kernels are fixed; each fusion gets a JSON spec of how they read and write
-/// its operands.
 impl AttentionCodegen for Tpu {
-    /// The kernel's kind and its JSON spec.
     type Code = (&'static str, String);
 
-    /// The forward kernel's kind and spec for the attention fusion `body`, with an optional
-    /// elementwise epilogue on the output and an optional log-sum-exp output.
     fn forward(body: &Graph, a: &Attention, _: &Strides) -> Result<Self::Code, String> {
         unsupported(a.dtype)?;
 
-        // One query a head: the decode kernel, every head's query a row of one block.
         if a.sq == 1 {
             return decode(body, a);
         }
@@ -344,8 +312,6 @@ impl AttentionCodegen for Tpu {
         Ok(("forward", spec))
     }
 
-    /// The backward kernel's kind (`dq`, or `dkv` for dk and dv) and spec for the attention backward
-    /// fusion `body`.
     fn backward(body: &Graph, b: &Backward, _: &Strides) -> Result<Self::Code, String> {
         unsupported(b.dtype)?;
 
@@ -445,12 +411,10 @@ impl AttentionCodegen for Tpu {
         Ok((kind, spec))
     }
 
-    /// The Pallas attention kernels have no dropout yet.
     fn dropout(_: &Dropout, _: DType, _: usize, _: usize) -> Result<String, String> {
         Err("flash attention on TPU: dropout does not run on TPU yet".into())
     }
 
-    /// The JSON list of the transforms applied to the scores before the softmax.
     fn score(scores: &[Score]) -> String {
         let shown: Vec<String> = scores
             .iter()
@@ -464,7 +428,6 @@ impl AttentionCodegen for Tpu {
     }
 }
 
-/// Where `o` is read, when `delta` is computed in the body as a dot of `dO` with `o`; fails otherwise.
 fn inside(
     body: &Graph,
     delta: &Access,
@@ -492,7 +455,6 @@ fn inside(
         return failed();
     };
 
-    // Follows reshapes and transposes back to the value they view.
     let based = |mut v: Var| {
         let mut chain = Vec::new();
 
@@ -527,7 +489,6 @@ fn inside(
     let (base, chain) = based(operand);
     let shape = body.type_of(operand).shape.clone();
 
-    // Maps an element offset of the dot operand back through its transposes to its base.
     let through = |mut a: usize| {
         for n in &chain {
             if let Primitive::Transpose { permutation } = &n.primitive {
@@ -590,7 +551,6 @@ fn inside(
         col: at(delta.offset, 1) - offset,
     };
 
-    // Check the first and last query row of every head against the fitted access.
     let heads: usize = batch.iter().product();
 
     for g in 0..heads {
@@ -614,12 +574,10 @@ fn inside(
     Ok(o)
 }
 
-/// Query heads per key/value head, from dk's innermost batch divisor.
 fn group(dk: &Access) -> usize {
     dk.batch.last().map_or(1, |&(_, div)| div)
 }
 
-/// The nodes from `from` to body output `k`, when each is a reshape, a sum or elementwise.
 fn path(body: &Graph, from: Var, k: usize) -> Option<Vec<&Node>> {
     let mut depends = vec![false; body.types.len()];
     depends[from] = true;
@@ -660,8 +618,6 @@ fn epilogue(chain: &[&Node]) -> bool {
     })
 }
 
-/// The JSON epilogue applying `chain` to the attention output `from`; it may read only scalar body
-/// inputs besides values computed from them.
 fn epilogue_spec(body: &Graph, chain: &[&Node], from: Var) -> Result<String, String> {
     let failed = || Err("flash attention on TPU: an epilogue reading other than scalars".into());
     let nodes = body.nodes();
@@ -681,7 +637,6 @@ fn epilogue_spec(body: &Graph, chain: &[&Node], from: Var) -> Result<String, Str
 
     let mut scalars: Vec<Var> = Vec::new();
 
-    // Collect the non-path values the chain reads, failing on any non-scalar body input.
     while let Some(v) = stack.pop() {
         match producer(v) {
             Some(i) if !needed[i] => {
@@ -749,7 +704,6 @@ fn epilogue_spec(body: &Graph, chain: &[&Node], from: Var) -> Result<String, Str
     ))
 }
 
-/// The first output `acc` reaches through only reshapes, sums and casts, with `acc` mapped onto it.
 fn written(body: &Graph, acc: &Access, batch: &[usize]) -> Result<(usize, Access), String> {
     let k = (0..body.outputs().len())
         .find(|&k| path(body, acc.base, k).is_some_and(|c| !epilogue(&c)))
@@ -758,8 +712,6 @@ fn written(body: &Graph, acc: &Access, batch: &[usize]) -> Result<(usize, Access
     written_at(body, acc, batch, k)
 }
 
-/// `acc` mapped through the reductions on the path to body output `k`, failing unless every head
-/// still lands at a regular per-dim stride.
 fn written_at(
     body: &Graph,
     acc: &Access,
@@ -773,7 +725,6 @@ fn written_at(
         return failed();
     };
 
-    // Maps an element offset through each reduce_sum on the path, dropping the reduced axes.
     let f = |mut a: usize| {
         for n in &chain {
             if let Primitive::ReduceSum { axes, .. } = &n.primitive {
@@ -852,7 +803,6 @@ fn written_at(
     Ok((k, mapped))
 }
 
-/// The kernel of an attention fusion step, binding its inputs, then its output, then any extra outputs.
 #[cfg(lumen_tpu_linked)]
 pub(crate) fn step_kernel(step: &StepBase) -> Result<Kernel, String> {
     let Primitive::Fusion { name, body, .. } = &step.primitive else {
@@ -889,7 +839,6 @@ pub(crate) fn step_kernel(step: &StepBase) -> Result<Kernel, String> {
     ))
 }
 
-/// Block of keys the decode kernel takes at a time: the largest multiple of 128 up to 512 dividing `sk`, else `sk`.
 fn decode_block(sk: usize) -> usize {
     (1..=4)
         .rev()
@@ -898,11 +847,6 @@ fn decode_block(sk: usize) -> usize {
         .unwrap_or(sk)
 }
 
-/// The decode kernel's kind and spec for attention `a` of fusion `body`, one query a head (JAX's paged attention's
-/// form): its batch dims `[batch, heads]`, the query and output each batch index's `[heads, head dim]` matrix (the
-/// output may instead be its `[1, heads * head dim]` row, `flat`, as the output projection reads it), the
-/// keys and values heads-major (`[batch, kv heads, keys, head dim]`, a query head reading kv head `head / group`), no
-/// epilogue or log-sum-exp; the causal diagonal plus a runtime offset (`offset`, an input's row) when it has one.
 fn decode(body: &Graph, a: &Attention) -> Result<(&'static str, String), String> {
     let failed = |why: &str| Err(format!("attention decode on TPU: {why}"));
 
@@ -910,7 +854,6 @@ fn decode(body: &Graph, a: &Attention) -> Result<(&'static str, String), String>
         return failed("batch dims other than [batch, heads]");
     };
 
-    // Whether `acc` reads each batch index's `[heads, width]` matrix, the heads its rows.
     let rows = |acc: &Access, width: usize| {
         acc.offset == 0
             && acc.col == 1
@@ -918,7 +861,6 @@ fn decode(body: &Graph, a: &Attention) -> Result<(&'static str, String), String>
             && (b == 1 || acc.batch[0] == (n * width, 1))
     };
 
-    // Whether `acc` reads the keys or values heads-major, returning their group (query heads a kv head).
     let heads_major = |acc: &Access, width: usize| {
         let (stride, group) = acc.batch[1];
         let kv = n / group;
@@ -932,7 +874,6 @@ fn decode(body: &Graph, a: &Attention) -> Result<(&'static str, String), String>
         fits.then_some(group)
     };
 
-    // Its buffer's last two dims, whose tiles the kernel reads.
     let matrix = |v: Var| {
         body.type_of(v)
             .shape

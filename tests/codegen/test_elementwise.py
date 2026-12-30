@@ -1,5 +1,3 @@
-"""Tests for elementwise primitives and functional ops: values against numpy, specials, and agreement across devices."""
-
 import math
 
 import numpy as np
@@ -13,25 +11,21 @@ from lumen import prims
 
 
 def tensor(a, dtype=None, device="cpu"):
-    """`a` as a contiguous lumen tensor on `device`, cast to `dtype` if given."""
     t = lumen.from_numpy(np.ascontiguousarray(a))
     t = t if dtype is None or t.dtype == dtype else t.to(dtype=dtype)
     return t.to(device)
 
 
 def host(t):
-    """`t` as numpy on the host, half-precision floats widened to float32."""
     t = t.to("cpu")
     return lumen.to_numpy(t.to(dtype="float32") if t.dtype in ("bfloat16", "float16") else t)
 
 
 def run(f, *args):
-    """``f`` compiled on the CPU, on ``args``: its value as numpy."""
     return host(lumen.compile(f, device="cpu")(*args))
 
 
 def rounded(a, dtype):
-    """float64 ``a`` rounded once to ``dtype`` (as float32 numpy)."""
     if dtype == "bfloat16":
         return host(tensor(np.asarray(a, np.float64), "bfloat16"))
     return np.asarray(a, np.float64).astype(dtype).astype(np.float32)
@@ -69,8 +63,6 @@ UNARY = [
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
 @pytest.mark.parametrize("name, prim, ref, values", UNARY, ids=[u[0] for u in UNARY])
 def test_unary_floats(name, prim, ref, values, dtype):
-    """Each float function of float32 and bfloat16: numpy's of the input
-    (as the dtype holds it), rounded once to the dtype."""
     x = tensor(values.astype(np.float32), dtype)
     xs = host(x).astype(np.float64)
     expected = rounded(ref(xs), dtype)
@@ -79,8 +71,6 @@ def test_unary_floats(name, prim, ref, values, dtype):
 
 
 def test_unary_float_specials():
-    """NaN and infinities through them, as XLA's: sign of NaN is NaN, of
-    -0.0 is -0.0; is_finite."""
     x = tensor(np.array([np.nan, np.inf, -np.inf, -0.0, 0.0], np.float32))
     np.testing.assert_array_equal(run(prims.is_finite, x), [False, False, False, True, True])
     sign = run(prims.sign, x)
@@ -90,7 +80,6 @@ def test_unary_float_specials():
 
 
 def test_erf_inv():
-    """erf of erf_inv is the identity (to float32), ±inf at ±1."""
     values = np.concatenate([OPEN, [0.0, 0.999, -0.999]]).astype(np.float32)
     y = run(prims.erf_inv, tensor(values))
     np.testing.assert_allclose([math.erf(v) for v in y.astype(np.float64)], values, rtol=1e-6, atol=1e-6)
@@ -98,8 +87,6 @@ def test_erf_inv():
 
 
 def test_reduce_precision():
-    """To float16's 5 exponent and 10 mantissa bits: float16's rounding (in
-    its normal range), back in float32; NaN kept."""
     values = np.random.default_rng(0).standard_normal(256).astype(np.float32) * 100
     y = run(lambda x: prims.reduce_precision(x, 5, 10), tensor(values))
     np.testing.assert_array_equal(y, values.astype(np.float16).astype(np.float32))
@@ -111,8 +98,6 @@ INTS = np.array([0, 1, -1, 5, -8, 1000, -(2**31), 2**31 - 1], np.int64)
 
 @pytest.mark.parametrize("dtype", ["int32", "int8", "uint8", "uint32"])
 def test_unary_integers(dtype):
-    """abs, sign, not (bitwise), population_count and clz of integers, in
-    the dtype's bits (abs of the minimum wraps, as XLA's)."""
     bits = np.iinfo(dtype).bits
     x = INTS.astype(dtype)
     t = tensor(x)
@@ -125,15 +110,12 @@ def test_unary_integers(dtype):
 
 
 def test_unary_bools():
-    """`not` of bools."""
     b = tensor(np.array([True, False]))
     np.testing.assert_array_equal(run(prims.not_, b), [False, True])
 
 
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
 def test_binary_floats(dtype):
-    """pow, rem (C's fmod: of the dividend's sign), min (NaN propagated)
-    and nextafter of floats."""
     rng = np.random.default_rng(1)
     a = rng.uniform(0.1, 4, 64).astype(np.float32)
     b = rng.uniform(-3, 3, 64).astype(np.float32)
@@ -150,7 +132,6 @@ def test_binary_floats(dtype):
 
 
 def test_nextafter():
-    """The float32 after x towards y: numpy's, through zero and to itself."""
     values = np.array([1.0, -1.0, 0.0, -0.0, 3.5, np.inf], np.float32)
     towards = np.array([2.0, -2.0, -1.0, 1.0, 3.5, 0.0], np.float32)
     got = run(prims.nextafter, tensor(values), tensor(towards))
@@ -159,8 +140,6 @@ def test_nextafter():
 
 @pytest.mark.parametrize("dtype", ["int32", "uint32", "int8"])
 def test_binary_integers(dtype):
-    """rem (truncated; by zero, the dividend), min, and, or, xor and the
-    shifts of integers (by the width or more: 0, or the sign's)."""
     bits = np.iinfo(dtype).bits
     rng = np.random.default_rng(2)
     info = np.iinfo(dtype)
@@ -188,7 +167,6 @@ def test_binary_integers(dtype):
 
 
 def test_binary_bools():
-    """and, or and xor of bools."""
     p, q = tensor(np.array([True, True, False, False])), tensor(np.array([True, False, True, False]))
     np.testing.assert_array_equal(run(prims.and_, p, q), [True, False, False, False])
     np.testing.assert_array_equal(run(prims.or_, p, q), [True, True, True, False])
@@ -196,15 +174,12 @@ def test_binary_bools():
 
 
 def test_pow_of_integer_exponents():
-    """A float's power of integers (lax.pow's): numpy's."""
     x = tensor(np.array([1.5, 2.0, -3.0, 0.5], np.float32))
     n = tensor(np.array([3, -2, 2, 0], np.int32))
     np.testing.assert_allclose(run(lambda a, b: a**b, x, n), np.array([1.5**3, 0.25, 9.0, 1.0], np.float32), rtol=1e-6)
 
 
 def test_the_operands_must_fit():
-    """Floats' functions take floats; integers' (not, popcount, clz, the
-    shifts) integers; binary ones operands of one type."""
     m = lambda shape, dtype: lumen.empty(shape, dtype=dtype, device="meta")  # noqa: E731
     with pytest.raises(ValueError, match="sin"):
         lumen.make_graph(prims.sin)(m([2], "int32"))
@@ -220,8 +195,6 @@ SPECIALS = np.array([np.nan, np.inf, -np.inf, 0.0, -0.0], np.float32)
 
 
 def on(device, f, *arrays, dtype=None):
-    """``f`` compiled on ``device`` and on the CPU, on ``arrays`` as
-    ``dtype``: both values as numpy."""
     try:
         args = [tensor(a, dtype, device) for a in arrays]
     except RuntimeError as e:
@@ -235,9 +208,6 @@ ROUNDING = {"mps": 4e-7, "cuda": 1e-6}
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("name, prim, ref, values", UNARY, ids=[u[0] for u in UNARY])
 def test_float_functions_agree_with_the_cpu(device, name, prim, ref, values):
-    """Each float function in float32 on MPS and on CUDA (a generated
-    Triton kernel, libdevice's functions), infinities, NaN and signed zeros
-    included: the CPU's value within a few float32 roundings."""
     got, expected = on(device, prim, np.concatenate([values, SPECIALS]).astype(np.float32))
     np.testing.assert_allclose(got, expected, rtol=ROUNDING[device], atol=0)
 
@@ -245,17 +215,12 @@ def test_float_functions_agree_with_the_cpu(device, name, prim, ref, values):
 @pytest.mark.parametrize("device", [TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("name, prim, ref, values", UNARY, ids=[u[0] for u in UNARY])
 def test_float64_functions_agree_with_the_cpu(device, name, prim, ref, values):
-    """Each float function in float64 on CUDA (libdevice's double
-    functions): the CPU's within a few float64 roundings."""
     got, expected = on(device, prim, np.concatenate([values, SPECIALS]))
     np.testing.assert_allclose(got, expected, rtol=1e-14, atol=0)
 
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 def test_float_functions_with_parameters_agree_with_the_cpu(device):
-    """erf_inv, is_finite, reduce_precision and the binary float functions
-    (min, pow of negative bases too, rem, nextafter) on MPS and CUDA: the
-    CPU's."""
     rng = np.random.default_rng(0)
     a, b = (rng.standard_normal(200).astype(np.float32) * 3 for _ in range(2))
     b[:4] = [0.0, np.nan, np.inf, -0.0]
@@ -279,9 +244,6 @@ def test_float_functions_with_parameters_agree_with_the_cpu(device):
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 def test_exact_bfloat16_functions_agree_with_the_cpu(device):
-    """The functions whose value is exact in its dtype run in bfloat16 on
-    MPS and CUDA, bit for bit the CPU's; bfloat16 sin and exp have no
-    kernel on either, nor float16 ones on CUDA: none is run in float32."""
     rng = np.random.default_rng(1)
     x = np.concatenate([SPAN, SPECIALS]).astype(np.float32)
     a, b = (rng.standard_normal(100).astype(np.float32) * 3 for _ in range(2))
@@ -300,9 +262,6 @@ def test_exact_bfloat16_functions_agree_with_the_cpu(device):
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("exponent", ["int64", "uint32", "uint64"])
 def test_pow_keeps_wide_integer_exponents(device, exponent):
-    """A float raised to an integer exponent too wide for int32 is the CPU's,
-    not that of the exponent wrapped to 32 bits (float64 where the device
-    has it)."""
     bases = np.array([2.0, 0.5, -1.0, -1.0, 1.0001, 0.9999], np.float32)
     exponents = np.array([1 << 31, 3 << 30, (1 << 31) + 1, (1 << 32) - 2, 1 << 31, (1 << 31) + 1], exponent)
     for dtype in ["float32"] + (["float64"] if device != "mps" else []):
@@ -313,11 +272,6 @@ def test_pow_keeps_wide_integer_exponents(device, exponent):
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("exponent", ["int32", "int64"])
 def test_pow_of_integer_exponents_past_float(device, exponent):
-    """A float raised to an integer exponent float32 can't hold (over 2^24),
-    of a base near 1 (the only ones finite and nonzero there) or -1: the
-    CPU's to a few ulps (2^30 + 65 rounded to float32, 2^30 + 128, is 60
-    ulps off), its sign the exponent's parity, not that of the exponent
-    rounded to float32."""
     one_up, one_down = np.nextafter(np.float32(1), np.float32(2)), np.nextafter(np.float32(1), np.float32(0))
     bases = np.array([one_up, one_down, -one_up, -one_down, one_up, one_down, -1.0, -1.0], np.float32)
     big = (1 << 24) + 1
@@ -330,9 +284,6 @@ def test_pow_of_integer_exponents_past_float(device, exponent):
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("dtype", ["int32", "uint32", "int8", "uint8", "int64"])
 def test_integer_functions_agree_with_the_cpu(device, dtype):
-    """not, population_count, clz, abs, sign, min, rem (by 0 and -1 too),
-    and/or/xor and the shifts (out of range too) on MPS and CUDA: the
-    CPU's."""
     rng = np.random.default_rng(2)
     low = 0 if dtype.startswith("u") else -100
     x, y = rng.integers(low, 100, 300), rng.integers(low, 100, 300)
@@ -351,8 +302,6 @@ def test_integer_functions_agree_with_the_cpu(device, dtype):
 
 
 def test_functional_float_functions():
-    """F's float functions: the prims' (F.rint and F.round both round
-    halves to even), floor and ceil of integers the integers."""
     x = tensor(SPAN.astype(np.float32))
     xs = host(x).astype(np.float64)
     for f, ref in [
@@ -390,7 +339,6 @@ def test_functional_float_functions():
 
 
 def test_functional_predicates_and_logic():
-    """isfinite, isnan and the logical ops (of ints, bools and Python scalars) as truth tables."""
     x = tensor(np.array([1.0, np.nan, np.inf, -2.0], np.float32))
     np.testing.assert_array_equal(run(F.isfinite, x), [True, False, False, True])
     np.testing.assert_array_equal(run(F.isnan, x), [False, True, False, False])
@@ -402,7 +350,6 @@ def test_functional_predicates_and_logic():
 
 
 def test_functional_pow_and_nextafter():
-    """F.pow of tensors and of a Python exponent, and F.nextafter: numpy's."""
     a = tensor(np.array([1.5, 2.0, 4.0], np.float32))
     b = tensor(np.array([2.0, -1.0, 0.5], np.float32))
     np.testing.assert_allclose(run(F.pow, a, b), [2.25, 0.5, 2.0], rtol=1e-6)
@@ -411,8 +358,6 @@ def test_functional_pow_and_nextafter():
 
 
 def test_functional_reductions():
-    """amin, min (over all, or elementwise), any, all, argmax, argmin (the
-    first, int32) over dimensions."""
     a = np.array([[3.0, -1.0, 7.0, 7.0], [0.0, 5.0, -2.0, 5.0]], np.float32)
     x = tensor(a)
     np.testing.assert_array_equal(run(lambda t: F.amin(t, 1), x), a.min(1))
@@ -429,7 +374,6 @@ def test_functional_reductions():
 
 
 def test_functional_clamp_and_where():
-    """clamp with both or one bound, and where of float or int scalars (int64 for Python ints)."""
     a = np.array([-3.0, 0.5, 9.0], np.float32)
     x = tensor(a)
     np.testing.assert_array_equal(run(lambda t: F.clamp(t, -1.0, 1.0), x), np.clip(a, -1, 1))
@@ -439,8 +383,6 @@ def test_functional_clamp_and_where():
 
 
 def test_functional_layout():
-    """cat, stack, triu, diagonal, pad (constant; circular, also wider than
-    the dimension), einsum: numpy's."""
     a = np.arange(12, dtype=np.float32).reshape(3, 4)
     b = -a
     x, y = tensor(a), tensor(b)
@@ -478,8 +420,6 @@ def test_functional_layout():
 
 
 def test_tensor_operators():
-    """& | ^ << >> % // ** ~ abs on traced tensors: Python's (and numpy's)
-    meanings, % and // flooring."""
     a = np.array([7, -7, 12, -1], np.int32)
     b = np.array([2, 3, -5, 4], np.int32)
     x, y = tensor(a), tensor(b)
@@ -505,9 +445,6 @@ NARROW = ["int2", "int4", "uint2", "uint4", "float8_e4m3fn", "float8_e5m2", "flo
 
 @pytest.mark.parametrize("dtype", NARROW)
 def test_narrow_dtypes_on_the_host(dtype):
-    """A narrow dtype's tensor holds its values (integers wrapped, floats
-    rounded to nearest even, NaN or infinity past their largest), converts
-    to and from others in a compiled program, and lists its values."""
     if dtype.startswith("float8"):
         values = [0.0, 1.0, -1.5, 0.125, 3.0]
         t = lumen.Tensor(values, dtype=dtype)
@@ -528,8 +465,6 @@ def test_narrow_dtypes_on_the_host(dtype):
 
 
 def test_float8_rounding_and_overflow():
-    """float8s round to nearest even; past their largest e4m3fn and
-    e4m3b11fnuz are NaN, e5m2 infinity (as ml_dtypes)."""
     to = lambda dtype, v: lumen.compile(lambda x: x.to(dtype), device="cpu")(
         tensor(np.array(v, np.float32))
     ).tolist()  # noqa: E731
@@ -542,7 +477,6 @@ def test_float8_rounding_and_overflow():
 
 @pytest.mark.parametrize("dtype", NARROW)
 def test_narrow_dtypes_through_numpy(dtype):
-    """from_numpy and to_numpy keep an ml_dtypes array's values."""
     ml_dtypes = pytest.importorskip("ml_dtypes")
     np_dtype = getattr(ml_dtypes, dtype)
     a = np.array([0, 1, 2, 1], np_dtype) if "int" in dtype else np.array([0.5, -1.0, 2.0, 0.25], np_dtype)
@@ -556,7 +490,6 @@ def test_narrow_dtypes_through_numpy(dtype):
 @pytest.mark.parametrize("shape", [[8, 128], [2, 16, 256], [1000], []])
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA, TPU], indirect=True)
 def test_elementwise_primitives_agree_with_numpy(device, shape):
-    """add, mul, exp, sin (not on MPS) and less-than on each device match numpy for several shapes, scalars included."""
     rng = np.random.default_rng(0)
     a, b = (rng.standard_normal(shape, dtype=np.float32) for _ in range(2))
     x, y = tensor(a, device=device), tensor(b, device=device)
@@ -577,11 +510,6 @@ def test_elementwise_primitives_agree_with_numpy(device, shape):
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("dtype", ["int32", "uint32", "int64"])
 def test_wide_integers_cast_to_bfloat16_through_float32_explicitly(device, dtype):
-    """A 32- or 64-bit integer cast straight to bfloat16 is an error (two
-    roundings to choose from); cast to float32 first, it is rounded to
-    float32, then to bfloat16, the CPU's too (2^24 + 2^16 + 1 is 2^24:
-    float32 drops its 1, leaving a tie bfloat16 breaks to even;
-    -(2^62 + 2^54 + 1) is -2^62), extremes and negatives too."""
     info = np.iinfo(dtype)
     values = [(1 << 24) + (1 << 16) + 1, (1 << 24) + 1, (1 << 25) + (1 << 17) + 3, 1 << 24, 255, info.max, info.min]
     if info.min < 0:
@@ -614,8 +542,6 @@ MPS_ELEMENTWISE = lumen.autotune.MpsElementwiseConfig
     indirect=["device"],
 )
 def test_elementwise_fusion_runs_every_candidate(device, config):
-    """Forced by ``lumen.autotune.use``, each autotuning candidate of a backend's elementwise kernel (Triton's loop
-    kernel on CUDA, Metal's elementwise kernel on MPS) computes a float32 fusion as NumPy does."""
     rng = np.random.default_rng(0)
     x, y = (rng.standard_normal((300, 257)).astype(np.float32) for _ in range(2))
     try:

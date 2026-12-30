@@ -1,5 +1,3 @@
-//! Triton's fusion: the shared fusion with its kernels' limits and names.
-
 use crate::codegen::dot_general::triton::gemv_body;
 use crate::codegen::dot_general::triton::row::{dot_row_fits, row_dot};
 use crate::codegen::fusion::triton::fusible;
@@ -9,10 +7,6 @@ use crate::graph::{Graph, Var};
 use crate::graph_compiler::device::{DeviceModule, Triton};
 use crate::graph_compiler::passes::fusion::{Backend, fuse};
 
-/// The shared fusion's view of Triton: kernels take any number of tensors, a GEMM epilogue
-/// writes at most 4 extra outputs and its two results into a concatenation's slots (as on MPS), and
-/// a GEMM joins the row reading it when one tile holds whole rows (`dot_row_fits`) or, with
-/// `linear_reordering`, when the wide row splits into a partials pass and a combine (`row_dot`).
 fn backend(m: &DeviceModule<'_, Triton>) -> Backend {
     let config = &m.options.config;
 
@@ -38,10 +32,7 @@ fn backend(m: &DeviceModule<'_, Triton>) -> Backend {
     }
 }
 
-/// Triton's fusion (the `fusion` pass): the shared fusion with Triton's limits, each fusion named by
-/// its kind (`named`), with `fuse`.
 impl super::Fuses for Triton {
-    /// Fuses the graph around the normalization rows the diamonds pass found.
     fn fuse(m: &mut DeviceModule<'_, Triton>) -> Result<(), String> {
         let scalars: Vec<Var> = crate::graph_compiler::positions(&m.options.scalars)
             .into_iter()

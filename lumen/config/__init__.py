@@ -1,5 +1,3 @@
-"""Global runtime and compiler configuration object, `lumen.config`."""
-
 from __future__ import annotations
 
 import contextlib
@@ -17,7 +15,6 @@ class Patch(contextlib.ContextDecorator):
     made by ``lumen.config.patch(...)`` and ``lumen.config.compiler.patch(...)``."""
 
     def __init__(self, target: Any, values: dict[str, Any]) -> None:
-        """Checks that every name in ``values`` is a setting of ``target``, so a typo fails up front."""
         unknown = [name for name in values if not hasattr(type(target), name)]
         if unknown:
             raise AttributeError(f"unknown settings: {', '.join(unknown)}")
@@ -25,8 +22,6 @@ class Patch(contextlib.ContextDecorator):
         self.saved: list[dict[str, Any]] = []
 
     def __enter__(self) -> Patch:
-        """Saves the settings' current values, then sets ``values`` (restoring all of them if one is
-        rejected)."""
         self.saved.append({name: getattr(self.target, name) for name in self.values})
         try:
             for name, value in self.values.items():
@@ -37,7 +32,6 @@ class Patch(contextlib.ContextDecorator):
         return self
 
     def __exit__(self, *exc: object) -> bool:
-        """Restores the values saved on the way in; exceptions propagate."""
         for name, value in self.saved.pop().items():
             setattr(self.target, name, value)
         return False

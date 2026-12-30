@@ -1,4 +1,3 @@
-//! TPU events: recording waits on the PJRT ready event of the device's latest work.
 use std::any::Any;
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -18,13 +17,10 @@ unsafe extern "C" {
     fn lumen_tpu_event_free(event: *mut c_void);
 }
 
-/// Event on one TPU device.
 pub(crate) struct TpuEvent {
     index: usize,
     timing: bool,
-    /// Completion of the last record, set from the PJRT callback.
     marks: Option<Arc<Recorded>>,
-    /// PJRT ready event being waited on, freed on the next record or drop.
     ready: Option<NonNull<c_void>>,
 }
 

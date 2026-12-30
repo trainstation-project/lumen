@@ -4,9 +4,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use super::lumen_tpu_free;
 
-/// One storage's runtime buffer on a TPU.
 pub(crate) struct Buffer {
-    /// Runtime handle of the buffer; a run donates it and hands back its result in its place.
+    /// Donated on run and replaced by its result.
     handle: Mutex<NonNull<c_void>>,
     rows: usize,
 }

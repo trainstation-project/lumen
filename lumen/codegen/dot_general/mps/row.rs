@@ -1,5 +1,3 @@
-//! Metal source for a matmul fused with row reductions over its output (e.g. a projection
-//! followed by softmax or a norm), either in one tile or across column tiles.
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -17,14 +15,9 @@ use crate::codegen::store::mps::load;
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::CompilerConfig;
 
-/// Output columns one threadgroup tile covers; wider rows are reduced across tiles.
 pub(crate) const ROW_TILE: usize = 64;
 
-/// Rows a threadgroup of the single-tile row matmul (`gemm_rows`) covers for `rows` rows, and its K
-/// step: `ROW_TILE` rows with 16-wide K steps once that makes 512 threadgroups, else half as many with
-/// 32-wide ones (room for which half the rows leave), twice the threadgroups each walking half the K
-/// steps. On an M4 Pro, RMSNorm of [rows, 512] · [512, 64] takes 24 vs 15 µs at 8-512 rows with 64-row
-/// blocks, and 395 vs 427 µs at 32768 rows (f32) with 32-row ones.
+/// Half-row blocks below 512 threadgroups give twice the parallelism with room for a 32-wide K step.
 pub(crate) fn single_rows(rows: usize) -> (usize, &'static str) {
     match rows.div_ceil(ROW_TILE) >= 512 {
         true => (ROW_TILE, "SG_BK"),
@@ -32,8 +25,6 @@ pub(crate) fn single_rows(rows: usize) -> (usize, &'static str) {
     }
 }
 
-/// The single unbatched float matmul in a body whose row reductions can run over its output
-/// rows, or `None` when the body doesn't fit that kernel.
 pub(crate) fn row_dot(body: &Graph) -> Option<&Node> {
     let dot = gemm_dot(body)?;
 
@@ -71,17 +62,14 @@ pub(crate) fn row_dot(body: &Graph) -> Option<&Node> {
     fits.then_some(dot)
 }
 
-/// Metal's cross-lane reduce takes these; MPP and GEMV write the dot's value before reducing tiles.
 impl crate::codegen::row::wide::WideTiles for Mps {
     const ROW_TILE: usize = ROW_TILE;
     const ALWAYS_STAGE_DOT: bool = true;
 
-    /// Metal reduces these across a SIMD group.
     fn reducible(dtype: DType) -> bool {
         matches!(dtype, DType::F32 | DType::F16 | DType::I32)
     }
 
-    /// [`row_dot`].
     fn row_dot(body: &Graph) -> Option<&Node> {
         row_dot(body)
     }
@@ -91,30 +79,22 @@ pub(crate) use crate::codegen::row::wide::{
     Cut, TilePasses, TileScratch, early_outputs, row_shape,
 };
 
-/// [`crate::codegen::row::wide::tile_reductions`] for Metal.
 pub(crate) fn tile_reductions(body: &Graph) -> Option<Vec<usize>> {
     crate::codegen::row::wide::tile_reductions::<Mps>(body)
 }
 
-/// [`crate::codegen::row::wide::cut`] for Metal.
 pub(crate) fn cut(body: &Graph, dot: Var) -> Cut {
     crate::codegen::row::wide::cut::<Mps>(body, dot)
 }
 
-/// [`crate::codegen::row::wide::tile_scratch`] for Metal.
 pub(crate) fn tile_scratch(body: &Graph) -> Option<TileScratch> {
     crate::codegen::row::wide::tile_scratch::<Mps>(body)
 }
 
-/// [`crate::codegen::row::wide::tile_passes`] for Metal.
 pub(crate) fn tile_passes(body: &Graph) -> Option<TilePasses> {
     crate::codegen::row::wide::tile_passes::<Mps>(body)
 }
 
-/// Generates `NAME_partials`, the first pass of a multi-tile row matmul: computes the dot, stores each
-/// per-tile partial of the `first` reductions to `tiles{k}` and the outputs that read no reduction
-/// ([`early_outputs`]), and the combine's [`Cut`] when it is the dot's value (`dotv`) or a value kept
-/// in scratch (`cutv`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gemm_tiles(
     body: &Graph,
@@ -345,8 +325,6 @@ pub(crate) fn gemm_tiles(
     )
 }
 
-/// Generates the row kernel for a matmul fused with row reductions, by rebuilding the body with
-/// the dot's value as an extra input and handing the dot to the row kernel.
 pub(crate) fn gemm_row_kernel(
     body: &Graph,
     by_value: &[bool],
@@ -386,8 +364,6 @@ pub(crate) fn gemm_row_kernel(
     )
 }
 
-/// Replaces each call to input `k`'s load helper in `source` with `staged(index)`, leaving
-/// occurrences inside longer identifiers alone.
 pub(crate) fn read_staged(source: &str, k: usize, staged: impl Fn(&str) -> String) -> String {
     let name = load(k);
     let (mut out, mut rest) = (String::new(), source);
@@ -429,8 +405,6 @@ pub(crate) fn read_staged(source: &str, k: usize, staged: impl Fn(&str) -> Strin
     out
 }
 
-/// Generates a single-tile row matmul: each threadgroup stages a block of `single_rows` rows of the
-/// dot (`n` wide) in threadgroup memory, then runs the row `source` over its rows.
 pub(crate) fn gemm_rows(
     body: &Graph,
     by_value: &[bool],

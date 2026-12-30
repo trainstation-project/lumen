@@ -1,10 +1,6 @@
-//! Rematerialization: lowers a plan's peak workspace under a memory limit by recomputing large
-//! values just before their later readers instead of keeping them live.
-
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::plan::CpuPlan;
 
-/// Whether `node` can be cloned: not a custom call, reshape alias or part of a multi-output fusion.
 fn recomputable(graph: &Graph, node: &Node) -> bool {
     let multi_output = graph.nodes().iter().any(|n| {
         matches!(n.primitive, Primitive::FusionOutput { .. }) && n.inputs[0] == node.output
@@ -19,8 +15,7 @@ fn recomputable(graph: &Graph, node: &Node) -> bool {
         )
 }
 
-/// A copy of `graph` where node `i` (and its recomputable producers up to `depth` levels back) is
-/// recomputed right before the `k`th reader of its output, which that and later readers then use.
+/// Recomputes node `i` (and up to `depth` producer levels) before its `k`th reader.
 fn recompute(graph: &Graph, i: usize, k: usize, depth: usize) -> Graph {
     let v = graph.nodes[i].output;
 
@@ -29,7 +24,6 @@ fn recompute(graph: &Graph, i: usize, k: usize, depth: usize) -> Graph {
         .nth(k)
         .expect("a kth reader");
 
-    // Gather the producers to recompute too, breadth-first, `depth` levels above node `i`.
     let mut block = vec![i];
     let mut level = vec![i];
 
@@ -55,7 +49,6 @@ fn recompute(graph: &Graph, i: usize, k: usize, depth: usize) -> Graph {
     let mut g = graph.clone();
     let mut copies = Vec::new();
 
-    // Insert clones in order before `at`, rewiring each to earlier clones of its inputs.
     for (n, &j) in block.iter().enumerate() {
         let node = &graph.nodes[j];
         let copy = g.types.len();
@@ -105,8 +98,7 @@ fn recompute(graph: &Graph, i: usize, k: usize, depth: usize) -> Graph {
     g
 }
 
-/// Estimated live bytes at each node, counting each value (reshapes alias their input) from its
-/// first write to its last read, outputs live to the end.
+/// Estimated live bytes per node (reshapes alias their input; outputs stay live).
 fn usage(graph: &Graph) -> Vec<usize> {
     let n = graph.nodes.len();
     let mut root: Vec<Var> = (0..graph.types.len()).collect();
@@ -133,7 +125,6 @@ fn usage(graph: &Graph) -> Vec<usize> {
         last[root[o]] = n;
     }
 
-    // Difference array: add a value's bytes at its first write and remove them after its last read.
     let mut delta = vec![0i64; n + 2];
 
     for r in (0..graph.types.len()).filter(|&r| root[r] == r && first[r] != usize::MAX) {
@@ -158,8 +149,6 @@ fn usage(graph: &Graph) -> Vec<usize> {
         .collect()
 }
 
-/// Greedily recomputes values across the live-bytes peak until `plan`'s workspace fits in `limit`,
-/// returning the smallest plan found.
 pub(crate) fn rematerialize(
     graph: &Graph,
     limit: usize,
@@ -193,7 +182,6 @@ pub(crate) fn rematerialize(
                 break;
             }
 
-            // Candidates: large values computed before the peak, not read at it, but read after it.
             let mut pick: Option<((usize, usize), Graph)> = None;
 
             for (i, node) in graph.nodes[..peak_at].iter().enumerate() {
@@ -227,7 +215,6 @@ pub(crate) fn rematerialize(
                 }
             }
 
-            // Accept a recompute that lowers the peak, or at least the bytes live at the peak node.
             match pick {
                 Some(((p, at), candidate)) if p < peak || at + MIN_REMAT_BYTES <= peak => {
                     graph = candidate;

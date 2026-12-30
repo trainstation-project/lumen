@@ -44,7 +44,6 @@ pub(super) fn runtime<'py>(dynamic: &Any<'py>) -> PyResult<Any<'py>> {
     .into_any())
 }
 
-/// `(slot, value)` for each scalar of `args` (`nn.is_scalar`), its slot `(argument, path)`, in order.
 pub(super) fn slots<'py>(args: &[Any<'py>]) -> PyResult<Vec<(Any<'py>, Any<'py>)>> {
     let Some(py) = args.first().map(|a| a.py()) else {
         return Ok(Vec::new());
@@ -65,7 +64,6 @@ pub(super) fn slots<'py>(args: &[Any<'py>]) -> PyResult<Vec<(Any<'py>, Any<'py>)
     Ok(out)
 }
 
-/// `(slot, value)` for each runtime scalar of `args`, in order: the plan's scalar inputs.
 pub(super) fn runtime_slots<'py>(
     args: &[Any<'py>],
     runtime: &Any<'py>,

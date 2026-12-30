@@ -13,7 +13,6 @@ from lumen.tensor import names as _names
 from lumen.tensor.names import AxisType
 
 
-# The reductions a ``Partial`` placement may be pending.
 REDUCE_OPS = ("sum", "max", "min", "avg")
 
 
@@ -54,7 +53,6 @@ class Sharding:
     placements: tuple[Placement, ...]
 
     def __repr__(self):
-        """The placements and the mesh's layout."""
         return f"Sharding({list(self.placements)}, mesh={self.mesh.mesh})"
 
 

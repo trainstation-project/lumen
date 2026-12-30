@@ -1,6 +1,3 @@
-//! TPU elementwise fusions: each generated as `lumen.kernels.pallas` source, a `program(device)` the TPU
-//! runtime traces to Mosaic.
-
 #[cfg_attr(not(lumen_tpu_linked), allow(dead_code))]
 pub(crate) mod grid;
 pub(crate) mod small;
@@ -28,9 +25,6 @@ use crate::{DType, Scalar};
 #[cfg(lumen_tpu_linked)]
 use grid::{Dim, Plan, layout, plan};
 
-/// A TPU elementwise kernel: its kernel name, the `lumen.kernels.pallas` source of its `program(device)`, and whether it reads its
-/// operands through the indexing plan (it then takes its inputs, then its output; a plain one takes its
-/// output right after the step's own inputs).
 #[cfg(lumen_tpu_linked)]
 pub(crate) struct Elementwise {
     pub(crate) kernel: String,
@@ -38,20 +32,15 @@ pub(crate) struct Elementwise {
     pub(crate) indexed: bool,
 }
 
-/// Upper bound in bytes on one block including its batched leading dimension.
 #[cfg(lumen_tpu_linked)]
 const BLOCK_BYTES: usize = 1 << 20;
 
-/// Most elements of a block's rows and columns, before the stream budget halves it.
 #[cfg(lumen_tpu_linked)]
 const BLOCK_ELEMENTS: usize = 1 << 20;
 
-/// Byte budget for all operand blocks streamed together, split evenly across dtypes.
 #[cfg(lumen_tpu_linked)]
 const STREAM_BYTES: usize = 32 << 20;
 
-/// Picks a Pallas block shape for an elementwise op over `shape`: one block length for rank < 2,
-/// otherwise `[leading, rows, columns]` made of whole TPU tiles for every dtype in `dtypes`.
 #[cfg(lumen_tpu_linked)]
 pub(crate) fn blocks(shape: &[usize], dtypes: &[DType]) -> Result<Vec<usize>, String> {
     let failed = |what: &str| format!("elementwise on TPU: {what} has no block of whole tiles");
@@ -103,8 +92,6 @@ pub(crate) fn blocks(shape: &[usize], dtypes: &[DType]) -> Result<Vec<usize>, St
     Ok(vec![bl, bm, bn])
 }
 
-/// The rows of a tile every dtype in `dtypes` fills whole: the tallest sublane count among them, so blocks
-/// align for all of them.
 #[cfg(lumen_tpu_linked)]
 fn tile_rows(dtypes: &[DType]) -> Result<usize, String> {
     let rows = dtypes
@@ -115,7 +102,6 @@ fn tile_rows(dtypes: &[DType]) -> Result<usize, String> {
     Ok(rows.into_iter().max().unwrap_or(8))
 }
 
-/// Greatest common divisor of `a` and `b`.
 #[cfg(lumen_tpu_linked)]
 pub(crate) fn gcd(a: usize, b: usize) -> usize {
     match b {
@@ -124,7 +110,6 @@ pub(crate) fn gcd(a: usize, b: usize) -> usize {
     }
 }
 
-/// The kernel-level helper copying `src` to `dst` by DMA and waiting for it.
 #[cfg(lumen_tpu_linked)]
 const COPY: &str = "def copy(src, dst):
     c = pl.make_async_copy(src, dst, pl.scratch(pl.SemaphoreType.DMA))
@@ -132,14 +117,12 @@ const COPY: &str = "def copy(src, dst):
     c.wait()
 ";
 
-/// `dims` as a Python tuple.
 #[cfg(lumen_tpu_linked)]
 fn tuple(dims: &[usize]) -> String {
     let items: Vec<String> = dims.iter().map(usize::to_string).collect();
     tuple_of(&items)
 }
 
-/// `items` as a Python tuple.
 #[cfg(lumen_tpu_linked)]
 fn tuple_of(items: &[String]) -> String {
     match items {
@@ -148,20 +131,17 @@ fn tuple_of(items: &[String]) -> String {
     }
 }
 
-/// The statement assigning `values` to the constants `names`, or `None` when there are none.
 #[cfg(lumen_tpu_linked)]
 fn constants(names: &[String], values: &[usize]) -> Option<String> {
     let values: Vec<String> = values.iter().map(usize::to_string).collect();
     (!names.is_empty()).then(|| format!("{} = {}", names.join(", "), values.join(", ")))
 }
 
-/// `name` suffixed by each of `suffixes`.
 #[cfg(lumen_tpu_linked)]
 fn named(name: &str, suffixes: &[String]) -> Vec<String> {
     suffixes.iter().map(|s| format!("{name}_{s}")).collect()
 }
 
-/// `value` as a Python literal.
 #[cfg(lumen_tpu_linked)]
 fn literal(value: Scalar) -> String {
     match value {
@@ -175,7 +155,6 @@ fn literal(value: Scalar) -> String {
     }
 }
 
-/// The keyword parameters `prims.bind` rebuilds `p` with, besides its operands.
 #[cfg(lumen_tpu_linked)]
 fn params(p: &Primitive) -> Vec<String> {
     match p {
@@ -198,7 +177,6 @@ fn params(p: &Primitive) -> Vec<String> {
     }
 }
 
-/// `prims.bind` of node `p` on `args` with `extra` keyword parameters after its own.
 #[cfg(lumen_tpu_linked)]
 fn bind(p: &Primitive, args: &[&str], extra: &[String]) -> String {
     let mut operands = vec![format!("\"{}\"", p.name())];
@@ -208,7 +186,6 @@ fn bind(p: &Primitive, args: &[&str], extra: &[String]) -> String {
     format!("prims.bind({})", operands.join(", "))
 }
 
-/// The shape an elementwise node's value takes from its operands' `shapes`: the widest of them.
 #[cfg(lumen_tpu_linked)]
 fn widest(shapes: &[&Vec<usize>]) -> Vec<usize> {
     shapes
@@ -217,7 +194,6 @@ fn widest(shapes: &[&Vec<usize>]) -> Vec<usize> {
         .map_or_else(Vec::new, |s| s.to_vec())
 }
 
-/// The values of an elementwise fusion as its kernel holds them: each one's name and block shape, by graph value.
 #[cfg(lumen_tpu_linked)]
 struct Values {
     names: HashMap<Var, String>,
@@ -226,23 +202,19 @@ struct Values {
 
 #[cfg(lumen_tpu_linked)]
 impl Values {
-    /// The names of `node`'s operands.
     fn args(&self, node: &Node) -> Vec<&str> {
         node.inputs.iter().map(|v| self.names[v].as_str()).collect()
     }
 
-    /// The block shapes of `node`'s operands.
     fn arg_shapes(&self, node: &Node) -> Vec<&Vec<usize>> {
         node.inputs.iter().map(|v| &self.shapes[v]).collect()
     }
 
-    /// Records `node`'s value as `name` of `shape`.
     fn set(&mut self, node: &Node, name: String, shape: Vec<usize>) {
         self.names.insert(node.output, name);
         self.shapes.insert(node.output, shape);
     }
 
-    /// Records `node`'s value as its first operand's.
     fn alias(&mut self, node: &Node) {
         let (name, shape) = (
             self.names[&node.inputs[0]].clone(),
@@ -253,8 +225,6 @@ impl Values {
     }
 }
 
-/// Statements computing each node of a plain elementwise fusion on blocks of shape `block`, a scalar broadcast only
-/// widened when its operand isn't already of the block's shape.
 #[cfg(lumen_tpu_linked)]
 fn plain_nodes(body: &Graph, values: &mut Values, block: &[usize]) -> Vec<String> {
     let mut lines = Vec::new();
@@ -290,8 +260,6 @@ fn plain_nodes(body: &Graph, values: &mut Values, block: &[usize]) -> Vec<String
     lines
 }
 
-/// The `program(device)` of a plain elementwise fusion over `out`'s shape in `blocks`, each operand of `out`'s shape or
-/// a scalar (`broadcast`), its first output written in `window` when it has one.
 #[cfg(lumen_tpu_linked)]
 fn plain(
     body: &Graph,
@@ -487,7 +455,6 @@ fn plain(
     program(&specs, &kernel)
 }
 
-/// Statements computing each node of an indexed elementwise fusion on its block of `plan`, `ids` naming the program ids.
 #[cfg(lumen_tpu_linked)]
 fn indexed_nodes(body: &Graph, values: &mut Values, plan: &Plan) -> Vec<String> {
     let block = |v: Var| match body.type_of(v).shape.is_empty() {
@@ -608,8 +575,6 @@ fn indexed_nodes(body: &Graph, values: &mut Values, plan: &Plan) -> Vec<String> 
     lines
 }
 
-/// The `program(device)` of an elementwise fusion with layout primitives (slices, transposes, broadcasts), each value read
-/// in blocks placed by the indexing plan, writing `out` in `window` when it has one.
 #[cfg(lumen_tpu_linked)]
 fn indexed(
     body: &Graph,
@@ -781,8 +746,6 @@ fn indexed(
     })
 }
 
-/// An elementwise fusion's whole source: `program(device)` defining `specs`, then its `kernel(rows, memory, result)` of
-/// the `kernel` statements, traced on the device's memory.
 #[cfg(lumen_tpu_linked)]
 fn program(specs: &[String], kernel: &[String]) -> String {
     let indent = |lines: &[String], by: &str| -> String {
@@ -826,15 +789,11 @@ fn program(specs: &[String], kernel: &[String]) -> String {
     )
 }
 
-/// TPU elementwise fusions: one Pallas program a fusion, generated with its shapes, blocks and nodes written out, its
-/// blocks chosen from the shapes.
 #[cfg(lumen_tpu_linked)]
 impl ElementwiseCodegen for Tpu {
     type Code = Elementwise;
     type Schedule = ();
 
-    /// Fusions with layout primitives go through the indexed path; otherwise every operand must have the
-    /// output's shape or be a scalar. Inputs are read as their buffers, by value or not.
     fn elementwise(
         body: &Graph,
         _: &[bool],
@@ -934,7 +893,6 @@ impl ElementwiseCodegen for Tpu {
     }
 }
 
-/// The elementwise fusion `step`'s kernel; `None` when it writes nothing.
 #[cfg(lumen_tpu_linked)]
 pub(crate) fn elementwise(step: &StepBase) -> Result<Option<Kernel>, String> {
     let Primitive::Fusion { body, .. } = &step.primitive else {

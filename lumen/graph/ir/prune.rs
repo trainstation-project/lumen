@@ -1,8 +1,7 @@
 use super::{Graph, Var};
 
 impl Graph {
-    /// Copies the graph keeping only nodes that reach an output; also returns the old-to-new value map
-    /// (`None` for dropped values). All inputs are kept.
+    /// Keeps only nodes reaching an output; all inputs are kept.
     pub fn prune(&self) -> (Graph, Vec<Option<Var>>) {
         let mut live = vec![false; self.types.len()];
 

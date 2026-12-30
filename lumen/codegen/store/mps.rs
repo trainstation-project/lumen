@@ -1,6 +1,3 @@
-//! Metal loads' and stores' addressing, shared by the generated kernels: the strided offset of a flat index,
-//! each input's load helper and each output's store through its view.
-
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -9,8 +6,6 @@ use indoc::{formatdoc, writedoc};
 use crate::graph::Graph;
 use crate::tensor::contiguous_strides;
 
-/// Per-output `NAME_store{k}` helpers and the calls storing `result` and `extra` at index `j`;
-/// outputs in `views` are written at their offset and strides instead of contiguously.
 pub(crate) fn written(
     body: &Graph,
     views: &HashMap<usize, (usize, Vec<usize>)>,
@@ -34,8 +29,6 @@ pub(crate) fn written(
                 let mut at = format!("{offset}ul");
                 let mut inner = 1;
 
-                // Decompose the flat index into coordinates innermost-first, skipping size-1 dims; the modulo
-                // is dropped on the outermost non-trivial dim.
                 for (d, (&n, &stride)) in shape.iter().zip(strides).enumerate().rev() {
                     if n == 1 {
                         continue;
@@ -76,8 +69,6 @@ pub(crate) fn written(
     (stores, writes)
 }
 
-/// Metal expression of the strided offset for flat index `idx` into `shape`, merging adjacent
-/// dims that stay contiguous under `strides` into one divide/modulo term.
 pub(crate) fn gather_index(idx: &str, shape: &[usize], strides: &[usize]) -> String {
     let spans = contiguous_strides(shape);
 
@@ -137,12 +128,10 @@ pub(crate) fn gather_index(idx: &str, shape: &[usize], strides: &[usize]) -> Str
     }
 }
 
-/// Opening of a call to input `k`'s load helper, to be followed by the index and `)`.
 pub(crate) fn load(k: usize) -> String {
     format!("NAME_load{k}(in{k}, ")
 }
 
-/// Load helpers for every `NAME_load{k}` that `source` calls, each indexing contiguously.
 pub(crate) fn loads(source: &str) -> String {
     let mut ks: Vec<usize> = source
         .match_indices("NAME_load")
@@ -161,7 +150,6 @@ pub(crate) fn loads(source: &str) -> String {
     ks.iter().map(|&k| load_helper("NAME", k, "i")).collect()
 }
 
-/// Metal helper `{name}_load{k}` that reads `p` at `index` (an expression in `i`).
 fn load_helper(name: &str, k: usize, index: &str) -> String {
     formatdoc!(
         "
@@ -173,8 +161,6 @@ fn load_helper(name: &str, k: usize, index: &str) -> String {
     )
 }
 
-/// Rewrites input `k`'s contiguous load helper in `source` to read through `strides`, or `None`
-/// if `source` has no such helper.
 pub(crate) fn strided_load(
     source: &str,
     name: &str,

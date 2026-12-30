@@ -1,5 +1,3 @@
-"""Tests of split-K: long-K matmuls with few output tiles run as partial products over K chunks, then their sum."""
-
 import numpy as np
 import pytest
 from helpers import MPS, TRITON_CUDA
@@ -9,12 +7,10 @@ import lumen.functional as F
 
 
 def _labels(f, device, *args):
-    """Step labels of `f` traced on `args` and planned for `device`."""
     return [s["label"] for s in lumen.graph_compiler.Plan(lumen.make_graph(f)(*args), device).steps()]
 
 
 def _placed(device, dtype, *arrays):
-    """`arrays` as `dtype` tensors on `device`, skipping the test when it is unavailable."""
     try:
         return [lumen.from_numpy(a).to(device).to(dtype=dtype) for a in arrays]
     except RuntimeError as e:
@@ -24,12 +20,6 @@ def _placed(device, dtype, *arrays):
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
 def test_split_k_agrees(device, dtype):
-    """With ``split_k`` (the default) a matmul launching few tiles and of a
-    long contraction (a decode step's) is one dot of the chunks' partials,
-    then their sum (each labelled split-K), rounded to bfloat16 once, after
-    it. Each agrees with the dot as traced (off) to rounding. One of many
-    tiles is not split. Partials costing more than the operands split the
-    same way: a product, then a sum."""
     rng = np.random.default_rng(0)
     a, b = rng.standard_normal((8, 4096)).astype(np.float32), rng.standard_normal((4096, 256)).astype(np.float32)
     x, w = _placed(device, dtype, a, b)
@@ -61,17 +51,11 @@ def test_split_k_agrees(device, dtype):
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
 def test_split_k_then_silu(device, dtype):
-    """SiLU after a matmul of few output tiles and a long contraction: not
-    split, it is the matmul's epilogue (one kernel); split, it needs every
-    chunk's products: the epilogue of the ``reduce_sum`` of the dot's
-    partials (reading the sum twice), deterministic or not on MPS. Each
-    agrees with SiLU of the exact product to rounding."""
     rng = np.random.default_rng(0)
     a, b = rng.standard_normal((8, 4096)).astype(np.float32), rng.standard_normal((4096, 256)).astype(np.float32)
     x, w = _placed(device, dtype, a, b)
 
     def f(x, w):
-        """SiLU of a float32-accumulated matmul, cast back to the input dtype."""
         y = F.matmul(x, w, accum_dtype=lumen.float32, output_dtype=lumen.float32)
         return (y * F.sigmoid(y)).to(dtype=x.dtype)
 

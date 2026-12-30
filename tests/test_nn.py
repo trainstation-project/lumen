@@ -1,5 +1,3 @@
-"""Tests of lumen.nn modules in compiled functions: weights placed once and shared, and scalar fields as runtime values written back."""
-
 import dataclasses
 
 import numpy as np
@@ -11,32 +9,24 @@ import lumen.functional as F
 
 
 class Affine(lumen.nn.Module):
-    """Affine layer `x @ w + b`."""
-
     w: lumen.Tensor
     b: lumen.Tensor
 
     def __call__(self, x):
-        """Applies the layer to `x`."""
         return F.matmul(x, self.w, "float32", x.dtype) + self.b
 
 
 class Stack(lumen.nn.Module):
-    """Submodules in a list, a weight shared by two of them, and a static
-    field."""
-
     layers: list
     scale: float
 
     def __call__(self, x):
-        """Applies each layer then scales."""
         for layer in self.layers:
             x = layer(x) * self.scale
         return x
 
 
 def test_modules_are_frozen_dataclasses_of_weights():
-    """Modules list parameters once each, coerce static fields, freeze the rest, and validate state dicts."""
     shared = meta(4)
     m = Stack([Affine(meta(4, 4), shared), Affine(meta(4, 4), shared)], 0.5)
     assert [n for n, _ in m.named_parameters()] == ["layers.0.w", "layers.0.b", "layers.1.w"]
@@ -55,10 +45,6 @@ def test_modules_are_frozen_dataclasses_of_weights():
 
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA, TPU], indirect=True)
 def test_module_weights_are_placed_once_and_shared(device):
-    """A module argument's tensors are the function's weights: placed
-    (zeroed) on the device when it compiles (a call on meta tensors, which
-    runs nothing), filled by load_state_dict, shared by every function
-    taking the module; each call copies the tensor arguments alone."""
     shared = meta(4)
     model = Stack([Affine(meta(4, 4), shared), Affine(meta(4, 4), shared)], 0.5)
     f = lumen.compile(lambda model, x: model(x), device=device)
@@ -91,9 +77,6 @@ def test_module_weights_are_placed_once_and_shared(device):
 
 
 def test_a_module_arguments_walk_is_cached_while_it_holds():
-    """A call reuses a module argument's walk (its structure and weights) while its lists hold the same elements and
-    its fields the same values, re-reading its scalars: a layer swapped into its list, or a new scale, is still seen.
-    The cache doesn't keep the module alive."""
     import gc
 
     from lumen.graph.tracing import tracer
@@ -121,27 +104,19 @@ def test_a_module_arguments_walk_is_cached_while_it_holds():
 
 
 class ScaledNorm(lumen.nn.Module):
-    """RMS norm written out by hand."""
-
     weight: lumen.Tensor
     eps: float
 
     def __call__(self, x):
-        """Normalizes `x` over its last dim and scales it."""
         return self.weight * (x / F.sqrt(F.mean(x * x, -1, keepdim=True) + self.eps))
 
 
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA, TPU], indirect=True)
 def test_float_fields_are_runtime_scalars(device):
-    """A module's float field is baked in until a call passes another value:
-    it is then a runtime scalar, so later values run the same plan (no
-    trace, no kernel compiled), read by the kernel; an RMS norm with it is
-    still one kernel on MPS."""
     x, w = rand(8, 300) * 0.3, rand(300, seed=1)
     traces = []
 
     def forward(m, a):
-        """Counts the trace and applies `m`."""
         traces.append(1)
         return m(a)
 
@@ -176,20 +151,14 @@ def test_float_fields_are_runtime_scalars(device):
 
 
 class _Counter(lumen.nn.Module):
-    """A step counter and a weight the step updates."""
-
     n: lumen.Tensor
     w: lumen.Tensor
 
 
 def test_copy_into_a_weight_is_written_back():
-    """w.copy_(value) in a compiled function assigns a module's weight: the
-    compiled function writes it back after each call (an optimizer's step),
-    and the next call reads it; a call compiling on meta tensors does not."""
     counter = _Counter(lumen.empty([], device="meta"), lumen.empty([3], device="meta"))
 
     def step(c, x):
-        """Increments the counter and adds `x` times it to the weight."""
         c.n.copy_(c.n + 1.0)
         c.w.copy_(c.w + x * c.n)
         return c.n * 1.0
@@ -205,21 +174,15 @@ def test_copy_into_a_weight_is_written_back():
 
 
 class _Steps(lumen.nn.Module):
-    """A weight, a float step count and a tuple of learning rates."""
-
     w: lumen.Tensor
     t: float
     lrs: tuple
 
 
 def test_copy_into_a_modules_float_is_written_back():
-    """A module's float (a runtime scalar) assigned with copy_ is written
-    back into the module, on the host, after each call: the next call
-    passes it (a step count). One in a tuple cannot be."""
     steps = _Steps(lumen.empty([2], device="meta"), 0.0, (0.5,))
 
     def step(s):
-        """Increments the step and adds it to the weight."""
         s.t.copy_(s.t + 1.0)
         s.w.copy_(s.w + s.t)
         return s.t * 1.0
@@ -231,7 +194,6 @@ def test_copy_into_a_modules_float_is_written_back():
     np.testing.assert_array_equal(lumen.to_numpy(lumen.compile(lambda s: s.w * 1.0)(steps)), [6.0, 6.0])
 
     def assign_tuple(s):
-        """Assigns a float inside a tuple field, which raises."""
         s.lrs[0].copy_(s.lrs[0] * 2.0)
         return s.w * 1.0
 
@@ -240,8 +202,6 @@ def test_copy_into_a_modules_float_is_written_back():
 
 
 class _Scalars(lumen.nn.Module):
-    """A weight with float, int and bool fields."""
-
     w: lumen.Tensor
     lr: float
     step: int
@@ -251,16 +211,9 @@ class _Scalars(lumen.nn.Module):
 
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA], indirect=True)
 def test_scalar_fields_are_assigned_as_python_values(device):
-    """A module's float, int and bool fields are assigned as Python values,
-    inside a compiled function (``s.step = s.step + 1``) and outside, and
-    written back as their type. A float is a runtime scalar; an int or bool
-    is static until the function assigns it or it changes, then a runtime
-    scalar (traced again once: no plan per value); one that cannot be (a
-    condition, a shape) stays static, a plan per value."""
     traces = []
 
     def step(s, x):
-        """Counts the trace, updates the step and learning rate, and uses every field."""
         traces.append(1)
         s.step = s.step + 1
         s.lr = s.lr * 0.5
@@ -295,22 +248,15 @@ def test_scalar_fields_are_assigned_as_python_values(device):
 
 
 class _Seen(lumen.nn.Module):
-    """A weight, a float set from the device and a step counter."""
-
     w: lumen.Tensor
     seen: float
     step: int
 
 
 def test_scalars_written_from_scalars_alone_run_on_the_host():
-    """A scalar field assigned from scalars and constants alone (``step +
-    1``) is computed on the host each call, from the scalars passed, never
-    read back from the device (which would wait for the device's work); one
-    assigned from the device's values (a loss) is read back."""
     from lumen.graph.tracing import tracer
 
     def step(s, x):
-        """Increments the step on the host and sets `seen` from the device."""
         s.step = s.step + 1
         s.seen = F.sum(x * s.w)
         return x * 1.0
@@ -329,9 +275,6 @@ def test_scalars_written_from_scalars_alone_run_on_the_host():
 
 
 def test_float64_runtime_scalars_are_exact():
-    """A float runtime scalar of a float64 program on the CPU is the Python
-    float exactly, not rounded to float32 first; float32 programs see it
-    rounded once."""
     f = lumen.compile(lambda x, c: x * c, device="cpu")
     assert lumen.to_numpy(f(lumen.from_numpy(np.ones(1)), 0.1))[0] == 0.1
     assert lumen.to_numpy(f(lumen.from_numpy(np.ones(1, np.float32)), 0.1))[0] == np.float32(0.1)

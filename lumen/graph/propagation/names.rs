@@ -1,13 +1,7 @@
-//! `Primitive::names`: a result's axis names from its operands' (PyTorch's named-tensor name inference); the tracer
-//! calls it for every node with a named operand.
-
 use crate::graph::Primitive;
 
-/// An operand as a name rule sees it: its shape, and its axis names when it is named.
 pub type Named<'a> = (&'a [usize], Option<&'a [String]>);
 
-/// The one name tuple every one of `named` shares (None if there are none), or an error naming `what` if two
-/// differ.
 fn agreed(named: &[&[String]], what: &str) -> Result<Option<Vec<String>>, String> {
     for names in &named[1..] {
         if names != &named[0] {
@@ -22,7 +16,6 @@ fn agreed(named: &[&[String]], what: &str) -> Result<Option<Vec<String>>, String
     Ok(named.first().map(|n| n.to_vec()))
 }
 
-/// `names` written as a Python tuple, as error messages show them: `('a', 'b')`.
 fn tuple<S: AsRef<str>>(names: &[S]) -> String {
     let quoted: Vec<String> = names.iter().map(|n| format!("'{}'", n.as_ref())).collect();
 
@@ -32,16 +25,12 @@ fn tuple<S: AsRef<str>>(names: &[S]) -> String {
     }
 }
 
-/// `names` unless one repeats (a result can't have two axes of one name), else None.
 fn distinct(names: Vec<String>) -> Option<Vec<String>> {
     let unique: std::collections::BTreeSet<&String> = names.iter().collect();
     (unique.len() == names.len()).then_some(names)
 }
 
 impl Primitive {
-    /// The axis names of this primitive's result (of `shape`) on `operands` (at least one named), or None for
-    /// none; an error when the operands' names conflict. Every primitive is classified here, so a new one
-    /// must say how names flow through it.
     pub fn names(
         &self,
         operands: &[Named],
@@ -52,8 +41,6 @@ impl Primitive {
         let first = || operands[0].1.map(<[String]>::to_vec);
 
         Ok(match self {
-            // Elementwise ops (and collectives that keep their operand's shape): the names their named
-            // operands of the result's shape share (the tracer aligns operands by name before such an op).
             Add
             | Sub
             | Mul
@@ -87,7 +74,6 @@ impl Primitive {
                 agreed(&named, "elementwise op")?
             }
 
-            // A reduction: the operand's names but the reduced axes'.
             ReduceSum { axes, .. } | ReduceMax { axes } => first().map(|names| {
                 names
                     .into_iter()
@@ -97,7 +83,6 @@ impl Primitive {
                     .collect()
             }),
 
-            // An op whose result has its first operand's axes, perhaps resized: that operand's names.
             SwapPairs { .. }
             | Cumsum { .. }
             | Slice { .. }
@@ -105,13 +90,10 @@ impl Primitive {
             | DynamicUpdateSlice
             | ScatterAdd { .. } => first(),
 
-            // A transpose: the operand's names, permuted as its axes.
             Transpose { permutation } => {
                 first().map(|names| permutation.iter().map(|&d| names[d].clone()).collect())
             }
 
-            // A reshape or broadcast keeps names only when it changes nothing; a named split, merge or
-            // alignment names its result itself.
             Reshape { .. } => first().filter(|_| operands[0].0 == shape),
             BroadcastInDim {
                 broadcast_dimensions,
@@ -120,8 +102,6 @@ impl Primitive {
                 operands[0].0 == shape && broadcast_dimensions.iter().copied().eq(0..shape.len())
             }),
 
-            // The batch axes' names (the same in both operands), then each operand's free axes', as the result's
-            // dims are ordered; None unless both are named, or when a name would repeat.
             DotGeneral {
                 lhs_contracting,
                 rhs_contracting,
@@ -159,8 +139,7 @@ impl Primitive {
                 distinct(names)
             }
 
-            // `gather` along `axis`: the operand's names with that axis' replaced by the indices' (a 0-d index
-            // adds none); None unless both are named, or when a name would repeat.
+            // A 0-d index adds no axis names.
             Gather { axis } => {
                 let (x, (index_shape, index_names)) = (operands[0].1, operands[1]);
 
@@ -177,18 +156,13 @@ impl Primitive {
                 distinct([&x[..*axis], ids, &x[axis + 1..]].concat())
             }
 
-            // `take_along_axis`: the result has the indices' shape and the operand's axes, so the indices'
-            // names, or the operand's when the indices have none.
             TakeAlongAxis { .. } => operands[1].1.or(operands[0].1).map(<[String]>::to_vec),
 
-            // `concatenate`: the names its named operands share.
             Concatenate { .. } => {
                 let named: Vec<&[String]> = operands.iter().filter_map(|(_, n)| *n).collect();
                 agreed(&named, "concatenate")?
             }
 
-            // Collectives that move or reshape data across ranks, point-to-point transfers, factories, fused
-            // and custom kernels: an unnamed result.
             AllGather { .. }
             | ReduceScatter { .. }
             | AllToAll { .. }

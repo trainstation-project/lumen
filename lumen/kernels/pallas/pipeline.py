@@ -1,5 +1,3 @@
-"""Pallas TPU block specs and ``emit_pipeline``: double-buffered HBM/VMEM block copies over a grid."""
-
 import math
 
 from lumen.graph.tracing import prims
@@ -7,7 +5,6 @@ from lumen.graph.tracing.tracer import TracedTensor
 from lumen.tensor import Tensor
 
 
-# Stack of (current step index, grid) for the pipelines being traced.
 _GRID = []
 
 
@@ -25,12 +22,10 @@ def num_programs(axis):
     return _GRID[-1][1][axis]
 
 
-# Stack of grid axis names of the enclosing pallas_calls.
 _NAMES = []
 
 
 def _axis(name):
-    """Position of grid axis ``name`` in the innermost call that names it."""
     for names in reversed(_NAMES):
         if name in names:
             return names.index(name)
@@ -52,7 +47,6 @@ class Blocked:
     indices (an int's meaning)."""
 
     def __init__(self, block_size):
-        """Records the block size."""
         self.block_size = block_size
 
 
@@ -62,7 +56,6 @@ class Element:
     operand where it reaches past it (``pl.Element``)."""
 
     def __init__(self, block_size, padding=(0, 0)):
-        """Records the block size and high/low padding."""
         self.block_size, self.padding = block_size, tuple(padding)
 
 
@@ -71,7 +64,6 @@ class BoundedSlice:
     ``block_size`` (``pl.BoundedSlice``): not on a TPU."""
 
     def __init__(self, block_size):
-        """Records the block size."""
         self.block_size = block_size
 
 
@@ -84,25 +76,21 @@ class BlockSpec:
     operand's HBM ref as it is (``pallas_call``)."""
 
     def __init__(self, block_shape=None, index_map=None, *, memory_space=None):
-        """Records the block shape, index map and memory space."""
         self.block_shape = None if block_shape is None else tuple(block_shape)
         self.index_map, self.memory_space = index_map, memory_space
 
 
 def _scalar(x, dtype):
-    """``x`` as a traced scalar of ``dtype`` (traced tensors pass through)."""
     return x if isinstance(x, TracedTensor) else prims.full((), x, dtype)
 
 
 def _ne(a, b):
-    """``a != b``, folded to a Python bool when both are ints."""
     if not isinstance(a, TracedTensor) and not isinstance(b, TracedTensor):
         return a != b
     return _scalar(a, "int32") != _scalar(b, "int32")
 
 
 def _or(a, b):
-    """``a or b`` on Python or traced bools, folding constants."""
     from lumen.kernels import pallas as pl
 
     if isinstance(a, bool) and isinstance(b, bool):
@@ -117,17 +105,14 @@ def _or(a, b):
 
 
 def _not(a):
-    """``not a`` on a Python or traced bool."""
     return (not a) if isinstance(a, bool) else a == False  # noqa: E712 (a traced bool)
 
 
 def _and(a, b):
-    """``a and b`` on Python or traced bools, via De Morgan."""
     return _not(_or(_not(a), _not(b)))
 
 
 def _any_ne(xs, ys):
-    """Whether two blocks (tuples of block indices) differ."""
     out = False
     for x, y in zip(xs, ys):
         out = _or(out, _ne(x, y))
@@ -135,14 +120,12 @@ def _any_ne(xs, ys):
 
 
 def _bump(counter, pred):
-    """``counter`` + 1 where ``pred``."""
     if isinstance(pred, bool):
         return counter + 1 if pred else counter
     return prims.select(pred, counter + 1, counter)
 
 
 def _bits(dtype):
-    """Bits of ``dtype``'s elements in a TPU's memory (bool's an int32's)."""
     if dtype == "bool":
         return 32
     if dtype.startswith("float8"):
@@ -179,12 +162,9 @@ def _check_block(label, sizes, shape, dtype):
 
 
 def _padded(ref, shape):
-    """HBM view ``ref`` (a pallas_call operand's) as ``shape``, no smaller:
-    its bytes the same (padded to whole tiles as they are), or an error."""
     from lumen.codegen.devices.tpu.pallas import view
 
     def tiles(s):
-        """Tile counts of ``s``: 128 lanes for the last dim and 8 32-bit sublanes for the one before."""
         if len(s) < 2:
             return list(s[:-1]) + [-(-n // 128) for n in s[-1:]]
         rows = 8 * (32 // _bits(ref.dtype))
@@ -347,7 +327,6 @@ def emit_pipeline(body, *, grid, in_specs, out_specs, labels=None, prefetched=No
     steps = math.prod(grid)
 
     def pipeline(*refs):
-        """Runs the pipeline over the HBM ``refs`` (inputs then outputs)."""
         if len(refs) != len(in_specs) + len(out_specs):
             raise TypeError(f"the pipeline takes {len(in_specs) + len(out_specs)} refs, got {len(refs)}")
         if steps == 0:
@@ -366,7 +345,6 @@ def emit_pipeline(body, *, grid, in_specs, out_specs, labels=None, prefetched=No
             b.copy(b.block(start), window, sem).start()
 
         def step(s, carry):
-            """One grid step: prefetch the next inputs, wait on this step's, run ``body``, write outputs back."""
             index, previous, in_counters, out_counters = carry
             # Inputs count [slots fetched, slots consumed]; outputs [slots written, slots waited on].
             first, last = s == 0, s == steps - 1
@@ -379,7 +357,6 @@ def emit_pipeline(body, *, grid, in_specs, out_specs, labels=None, prefetched=No
 
                 @pl.when(fetch)
                 def _():
-                    """Starts the next step's input copy."""
                     b.copy(b.block(following), window, sem).start()
 
                 c[0] = _bump(c[0], fetch)
@@ -389,14 +366,12 @@ def emit_pipeline(body, *, grid, in_specs, out_specs, labels=None, prefetched=No
 
                 @pl.when(changed)
                 def _():
-                    """Waits for this step's input block."""
                     b.copy(b.block(index), window, sem).wait()
 
             if hand is not None:
 
                 @pl.when(last)
                 def _():
-                    """Starts the copy handed to the next kernel, the pipeline's own all in."""
                     hand()
 
             blocks = [b.view(b.slot(c[1])[0]) for b, c in zip(ins, in_counters)]
@@ -414,7 +389,6 @@ def emit_pipeline(body, *, grid, in_specs, out_specs, labels=None, prefetched=No
 
                 @pl.when(done)
                 def _():
-                    """Starts writing this output block back once the next step leaves it."""
                     b.copy(b.block(index), window, sem, to_hbm=True).start()
 
                 c[0] = _bump(c[0], done)
@@ -423,7 +397,6 @@ def emit_pipeline(body, *, grid, in_specs, out_specs, labels=None, prefetched=No
 
                 @pl.when(written)
                 def _():
-                    """Waits for the previous output block's write-back."""
                     b.copy(b.block(previous), window, sem, to_hbm=True).wait()
 
                 c[1] = _bump(c[1], written)
@@ -440,7 +413,6 @@ def emit_pipeline(body, *, grid, in_specs, out_specs, labels=None, prefetched=No
             [[zero, zero] for _ in outs],
         )
         _, final, _, out_counters = pl.fori_loop(0, steps, step, init)
-        # Wait for the last outstanding output writes.
         for b, c in zip(outs, out_counters):
             window, sem = b.slot(c[1])
             b.copy(b.block(final), window, sem, to_hbm=True).wait()

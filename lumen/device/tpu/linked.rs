@@ -14,19 +14,16 @@ unsafe extern "C" {
     fn lumen_tpu_kind(index: i32, dst: *mut std::ffi::c_char, size: usize) -> i32;
 }
 
-/// Whether the TPU runtime is open.
 pub(crate) fn opened() -> bool {
     unsafe { lumen_tpu_opened() != 0 }
 }
 
-/// The message of the last failed TPU call.
 pub(crate) fn error() -> String {
     unsafe { std::ffi::CStr::from_ptr(lumen_tpu_error()) }
         .to_string_lossy()
         .into_owned()
 }
 
-/// The bytes in use and the memory limit of TPU `index`.
 pub(crate) fn memory(index: usize) -> Result<(usize, usize), String> {
     let (mut in_use, mut limit) = (0, 0);
 
@@ -36,7 +33,6 @@ pub(crate) fn memory(index: usize) -> Result<(usize, usize), String> {
     }
 }
 
-/// PJRT's name for TPU `index`, if it is attached.
 pub(crate) fn kind_of(index: usize) -> Option<&'static str> {
     let mut kind = [0u8; 64];
 
@@ -51,7 +47,6 @@ pub(crate) fn kind_of(index: usize) -> Option<&'static str> {
     Some(Box::leak(kind.to_owned().into_boxed_str()))
 }
 
-/// Device `index`'s allocator, made on first use.
 fn allocator_of(index: usize) -> Arc<crate::allocator::tpu::TpuAllocator> {
     use crate::allocator::tpu::TpuAllocator;
     use std::collections::HashMap;

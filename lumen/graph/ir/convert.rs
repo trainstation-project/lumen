@@ -5,8 +5,6 @@ use pyo3::types::PyDict;
 use crate::graph::{Primitive, TensorType};
 use crate::tensor::python::{dtype_name, parse_dtype, to_scalar};
 
-/// Builds the primitive called `name` from its Python keyword parameters, as `lumen.graph.tracing.prims` passes them.
-/// Parses a collective's `op` parameter: `"sum"`, `"max"` or `"min"`.
 fn reduction(op: &str) -> PyResult<crate::graph::Reduction> {
     use crate::graph::Reduction::*;
 
@@ -190,7 +188,6 @@ pub(crate) fn primitive(name: &str, params: &Bound<'_, PyDict>) -> PyResult<Prim
             exponent_bits: get("exponent_bits")?.extract()?,
             mantissa_bits: get("mantissa_bits")?.extract()?,
         }),
-        // Remaining names are the generic unary and binary elementwise ops.
         other if crate::graph::UnaryOp::of_name(other).is_some() => {
             Unary(crate::graph::UnaryOp::of_name(other).expect("checked"))
         }
@@ -205,7 +202,6 @@ pub(crate) fn primitive(name: &str, params: &Bound<'_, PyDict>) -> PyResult<Prim
     })
 }
 
-/// The primitive's parameters as a Python dict, the inverse of `primitive`; empty for parameterless ones.
 pub(crate) fn params_of<'py>(py: Python<'py>, p: &Primitive) -> PyResult<Bound<'py, PyDict>> {
     use Primitive::*;
     let d = PyDict::new(py);
@@ -370,8 +366,6 @@ pub(crate) fn params_of<'py>(py: Python<'py>, p: &Primitive) -> PyResult<Bound<'
     Ok(d)
 }
 
-/// A node's primitive as a dict of its name, params and text; a fusion also gets its kernel name,
-/// body and (on Metal) generated source under `fusion`.
 pub(crate) fn primitive_dict<'py>(py: Python<'py>, p: &Primitive) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
     d.set_item("primitive", p.name())?;

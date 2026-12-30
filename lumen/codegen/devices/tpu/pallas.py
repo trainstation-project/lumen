@@ -1,5 +1,3 @@
-"""Lowers lumen.kernels.pallas TPU kernels to Mosaic for the Rust TPU runtime, and views into device memory."""
-
 import importlib
 import json
 
@@ -8,53 +6,35 @@ from lumen.kernels.pallas._C import LANES, SUBLANES
 
 
 def lower(module: str, spec: str) -> str:
-    """The Mosaic module of ``module``'s kernel for ``spec`` (JSON)."""
     return importlib.import_module(module).program(json.loads(spec))
 
 
 def lower_source(source: str, device: str) -> str:
-    """The Mosaic module of a generated kernel: ``source`` defines ``program(device)``, traced on the device the
-    JSON ``device`` describes (its ``scalars``, ``host_rows`` (or None), ``buffers`` and ``at``, and any carried
-    window)."""
     scope = {}
     exec(compile(source, "<lumen generated TPU kernel>", "exec"), scope)
     return scope["program"](json.loads(device))
 
 
-# The VMEM window and DMA semaphores the kernel being traced was handed by the kernel before it, if any.
 _CARRIED = []
-
-# The start of the copy the kernel being traced hands the next kernel, until a pipeline claims it (`handing`).
 _HANDING = []
 
 
 def carried():
-    """The ``(window, sems)`` the kernel being traced was handed by the kernel
-    before it (``spec["carry_in"]``: its prefetched operand's double-buffered
-    blocks, the first started), or ``None``."""
     return _CARRIED[-1] if _CARRIED else None
 
 
 def handing(kernel):
-    """The start of the copy the kernel being traced hands the next kernel
-    (``spec["carry_out"]``), for a pipeline to issue once its last step's
-    inputs are in, so it doesn't share HBM with the pipeline's own copies;
-    ``None`` when there is none, it was claimed, or ``kernel`` is inside a
-    loop or branch (where a start might run other than once)."""
+    """Claims the copy handed to the next kernel, or returns None inside a loop/branch where it may not run once."""
     if not _HANDING or _HANDING[-1] is None or not kernel.is_closed():
         return None
     start, _HANDING[-1] = _HANDING[-1], None
     return start
 
 
-# For each row loaded from the kernel being traced's scalars, the buffer it is a row of.
 _BUFFER_OF = []
 
 
 class Rows:
-    """A kernel's scalars, whose first ones (and, prefetching, its last) are rows of its buffers: ``rows[i]`` loads
-    scalar ``i`` and, for a row, records its buffer (``spec["at"]``) for ``view`` to read."""
-
     def __init__(self, ref, at):
         self.ref, self.at = ref, at
 
@@ -65,7 +45,6 @@ class Rows:
         return value
 
     def within(self, start, stop):
-        """Scalars ``start`` to ``stop``, rows of one buffer, to read at a traced index."""
         found = {self.at[i] for i in range(start, stop)}
         if len(found) != 1:
             raise NotImplementedError("rows of several buffers read at a traced index are not supported yet")
@@ -76,8 +55,6 @@ class Rows:
 
 
 class _Within:
-    """Scalars that are rows of buffer ``buffer``, read at any index."""
-
     def __init__(self, ref, buffer):
         self.ref, self.buffer = ref, buffer
 
@@ -88,14 +65,10 @@ class _Within:
 
 
 class Memory:
-    """A kernel's buffers as it reads or writes them (``None`` for one it doesn't write): ``of(row)`` is the buffer
-    ``row`` is a row of."""
-
     def __init__(self, refs):
         self.refs = refs
 
     def of(self, row):
-        """The buffer ``row`` (loaded from ``Rows``) is a row of; a kernel of one buffer reads every row in it."""
         if len(self.refs) == 1:
             ref = self.refs[0]
         elif row.var not in _BUFFER_OF[-1]:
@@ -108,29 +81,15 @@ class Memory:
 
 
 def same_buffer(row, other):
-    """Whether rows ``row`` and ``other`` (loaded from ``Rows``) are of one buffer."""
     return _BUFFER_OF[-1][row.var] == _BUFFER_OF[-1][other.var]
 
 
 def program(kernel, spec, scratch=(), name="kernel") -> str:
-    """``kernel(rows, [host,] memory, result, *scratch)`` traced on the
-    buffers of ``spec`` and lowered to Mosaic: ``rows`` its scalars (``Rows``)
-    and ``memory`` / ``result`` its buffers read and written (``Memory``),
-    which ``view`` reads at a row. With ``spec["carry_out"]``
-    (``window``: the next kernel's operand window ``[2, *block]`` and
-    ``dtype``; ``view``: its operand's shape, read at the last scalar's row;
-    ``block``: its first block's start and size each dimension), the kernel
-    starts that block's copy into slot 0 of a window it hands the next
-    kernel, unwaited, so it streams while this kernel ends and the next
-    starts: in its pipeline's last step (``handing``), else at its end. With
-    ``spec["carry_in"]`` (``window``, ``dtype``), the window it was handed is
-    ``carried()`` while it is traced."""
     into, out = spec.get("carry_in"), spec.get("carry_out")
     host = spec["host_rows"] is not None
     n, written = len(spec["buffers"]), spec["written"]
 
     def traced(scalars, *refs):
-        """Traces ``kernel`` with the window this one was handed, starting the next kernel's first block in it."""
         refs = list(refs)
         at = 1 if host else 0
         hosts = refs[:at]
@@ -150,7 +109,6 @@ def program(kernel, spec, scratch=(), name="kernel") -> str:
             del refs[at : at + 2]
 
             def start():
-                """Starts the next kernel's first block's copy into slot 0 of the window handed on."""
                 source = view(memory, rows[spec["scalars"] - 1], out["view"], out["dtype"])
                 block = tuple(pl.ds(begin, size) for begin, size in out["block"])
                 pl.make_async_copy(source.at[block], window.at[0], sems.at[0]).start()
@@ -170,7 +128,6 @@ def program(kernel, spec, scratch=(), name="kernel") -> str:
             _HANDING.pop()
 
     def window(c):
-        """The carried window's ``(dtype, shape)``."""
         return None if c is None else (c["dtype"], list(c["window"]))
 
     return pl.kernel(
@@ -187,13 +144,10 @@ def program(kernel, spec, scratch=(), name="kernel") -> str:
 
 
 def view(memory, row, shape, dtype):
-    """The ``shape`` of ``dtype`` at ``row`` of ``memory`` (a buffer, or the
-    ``Memory`` holding the one ``row`` is of): a ref of it in place, in its
-    TPU layout (``device::tpu::layout``); a scalar's as a ``(1,)``'s (the
-    same bytes), which a TPU copies (whole rows), read as a scalar."""
     if isinstance(memory, Memory):
         memory = memory.of(row)
     k = memory.kernel
+    # Scalars are stored as (1,) since TPU copies whole rows.
     if tuple(shape) == ():
         return pl.Ref(k, k.view(memory.var, row.var, dtype, [1]), shape=())
     ref = pl.Ref(k, k.view(memory.var, row.var, dtype, list(shape)))

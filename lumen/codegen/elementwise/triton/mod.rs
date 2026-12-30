@@ -1,12 +1,3 @@
-//! Triton elementwise kernels: every output of an elementwise fusion, as the `BODY` of the fixed
-//! `elementwise_kernel` (`kernel.py`); and the fill and copy kernels tensors run on CUDA.
-//!
-//! Triton loop launch configs: the autotuning candidates and default of the elementwise kernels, which the
-//! other kernels looping over a flat range or a row (row, reduction, scan and the in-place updates) launch
-//! with too.
-//!
-//! Autotuning Triton loop kernels: their block configs, for the kernels codegen kept on the steps.
-
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -36,19 +27,10 @@ use crate::plan::{StepBase, TritonStep};
 use crate::runtime::kernel::triton::{Function, Launches, launch};
 use crate::{DType, Scalar, Tensor};
 
-/// Triton elementwise fusions: the fixed `elementwise_kernel` (lumen.codegen.elementwise.triton.kernel) runs
-/// a generated `BODY` over blocks of each grid segment; the body loads and stores through helpers for its
-/// tensors' `layouts` (so `views` goes unread). Its block size is tuned at launch.
 impl ElementwiseCodegen for Triton {
-    /// The `BODY` function's name and Python source.
     type Code = (String, String);
     type Schedule = Tensors;
 
-    /// Generates `BODY(EXTRA, BLOCK, MASK, SEGMENT)`, computing every output of grid segment `SEGMENT` at
-    /// the flat indices `BLOCK`, masked by `MASK`; inputs flagged in `by_value` arrive as scalars. Outputs
-    /// of different element counts are segments of their own (`segments`), in its order: each stores only
-    /// its outputs. The first output is `out` stored through `STORE`; output `k` after it is `out{k}`,
-    /// stored through `STORE{k}`.
     fn elementwise(
         body: &Graph,
         by_value: &[bool],
@@ -113,15 +95,12 @@ impl ElementwiseCodegen for Triton {
     }
 }
 
-/// A fill or copy kernel with its helpers for one layout of its tensors, and the kernels compiled for it.
 struct Utility {
     kernel: Kernel,
     functions: Vec<Function>,
     launches: Launches,
 }
 
-/// The fill or copy kernel `make` builds for the tensors' dtypes, shapes and strides in `layouts`,
-/// made once per layout.
 fn utility(layouts: &[&Tensor], make: impl FnOnce() -> (Kernel, Vec<Function>)) -> Arc<Utility> {
     type Layout = (DType, Vec<usize>, Vec<usize>);
     static UTILITIES: Mutex<Option<HashMap<Vec<Layout>, Arc<Utility>>>> = Mutex::new(None);
@@ -148,7 +127,6 @@ fn utility(layouts: &[&Tensor], make: impl FnOnce() -> (Kernel, Vec<Function>)) 
         .clone()
 }
 
-/// Fills `t` with `value` using a Triton kernel.
 pub(crate) fn fill(t: &Tensor, value: Scalar) -> Result<(), String> {
     let fill = utility(&[t], || {
         let (name, source) = codegen::fill(t.dtype());
@@ -180,7 +158,6 @@ pub(crate) fn fill(t: &Tensor, value: Scalar) -> Result<(), String> {
     )
 }
 
-/// Copies `src` into `dst`, which may have different strides, using a Triton kernel.
 pub(crate) fn copy(dst: &Tensor, src: &Tensor) -> Result<(), String> {
     let copy = utility(&[dst, src], || {
         let mut body = Graph::new();
@@ -221,20 +198,15 @@ pub(crate) fn copy(dst: &Tensor, src: &Tensor) -> Result<(), String> {
     )
 }
 
-/// Block size and warp count for a kernel that loops over a flat range or a row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoopConfig {
-    /// Elements handled per program per iteration.
     pub block_size: usize,
     pub warps: usize,
 }
 
-/// Block sizes swept for looped kernels.
 const BLOCK_SIZES: [usize; 9] = [32, 64, 128, 256, 512, 1024, 2048, 4096, 8192];
-/// Warp counts swept for looped kernels.
 const WARPS: [usize; 4] = [4, 8, 16, 32];
 
-/// Cartesian product of `BLOCK_SIZES` and `WARPS`, block-size major.
 pub(crate) const LOOP_CONFIGS: [LoopConfig; BLOCK_SIZES.len() * WARPS.len()] = {
     let mut configs = [LoopConfig {
         block_size: 0,
@@ -255,11 +227,8 @@ pub(crate) const LOOP_CONFIGS: [LoopConfig; BLOCK_SIZES.len() * WARPS.len()] = {
     configs
 };
 
-/// Index into `LOOP_CONFIGS` used when autotuning is off: block size 1024 with 4 warps.
 pub(crate) const UNTUNED_LOOP: usize = 5 * WARPS.len();
 
-/// Loop configs for a kernel of `lanes`: those whose block covers them, or, when it is wider than
-/// every block (a whole row past 8192), its lanes as the block with each warp count.
 pub(crate) fn loop_configs(lanes: usize) -> Vec<LoopConfig> {
     let fitting: Vec<LoopConfig> = LOOP_CONFIGS
         .into_iter()
@@ -278,8 +247,6 @@ pub(crate) fn loop_configs(lanes: usize) -> Vec<LoopConfig> {
     }
 }
 
-/// The loop config used when autotuning is off: `UNTUNED_LOOP`, its block widened to `lanes` when
-/// they don't fit.
 pub(crate) fn untuned_loop(lanes: usize) -> LoopConfig {
     let config = LOOP_CONFIGS[UNTUNED_LOOP];
 
@@ -290,14 +257,11 @@ pub(crate) fn untuned_loop(lanes: usize) -> LoopConfig {
 }
 
 crate::autotune::python::config_class! {
-    /// `lumen.autotune.TritonLoopConfig`: the block and warps of the Triton backend's loop kernels (elementwise,
-    /// row, reduction and scan kernels).
     PyTritonLoopConfig(LoopConfig) = "TritonLoopConfig" {
         block_size: usize,
         warps: usize,
     }
 
-    /// Every config the autotuner times, or those it times for a kernel of `lanes` (blocks covering them).
     #[staticmethod]
     #[pyo3(signature = (lanes=None))]
     fn candidates(lanes: Option<usize>) -> Vec<Self> {
@@ -311,8 +275,6 @@ crate::autotune::python::config_class! {
     }
 }
 
-/// A Triton loop kernel codegen generated for a step (an elementwise, row, reduction, scan or updates fusion, a
-/// cumsum, a dynamic update slice or a scatter-add), with its helpers generated for the tensors' layouts.
 pub(crate) struct Loop;
 
 impl crate::codegen::kernel::Kernel for Loop {
@@ -320,14 +282,12 @@ impl crate::codegen::kernel::Kernel for Loop {
     type Buffers = StepTensors;
     type Config = LoopConfig;
 
-    /// Loop configs whose block covers the kernel's lanes and splits; none for a scatter-add.
     fn configs(&self, step: &TritonStep) -> Vec<LoopConfig> {
         let Some(kernel) = step.code.as_ref() else {
             return Vec::new();
         };
 
-        // Timed on zeroed indices, every update would add into one position, measuring contention on it
-        // rather than the kernels: a scatter-add's launch with the configs in its config.rs.
+        // Scatter-add timings on zeroed indices would measure contention, not kernel throughput.
         if let Some(Template::ScatterAdd { .. }) = kernel.template {
             return Vec::new();
         }
@@ -335,9 +295,6 @@ impl crate::codegen::kernel::Kernel for Loop {
         loop_configs(kernel.lanes.max(kernel.splits.next_power_of_two()))
     }
 
-    /// Launches the step's loop kernel with `config` (the untuned one for its lanes when `None`), its helpers
-    /// generated for the tensors' layouts and kept in the step's memo; a split reduction launches a second kernel
-    /// combining the partials.
     fn run(
         &self,
         step: &TritonStep,
@@ -452,8 +409,7 @@ impl crate::codegen::kernel::Kernel for Loop {
         let options = TensorOptions::new().dtype(dtype).device(out.device());
         let want = n * kernel.splits;
 
-        // The plan reserves these in its workspace (`scratch_bytes`), so a compiled step allocates nothing.
-        // A step planned without scratch still allocates, which only costs it the `cudaFree` it then does.
+        // Use workspace scratch to avoid per-launch cudaFree sync inside autotuning windows.
         let partials = match scratch {
             Some(s) if s.numel() >= want * dtype.size_of() => s.view_bytes(0, dtype, &[want]),
             _ => unsafe { Tensor::empty(&[want], options) },
@@ -483,10 +439,6 @@ impl crate::codegen::kernel::Kernel for Loop {
     }
 }
 
-/// Bytes of partials a split reduction writes: the grid its first pass launches over, times the splits, in
-/// the reduced dtype; zero when the step does not split. The plan reserves these in its workspace and `run`
-/// takes them from there, so a compiled step allocates nothing: a `cudaFree` on every launch synchronizes the
-/// device, and one inside an autotuning timing window would stall behind that window's own held queue.
 pub(crate) fn scratch_bytes(p: &Primitive, output: &TensorType) -> usize {
     let Primitive::Fusion { body, .. } = p else {
         return 0;
@@ -517,15 +469,11 @@ pub(crate) fn scratch_bytes(p: &Primitive, output: &TensorType) -> usize {
     n * splits * body.type_of(root.output).dtype.size_of()
 }
 
-/// A loop step's generated helpers for its tensors' layouts, and the kernels compiled for them.
 struct Helpers {
-    /// The loads of its tensor inputs, then the stores of its outputs; a templated step's `BODY` instead.
     functions: Vec<Function>,
     launches: Launches,
 }
 
-/// A loop step's helpers for its tensors' layouts: the loads of its tensor inputs, the stores of `out`
-/// and `outs`, or a templated step's `BODY`.
 fn loop_helpers(
     step: &StepBase,
     kernel: &Kernel,

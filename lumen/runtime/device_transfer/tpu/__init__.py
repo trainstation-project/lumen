@@ -1,5 +1,3 @@
-"""Pallas programs that DMA host-staged rows into a TPU tensor, or a TPU tensor's rows into another's."""
-
 from lumen.codegen.devices.tpu import pallas
 from lumen.kernels import pallas as pl
 
@@ -11,7 +9,6 @@ def program(spec):
         n = spec["device_rows"]
 
         def kernel(rows, memory, result, sem):
-            """DMAs `n` rows from row `rows[0]` to row `rows[1]`."""
             src, dst = rows[0], rows[1]
             pl.async_copy(memory.of(src).at[pl.ds(src, n)], result.of(dst).at[pl.ds(dst, n)], sem).wait()
 

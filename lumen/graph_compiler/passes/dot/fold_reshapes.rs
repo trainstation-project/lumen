@@ -1,37 +1,14 @@
-//! `FoldDotReshapes` (pass name `fold_dot_reshapes`) lets a matmul read a rank-3+ activation directly
-//! instead of through a reshape that flattens it to a matrix. It runs after `linear_cross_entropy` and
-//! just before the matched `Simplify`.
-//!
-//! ## Rewrite
-//!
-//! It matches `dot(reshape(x), w)` where:
-//!
-//! - the dot is unbatched and contracts dimension 1 of a 2-D lhs;
-//! - the lhs is made by a `Reshape` of `x`, `x` has rank above 2, and `x`'s last dimension equals the lhs's
-//!   last dimension (the reshape only merges leading dimensions).
-//!
-//! It emits `reshape(dot(x, w))`: the new dot contracts `x`'s last dimension, keeps the original rhs
-//! contracting/batch dims and the accumulation and output dtypes, and the reshape restores the original
-//! 2-D output shape. The pass copies the old reshape node as it is and does not remove it.
-//!
-//! Nodes it doesn't rewrite are copied with their labels and origins.
-//!
-//! Devices: TPU runs it, always: its matmul kernel takes the folded dots.
 use crate::graph::{Graph, Primitive, Var};
 use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
-/// Compiler pass running [`fold_dot_reshapes`].
 pub(crate) struct FoldDotReshapes;
 
 impl<D> CompilerPass<DeviceModule<'_, D>> for FoldDotReshapes {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "fold_dot_reshapes"
     }
 
-    /// Rewrites `dot(reshape(x), w)`, where the reshape flattens `x`'s leading dims to a matrix with the
-    /// same last dim, into `reshape(dot(x, w))` so the dot reads `x` directly.
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
         let graph = m.graph();
 

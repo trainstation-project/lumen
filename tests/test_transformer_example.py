@@ -1,5 +1,3 @@
-"""End-to-end tests of a small bfloat16 transformer against a NumPy reference and across backends."""
-
 import numpy as np
 import pytest
 from helpers import CPU, MPS, TRITON_CUDA, meta
@@ -13,20 +11,15 @@ BATCH, PASSES, LR = 8, 3, 3e-3
 
 
 class Embedding(lumen.nn.Module):
-    """Token embeddings plus learned positions, flattened to `[batch * seq, dim]` rows."""
-
     tokens: lumen.Tensor
     positions: lumen.Tensor
 
     def __call__(self, ids):
-        """Embeds `[batch, seq]` token ids into `[batch * seq, dim]` float32 rows."""
         batch, seq = ids.shape
         return (self.tokens[ids] + self.positions).reshape(batch * seq, self.tokens.shape[1])
 
 
 class Attention(lumen.nn.Module):
-    """Causal multi-head self-attention with bfloat16 projections; `norm` is the pre-attention RMSNorm scale."""
-
     norm: lumen.Tensor
     wq: lumen.Tensor
     wk: lumen.Tensor
@@ -34,7 +27,6 @@ class Attention(lumen.nn.Module):
     wo: lumen.Tensor
 
     def __call__(self, x, batch):
-        """Attends `[tokens, dim]` bfloat16 rows split into `batch` sequences; returns bfloat16 rows."""
         tokens, dim = x.shape
         q, k, v = (
             F.matmul(x.bfloat16(), w.t().bfloat16(), accum_dtype="float32", output_dtype="bfloat16").reshape(
@@ -47,26 +39,20 @@ class Attention(lumen.nn.Module):
 
 
 class MLP(lumen.nn.Module):
-    """ReLU feed-forward layer with bfloat16 matmuls; `norm` is the pre-MLP RMSNorm scale."""
-
     norm: lumen.Tensor
     w1: lumen.Tensor
     w2: lumen.Tensor
 
     def __call__(self, x):
-        """Applies `w2(relu(w1(x)))` to bfloat16 rows."""
         h = F.relu(F.matmul(x, self.w1.t().bfloat16(), "float32", "bfloat16"))
         return F.matmul(h, self.w2.t().bfloat16(), "float32", "bfloat16")
 
 
 class Block(lumen.nn.Module):
-    """Pre-norm transformer block: attention then MLP, each with a residual."""
-
     attn: Attention
     mlp: MLP
 
     def __call__(self, x, batch):
-        """Runs both sublayers on `[tokens, dim]` rows of `batch` sequences."""
         r = x
         x = F.rms_norm(x.float(), x.size(-1), self.attn.norm).bfloat16()
         x = r.bfloat16() + self.attn(x, batch)
@@ -76,15 +62,12 @@ class Block(lumen.nn.Module):
 
 
 class Transformer(lumen.nn.Module):
-    """Embedding, `LAYERS` blocks, final RMSNorm and a float32 vocabulary head."""
-
     embed: Embedding
     layers: list
     norm: lumen.Tensor
     head: lumen.Tensor
 
     def __call__(self, ids):
-        """Returns `[batch * seq, VOCAB]` float32 logits for `[batch, seq]` ids."""
         h = self.embed(ids)
         for layer in self.layers:
             h = layer(h, ids.shape[0])
@@ -93,13 +76,10 @@ class Transformer(lumen.nn.Module):
 
 
 def cross_entropy(logits, targets):
-    """Mean cross entropy of `logits` rows against the flattened `targets`."""
     return F.mean(F.cross_entropy(logits, targets.reshape(-1)))
 
 
 class AdamW(lumen.nn.Module):
-    """``examples/optim.py``'s AdamW."""
-
     params: list
     m: list
     v: list
@@ -110,7 +90,6 @@ class AdamW(lumen.nn.Module):
     weight_decay: float
 
     def __init__(self, params, lr=1e-3, betas=(0.9, 0.999), eps=1e-8, weight_decay=1e-2, m=None, v=None, t=0):
-        """Optimizer over `params`; `m`, `v` default to meta float32 moments placed on first use."""
         params = list(params)
         fields = dict(
             params=params,
@@ -126,12 +105,10 @@ class AdamW(lumen.nn.Module):
             object.__setattr__(self, name, value)
 
     def zero_grad(self):
-        """Clears every parameter's gradient."""
         for p in self.params:
             p.grad = None
 
     def step(self):
-        """Applies one bias-corrected AdamW update in float32 and writes it back in each parameter's dtype."""
         b1, b2 = self.betas
         self.t = self.t + 1
         c1 = 1.0 / (1.0 - F.exp(self.t * F.log(b1)))
@@ -147,7 +124,6 @@ class AdamW(lumen.nn.Module):
 
 
 def train_step(model, opt, x, y):
-    """Accumulates `PASSES` backward passes, applies one optimizer step and returns the last loss."""
     opt.zero_grad()
     for _ in range(PASSES):
         loss = cross_entropy(model(x), y)
@@ -157,12 +133,10 @@ def train_step(model, opt, x, y):
 
 
 def predict(model, x):
-    """Returns the model's logits for `x`."""
     return model(x)
 
 
 def _model():
-    """The test transformer with meta weights."""
     return Transformer(
         embed=Embedding(meta(VOCAB, DIM), meta(SEQ, DIM)),
         layers=[
@@ -178,7 +152,6 @@ def _model():
 
 
 def _weights(model, seed=0):
-    """Random values for each of ``model``'s weights (norm scales near one)."""
     rng = np.random.default_rng(seed)
     values = {}
     for name, w in model.named_parameters():
@@ -191,15 +164,10 @@ def _weights(model, seed=0):
 
 
 def _ids(seed=1):
-    """Seeded `[BATCH, SEQ]` int64 token ids."""
     return np.random.default_rng(seed).integers(0, VOCAB, (BATCH, SEQ)).astype(np.int64)
 
 
 def _compiled(fn, device, *args):
-    """``fn`` compiled for ``device``, compiled (and its modules' weights
-    placed) by a call on ``args``: traced with lumen's precision warning
-    (a matmul's bfloat16 result, accumulated in float32, cast back to
-    float32: the model's residual reads it so, as the example's does)."""
     try:
         f = lumen.compile(fn, device=device)
         with pytest.warns(UserWarning, match="the rounding loses precision"):
@@ -210,30 +178,21 @@ def _compiled(fn, device, *args):
 
 
 def _bf16(a):
-    """``a`` (float32) rounded to bfloat16 (nearest, ties to even), as
-    float32."""
     bits = np.asarray(a, np.float32).view(np.uint32)
     # Round to nearest even on the upper 16 bits: add 0x7FFF plus the lowest kept bit, then truncate.
     return ((bits + 0x7FFF + ((bits >> 16) & 1)) & 0xFFFF0000).astype(np.uint32).view(np.float32)
 
 
 def _rms_norm(x, w):
-    """NumPy RMSNorm of `x`'s rows scaled by `w`, with lumen's float32-epsilon default."""
     eps = 2.0**-23
     return x / np.sqrt(np.mean(x * x, -1, keepdims=True) + eps) * w
 
 
 def _matmul(x, w, out=_bf16):
-    """``x @ w.t()`` of bfloat16 operands, accumulated wider (here in
-    float64), its result rounded by ``out``."""
     return out((_bf16(x).astype(np.float64) @ _bf16(w).T.astype(np.float64)).astype(np.float32))
 
 
 def _attention(q, k, v):
-    """Causal attention of ``[B, S, D]`` bfloat16 values over ``HEADS``
-    heads: the scores and softmax wider, the probabilities rounded to
-    bfloat16 before they multiply ``v`` (as ``F.flash_attention`` is
-    traced)."""
     b, s, d = q.shape
     h = d // HEADS
     split = lambda t: t.reshape(b, s, HEADS, h).transpose(0, 2, 1, 3).astype(np.float64)  # noqa: E731
@@ -247,7 +206,6 @@ def _attention(q, k, v):
 
 
 def _logits(w, ids):
-    """:class:`Transformer` in NumPy: ``w`` its weights by name."""
     b, s = ids.shape
     x = (w["embed.tokens"][ids] + w["embed.positions"]).reshape(b * s, -1)
     for layer in range(LAYERS):
@@ -266,9 +224,6 @@ def _logits(w, ids):
 
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA], indirect=True)
 def test_transformer_forward_matches_numpy(device):
-    """The logits are the NumPy model's, to bfloat16's precision (the
-    matmuls' and attention's accumulation orders differ); the predictions
-    the same wherever two logits are not within that."""
     model = _model()
     f = _compiled(predict, device, model, meta(BATCH, SEQ, dtype="int64"))
     weights = _weights(model)
@@ -287,22 +242,6 @@ def test_transformer_forward_matches_numpy(device):
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("chunks", [0, 4, 32])
 def test_transformer_train_step_matches_cpu(device, chunks):
-    """One training step (``PASSES`` accumulated backward passes, then
-    AdamW) on MPS and on lumen's CPU backend, its cross entropy's gradient
-    whole or a chunk of rows at a time
-    (``fused_linear_cross_entropy_num_chunks``: 4 chunks of 64 of the 256
-    rows, or 32 of 8, each chunk's logits computed once on MPS, recomputed
-    on the CPU, as traced): the same loss; the same
-    gradients (AdamW's first moments, ``(1 - beta1) * g`` after one step)
-    and second moments, to bfloat16's precision; the same new weights where
-    a gradient is clearly not zero, and within twice the update's size
-    where it is so near zero that the two round it to opposite signs
-    (AdamW's first step is about ``lr * sign(g)``).
-
-    bfloat16's precision, measured: each backend's gradients are 2-2.5%
-    (median, by norm; at most 4.6%) from the same step in float32, and the
-    two 2% (at most 3.4%) from each other: rounded at different places (a
-    fused kernel's, flash attention's), not wrongly."""
     results = {}
     with lumen.config.compiler.patch(fused_linear_cross_entropy_num_chunks=chunks):
         for on in ("cpu", device):
@@ -334,16 +273,9 @@ def test_transformer_train_step_matches_cpu(device, chunks):
 
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA], indirect=True)
 def test_transformer_optimizer_scalars_update(device):
-    """The optimizer's scalars across training steps: its step count ``t``
-    (an int field, ``self.t = self.t + 1`` in the step) is written back
-    after each step as an int, computed on the host (no read back from the
-    device); its learning rate (a float field) is a runtime scalar, so
-    setting it between steps runs the same plan (no trace again), with the
-    new value: at 0, the weights stay where they are."""
     traces = []
 
     def step(model, opt, x, y):
-        """Counts each trace of the training step before running it."""
         traces.append(1)
         return train_step(model, opt, x, y)
 

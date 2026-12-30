@@ -1,6 +1,6 @@
 use super::*;
 
-/// A module argument's walked structure: a tuple hashed once, since a cached walk is keyed into plans on every call.
+/// Tuple hashed once for plan cache lookups.
 #[pyclass(name = "_Structure", module = "lumen.graph.tracing._C", frozen)]
 pub(crate) struct Structure {
     tuple: Py<PyTuple>,
@@ -57,7 +57,6 @@ pub(super) fn _field_names<'py>(cls: Any<'py>) -> PyResult<Any<'py>> {
     Ok(names)
 }
 
-/// One pass over `args` (`_C.Walker.walk`): their structure, each scalar's `(slot, value)` and the modules' weights.
 pub(super) fn walk<'py>(py: Python<'py>, args: &[Any<'py>]) -> PyResult<Bound<'py, PyTuple>> {
     static WALKER: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 
@@ -84,8 +83,6 @@ pub(super) fn walk<'py>(py: Python<'py>, args: &[Any<'py>]) -> PyResult<Bound<'p
         .map_err(Into::into)
 }
 
-/// What a plan for walked arguments depends on: their `structure` and each scalar's type when `runtime`, else its
-/// value.
 pub(super) fn keyed<'py>(
     structure: &Any<'py>,
     slots: &Any<'py>,

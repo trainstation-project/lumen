@@ -5,12 +5,8 @@ pub mod mps;
 pub(crate) mod python;
 pub mod register;
 
-/// Widest vector load or store a launcher is offered, in bytes.
 const MAX_VECTOR_BYTES: usize = 16;
 
-/// Returns the largest vector width in elements, at most `MAX_VECTOR_BYTES`, that a kernel can use on a tensor:
-/// dim 0 must be unit-stride with a size divisible by it, every other stride divisible by it, and `address`
-/// aligned to it.
 pub(crate) fn vector_size(
     shape: &[usize],
     strides: &[usize],

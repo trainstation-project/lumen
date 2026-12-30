@@ -1,44 +1,3 @@
-//! TPU's dot fusion: `tpu::FuseDots` (pass name `fuse_dots`) replaces a matmul and the work around it with
-//! one `dot_general` fusion that the TPU matmul kernel runs. It runs after `diamonds` and before
-//! `place_concats` and the general `fusion` pass, which then handles what is left.
-//!
-//! ## What one dot fusion absorbs
-//!
-//! For each `DotGeneral`, the planner (`fused`) collects:
-//!
-//! - Splitting slices: when the dot is no graph output and is read only by `Slice`s that tile one of its
-//!   last two axes end to end, each keeping the other axes whole, with bounds on `LANES` boundaries. The
-//!   slices are rebuilt inside the body.
-//! - A stacked lhs: when the lhs is a `Concatenate` along one of its last two axes of lane-aligned parts,
-//!   read only by dots as their lhs, not a graph output, and not an in-place concatenation (checked with
-//!   `place_concats::in_place_concats` and `place_concats::tpu::slot_writes`). The fusion reads the concat's parts.
-//! - Elementwise epilogues, only with `contraction_epilogues`: later elementwise readers of the dot (or of a
-//!   slice, or of an earlier epilogue), and pair swaps within a block of `LANES` lanes, claimed greedily in node
-//!   order. Each must have its part's shape; its
-//!   other operands must be constants (rebuilt in the body), scalar broadcasts, or scalar or same-shape
-//!   values computed before the dot. Epilogues may combine several slices only when those are at most 4
-//!   equal-width slices along the last axis; otherwise a non-scalar extra operand serves one slice only.
-//! - Operand casts: a `float32` value cast to `bfloat16` that only dots read, when `FusesDots::cast_in_prologue` (the
-//!   device's cost model) says each reading dot casting the blocks it fetches beats a cast kernel of its own. The
-//!   fusion reads the `float32` value; the cast is the body's first node (and leads its label), and the standalone
-//!   cast goes.
-//! - Heads moved into place, only with `contraction_epilogues`: the reshapes and transposes reading a fusion value of
-//!   shape `[.., s, h * w]`, its other dims of one (`w` dividing `LANES`), when each of their values read outside is heads-major (`[.., h, s,
-//!   w]`: attention's operands) or is written into a cache by a `dynamic_update_slice` at `[0, 0, pos, 0]`, the cache
-//!   and `pos` computed before the dot. The GEMM writes each head's columns as rows of their own (`Heads`).
-//!
-//! A dot with nothing to absorb, or whose members are not read outside the fusion, stays as it is.
-//!
-//! ## Output
-//!
-//! Each planned dot becomes a `dot_general` fusion whose outputs are the member values read outside it, in
-//! variable order; the first is the fusion's value and the rest are read through `FusionOutput` nodes. Its
-//! inputs are the dot's operands (or the stacked concat's parts) followed by the epilogues' extra operands.
-//! Its label is the dot's label, prefixed `Nx` when an unlabelled dot stands for N slices or N stacked parts, after its
-//! prologue casts' labels and followed by the absorbed nodes' labels.
-//!
-//! Devices: it runs, always, on each device implementing `FusesDots` (its vector lanes and which
-//! producers write a concatenation's slots): TPU.
 use crate::DType;
 use crate::graph::{FUSION_SEPARATOR, Graph, Node, Primitive, TensorType, Var, intern};
 use crate::graph_compiler::device::DeviceModule;
@@ -48,12 +7,8 @@ use crate::graph_compiler::passes::place_concats::in_place_concats;
 use crate::tensor::contiguous_strides;
 use std::collections::HashMap;
 
-/// Most equal-width slices of one dot an epilogue may combine.
 const MAX_TOGETHER: usize = 4;
 
-/// Splits a dot read only by slices that tile it along one of its last two axes.
-///
-/// Returns the axis and each slice's `(width, value)` in order; slice bounds must be lane-aligned.
 fn split<D: FusesDots>(graph: &Graph, dot: &Node) -> Option<(usize, Vec<(usize, Var)>)> {
     if graph.outputs().contains(&dot.output) {
         return None;
@@ -80,7 +35,6 @@ fn split<D: FusesDots>(graph: &Graph, dot: &Node) -> Option<(usize, Vec<(usize, 
                 return None;
             };
 
-            // Each slice must keep every other axis whole.
             let whole = (0..shape.len())
                 .filter(|&d| d != axis)
                 .all(|d| start_indices[d] == 0 && limit_indices[d] == shape[d]);
@@ -114,10 +68,6 @@ fn split<D: FusesDots>(graph: &Graph, dot: &Node) -> Option<(usize, Vec<(usize, 
     along(shape.len() - 1).or_else(|| along(shape.len() - 2))
 }
 
-/// Returns the concatenation producing `dot`'s lhs when it can be built inside the dot's fusion.
-///
-/// The concat must feed only dots as their lhs, not be placed in place (`placed`, the graph's in-place
-/// concatenations), and join lane-aligned parts along one of the lhs's last two axes.
 fn stacked<D: FusesDots>(
     graph: &Graph,
     producer: &[Option<usize>],
@@ -154,38 +104,21 @@ fn stacked<D: FusesDots>(
     fits.then_some(k)
 }
 
-/// What one dot fusion absorbs.
 struct Fused {
-    /// Split axis and `(width, value)` of each slice, as returned by `split`.
     parts: Option<(usize, Vec<(usize, Var)>)>,
-    /// Concat node stacking the lhs, built inside the fusion.
     stack: Option<usize>,
-    /// Sorted nodes rebuilt in the body: epilogues and the constants they read.
     inside: Vec<usize>,
-    /// Values the epilogues read from outside, passed after the dot's operands.
     extras: Vec<Var>,
-    /// Member values read outside the fusion, in variable order.
     outputs: Vec<Var>,
-    /// Per operand, the cast node it is when the fusion casts in its prologue (reading the cast's operand).
     casts: [Option<usize>; 2],
 }
 
-/// A part's heads moved into place by the GEMM's epilogue: the reshapes and transposes reading a value of shape `[.., s,
-/// h * w]` (its other dims of one) the fusion computes (its chain), each value of theirs read outside the chain being heads-major (`[.., h, s,
-/// w]`, the GEMM writing each head's columns as rows of their own) or written into a cache by an update.
 struct Heads {
-    /// The chain's reshape and transpose nodes.
     nodes: Vec<usize>,
-    /// The `dynamic_update_slice` nodes writing chain values into caches.
     updates: Vec<usize>,
-    /// The constant zero starts' nodes the updates read.
     constants: Vec<usize>,
 }
 
-/// Whether `dims` (per-dim `(stride, divisor)` of a value of `shape`, over a `[.., s, n]` value's elements) lays the
-/// value out by heads `w` wide, as the GEMM writes them: heads-major (its last two dims the rows `s` and the head's `w`
-/// columns, every other dim of one element or the heads, `n / w` of them), or, for one row (`s` 1), the heads as the
-/// rows of one matrix (its last two dims the heads and their columns, every other of one element).
 fn heads_major(shape: &[usize], dims: &[(usize, usize)], s: usize, n: usize, w: usize) -> bool {
     let rank = shape.len();
 
@@ -208,9 +141,6 @@ fn heads_major(shape: &[usize], dims: &[(usize, usize)], s: usize, n: usize, w: 
     columns && (major || matrix)
 }
 
-/// The update node `u` makes when it writes chain value `x` (heads-major `[b, h, s, w]`) into a cache as the GEMM's
-/// epilogue can: `dynamic_update_slice(cache, x, 0, 0, pos, 0)`, the cache `[b, h, rows, w]` and the scalar `pos`
-/// computed before the dot (`before`); returns the constant zero starts' nodes.
 fn update(
     graph: &Graph,
     producer: &[Option<usize>],
@@ -231,7 +161,6 @@ fn update(
 
     let (cache, pos) = (node.inputs[0], node.inputs[4]);
 
-    // The starts but the rows' are constant zeros, rebuilt in the body.
     let mut constants = Vec::new();
 
     for &v in [node.inputs[2], node.inputs[3], node.inputs[5]].iter() {
@@ -254,8 +183,6 @@ fn update(
     fits.then_some(constants)
 }
 
-/// The heads chain (see `Heads`) reading fusion value `v`, when every value of it read outside is heads-major or
-/// updates a cache; `w` the head width, dividing `LANES`.
 fn heads<D: FusesDots>(
     graph: &Graph,
     producer: &[Option<usize>],
@@ -285,7 +212,6 @@ fn heads<D: FusesDots>(
             )
     };
 
-    // The chain's values with their layout over `v`'s elements, walked forward from `v`.
     let mut dims: HashMap<Var, Vec<(usize, usize)>> = HashMap::new();
     dims.insert(
         v,
@@ -321,7 +247,6 @@ fn heads<D: FusesDots>(
         }
     }
 
-    // The head width: the last dim of the chain's values read outside it.
     let (mut updates, mut constants, mut w) = (Vec::new(), Vec::new(), None);
 
     for &k in &chain {
@@ -370,7 +295,6 @@ fn heads<D: FusesDots>(
     })
 }
 
-/// Plans a fusion for every dot worth fusing, indexed by the dot's node.
 fn fused<D: FusesDots>(graph: &Graph, epilogues: bool) -> Vec<Option<Fused>> {
     let nodes = graph.nodes();
     let n = graph.types.len();
@@ -382,7 +306,7 @@ fn fused<D: FusesDots>(graph: &Graph, epilogues: bool) -> Vec<Option<Fused>> {
         node.inputs.iter().for_each(|&v| users[v].push(i));
     }
 
-    // Concatenations placed in place, which their producers write rather than a dot's fusion building them.
+    // Skip in-place concats; their producers write the slots directly.
     let placed = in_place_concats(
         graph,
         |c, k, p, _| D::slot_writes(graph, c, k, p),
@@ -392,7 +316,6 @@ fn fused<D: FusesDots>(graph: &Graph, epilogues: bool) -> Vec<Option<Fused>> {
     let mut claimed = vec![false; nodes.len()];
     let mut found: Vec<Option<Fused>> = (0..nodes.len()).map(|_| None).collect();
 
-    // Casts every reader of which (a dot reading it once) casts in its prologue, as the device's cost model prefers.
     let prologue: Vec<bool> = nodes
         .iter()
         .map(|cast| {
@@ -438,7 +361,6 @@ fn fused<D: FusesDots>(graph: &Graph, epilogues: bool) -> Vec<Option<Fused>> {
         let parts = split::<D>(graph, dot);
         let stack = stacked::<D>(graph, &producer, &users, &placed, dot);
 
-        // Values computed by the fusion, keyed to the slice (part) they derive from.
         let mut member: HashMap<Var, usize> = match &parts {
             Some((_, parts)) => parts
                 .iter()
@@ -463,10 +385,9 @@ fn fused<D: FusesDots>(graph: &Graph, epilogues: bool) -> Vec<Option<Fused>> {
         let (mut inside, mut extras, mut absorbed) = (Vec::new(), Vec::new(), Vec::new());
         let mut read_by: HashMap<Var, usize> = HashMap::new();
 
-        // A pair swap whose partners share a block of lanes (twice its distance dividing them) runs in the epilogue too.
+        // Pair swaps within a lane block (2 * distance divides lanes) run in the epilogue.
         let swaps = |p: &Primitive| matches!(p, Primitive::SwapPairs { distance } if D::lanes().is_multiple_of(2 * distance));
 
-        // Claim later elementwise readers of fusion values as epilogues, greedily in node order.
         for (u, un) in nodes.iter().enumerate().skip(d + 1) {
             if !epilogues || claimed[u] || !(elementwise(&un.primitive) || swaps(&un.primitive)) {
                 continue;
@@ -494,8 +415,6 @@ fn fused<D: FusesDots>(graph: &Graph, epilogues: bool) -> Vec<Option<Fused>> {
                 continue;
             }
 
-            // Every other operand must be a constant, a scalar broadcast, or a scalar or same-shape value
-            // computed before the dot; constants are rebuilt inside the body.
             let (mut constants, mut operands) = (Vec::new(), Vec::new());
 
             let fits = un
@@ -542,7 +461,7 @@ fn fused<D: FusesDots>(graph: &Graph, epilogues: bool) -> Vec<Option<Fused>> {
                 }
             }
 
-            // Unless parts are fused together, a non-scalar operand may serve only one part.
+            // Non-scalar extra operands may only serve one part unless parts are fused together.
             let shared = operands.iter().any(|v| {
                 !together
                     && !graph.type_of(*v).shape.is_empty()
@@ -574,8 +493,6 @@ fn fused<D: FusesDots>(graph: &Graph, epilogues: bool) -> Vec<Option<Fused>> {
             }
         }
 
-        // A part's heads moved into place: its value split into heads and put heads first, as attention reads them and
-        // caches hold them.
         let mut values: Vec<Var> = member.keys().copied().collect();
         values.sort_unstable();
 
@@ -609,8 +526,7 @@ fn fused<D: FusesDots>(graph: &Graph, epilogues: bool) -> Vec<Option<Fused>> {
             }
         }
 
-        // Each operand a prologue cast makes is cast in the fusion, read as the cast's operand; not one an earlier dot's
-        // fusion claimed as its epilogue (writing the cast's narrow value is cheaper still).
+        // Skip casts already claimed as an earlier dot's epilogue (writing narrow is cheaper).
         let casts = [0, 1].map(|k| {
             producer[dot.inputs[k]]
                 .filter(|&c| prologue[c] && !claimed[c] && !(k == 0 && stack.is_some()))
@@ -651,12 +567,8 @@ fn fused<D: FusesDots>(graph: &Graph, epilogues: bool) -> Vec<Option<Fused>> {
     found
 }
 
-/// A backend fusing matmuls with their slices, stacked lhs and epilogues (TPU's): the `fuse_dots`
-/// pass, with its vector lanes and which producers write a concatenation's slots.
 pub(crate) trait FusesDots {
-    /// Lanes a vector holds: stacked and split parts are whole multiples of it.
     fn lanes() -> usize;
-    /// Whether `producer` can write operand `k` of `concat` into its slot.
     fn slot_writes(
         graph: &crate::graph::Graph,
         concat: &crate::graph::Node,
@@ -664,8 +576,6 @@ pub(crate) trait FusesDots {
         producer: &crate::graph::Node,
     ) -> bool;
 
-    /// Whether the dots reading a cast to `operand` of a value stored as `stored` (each a dot, its operand types and
-    /// the operand it reads the cast as) should cast the blocks they fetch rather than read a cast kernel's result.
     fn cast_in_prologue(
         operand: &TensorType,
         stored: DType,
@@ -673,16 +583,13 @@ pub(crate) trait FusesDots {
     ) -> bool;
 }
 
-/// Fuses dots with their splitting slices, stacked lhs and, when enabled, elementwise epilogues.
 pub(crate) struct FuseDots;
 
 impl<D: FusesDots> CompilerPass<DeviceModule<'_, D>> for FuseDots {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "fuse_dots"
     }
 
-    /// Rewrites `graph` with each planned dot replaced by a `dot_general` fusion.
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
         let graph = &m.graph;
         let epilogues = m.options.config.contraction_epilogues;
@@ -696,11 +603,9 @@ impl<D: FusesDots> CompilerPass<DeviceModule<'_, D>> for FuseDots {
             map[v] = out.input(graph.type_of(v).clone());
         }
 
-        // Stacking concats and absorbed epilogues are emitted inside their fusion; constants stay, as
-        // other nodes may still read them.
+        // Keep constants outside skipped; other nodes may still read them.
         let mut skipped = vec![false; nodes.len()];
 
-        // A prologue cast goes when every reader casts it in its fusion.
         for (c, cast) in nodes.iter().enumerate() {
             let taken = |d: usize| {
                 found[d]
@@ -759,8 +664,6 @@ impl<D: FusesDots> CompilerPass<DeviceModule<'_, D>> for FuseDots {
             let mut body = Graph::new();
             let mut within: HashMap<Var, Var> = HashMap::new();
 
-            // With a stacked lhs the fusion reads the concat's parts instead of the concat itself; a prologue cast's
-            // operand instead of the cast.
             let operand = |k: usize| match f.casts[k] {
                 Some(c) => nodes[c].inputs[0],
                 None => node.inputs[k],
@@ -806,7 +709,6 @@ impl<D: FusesDots> CompilerPass<DeviceModule<'_, D>> for FuseDots {
 
             within.insert(node.output, dot);
 
-            // Rebuild the split slices inside the body and skip the originals when they come up.
             if let Some((axis, parts)) = &f.parts {
                 let shape = body.type_of(dot).shape.clone();
                 let mut start = 0;
@@ -846,7 +748,6 @@ impl<D: FusesDots> CompilerPass<DeviceModule<'_, D>> for FuseDots {
             let outputs: Vec<Var> = f.outputs.iter().map(|v| within[v]).collect();
             body.set_outputs(&outputs).expect("the body's values");
 
-            // Count of merged dots, for the `Nx` label prefix.
             let members = match (&f.parts, f.stack) {
                 (Some((_, parts)), _) => parts.len(),
                 (None, Some(k)) => nodes[k].inputs.len(),

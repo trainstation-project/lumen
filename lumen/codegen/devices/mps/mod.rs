@@ -1,10 +1,3 @@
-//! What the Metal code generators share: the backend type, thread arguments, source formatting and
-//! naming, buffer parameters, types, functors and constants.
-//!
-//! MPS codegen: once the plan is laid out, generates Metal source for every requested kernel and gives each
-//! fusion step its kernel name; and the kernel shape (GEMV row, GEMM, row reduction, reduction, transpose or
-//! elementwise) each fused body lowers to.
-
 use crate::DType;
 use crate::Scalar;
 use crate::codegen::attention::AttentionCodegen;
@@ -35,17 +28,14 @@ use std::fmt::Write;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-/// The Metal code generator.
 pub(crate) struct Mps;
 
-/// Threadgroup, thread, simdgroup and lane position parameters shared by generated kernels.
 pub(crate) const THREAD_ARGS: &str = indoc! {"
     uint3 group [[threadgroup_position_in_grid]],
     uint3 tid [[thread_position_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]"};
 
-/// Re-indents generated Metal source by bracket nesting so emitted kernels read cleanly.
 pub(crate) fn formatted(source: &str) -> String {
     let mut out = String::new();
     let mut open: Vec<(char, usize)> = Vec::new();
@@ -112,8 +102,6 @@ pub(crate) fn formatted(source: &str) -> String {
     out
 }
 
-/// Prepends load helpers, names the kernel by a hash of its source and substitutes the name for
-/// `NAME`; returns `(name, formatted source)`.
 pub(crate) fn named(source: String) -> (String, String) {
     let source = format!("{}{source}", loads(&source));
     let mut hasher = DefaultHasher::new();
@@ -122,8 +110,6 @@ pub(crate) fn named(source: String) -> (String, String) {
     (name.clone(), formatted(&source.replace("NAME", &name)))
 }
 
-/// Kernel buffer parameters: device inputs, `out` of type `out`, extra outputs, `extra`
-/// declarations, then by-value scalar inputs; returns them with the next free buffer index.
 pub(crate) fn io_params(
     body: &Graph,
     by_value: &[bool],
@@ -171,7 +157,6 @@ pub(crate) fn io_params(
     (params, index)
 }
 
-/// Metal scalar type name for `dtype`.
 pub(crate) fn metal_type(dtype: DType) -> &'static str {
     match dtype {
         DType::Bool => "bool",
@@ -190,7 +175,6 @@ pub(crate) fn metal_type(dtype: DType) -> &'static str {
     }
 }
 
-/// Metal functor struct name implementing an elementwise primitive.
 pub(crate) fn functor(p: &Primitive) -> &'static str {
     use Primitive::*;
 
@@ -211,7 +195,6 @@ pub(crate) fn functor(p: &Primitive) -> &'static str {
     }
 }
 
-/// Metal expression that reproduces `value` in `dtype` bit-exactly via `as_type`.
 pub(crate) fn constant(dtype: DType, value: Scalar) -> String {
     let bytes = element_arg(dtype, value);
 
@@ -239,16 +222,12 @@ pub(crate) fn constant(dtype: DType, value: Scalar) -> String {
     }
 }
 
-/// The MPS plan of `plan`: generates and compiles each pending fusion step's kernel, writing its outputs through
-/// the step's output views and reading its by-value inputs as scalars, and names the step after it. An
-/// elementwise fusion keeps what the autotuner needs to regenerate it as its step's kernel.
 pub(crate) fn codegen(mut plan: CpuPlan, options: &Options) -> Result<MpsPlan, String> {
     let config = &options.config;
     let mut sources = BTreeMap::new();
     let mut kernels: Vec<Option<Tunable>> = plan.steps().iter().map(|_| None).collect();
 
     for (at, step) in plan.steps_mut().iter_mut().map(|s| &mut s.base).enumerate() {
-        // Output views, keyed by output index, of a fusion writing straight into a placed buffer.
         let mut views: HashMap<usize, (usize, Vec<usize>)> = step
             .output_views
             .iter()
@@ -312,7 +291,6 @@ pub(crate) fn codegen(mut plan: CpuPlan, options: &Options) -> Result<MpsPlan, S
     compile_routed(sources)?;
     let mut codes = kernels.into_iter();
 
-    // The kernels steps run, each shared by every step running it.
     let gemm: Arc<dyn Runner<MpsStep, Encoding>> = Arc::new(Gemm {
         config: config.clone(),
     });
@@ -333,9 +311,6 @@ pub(crate) fn codegen(mut plan: CpuPlan, options: &Options) -> Result<MpsPlan, S
     })
 }
 
-/// The kernel `step` runs: the GEMMs for a matmul fusion they take, the flash-attention forward for an attention, the
-/// elementwise kernel for a fusion codegen kept tunable (`tunable`), the fusion encoder for any other fusion, else
-/// its primitive's kernel. The `tuned` kernels (GEMM, attention, elementwise) are shared by the plan's steps.
 fn kernel_of(
     step: &StepBase,
     tunable: bool,
@@ -364,9 +339,6 @@ fn kernel_of(
     }
 }
 
-/// Generates the kernel for a fused `body`, returning its name and Metal source.
-/// `by_value[k]` passes input `k` as a constant scalar; `views` maps output index to the
-/// (element offset, strides) it writes through. Fails on a body no Metal kernel takes.
 pub(crate) fn kernel(
     body: &Graph,
     by_value: &[bool],
@@ -404,7 +376,6 @@ pub(crate) fn kernel(
     Mps::elementwise(body, by_value, views, &tuning)
 }
 
-/// Scratch bytes a step's kernels need beyond its output, for primitives that use any.
 pub(crate) fn scratch_bytes(p: &Primitive, inputs: &[&TensorType], _output: &TensorType) -> usize {
     match p {
         Primitive::ReduceSum { axes, .. } | Primitive::ReduceMax { axes } => {
@@ -425,18 +396,13 @@ pub(crate) fn scratch_bytes(p: &Primitive, inputs: &[&TensorType], _output: &Ten
     }
 }
 
-/// Kind of kernel a fusion requests, generated later by codegen.
 pub(crate) enum Kernel {
-    /// A fusion's kernel generated from its body.
     Fusion,
-    /// Flash attention forward.
     Attention,
-    /// Flash attention backward.
     AttentionBackward,
 }
 
 impl Kernel {
-    /// The name a fusion awaiting this kind of kernel goes by until codegen.
     fn pending(&self) -> &'static str {
         match self {
             Kernel::Fusion => "pending#fusion",
@@ -445,7 +411,6 @@ impl Kernel {
         }
     }
 
-    /// The kind of kernel a fusion named `name` awaits, or `None` once it has one.
     pub(crate) fn of(name: &str) -> Option<Kernel> {
         [Kernel::Fusion, Kernel::Attention, Kernel::AttentionBackward]
             .into_iter()
@@ -453,23 +418,18 @@ impl Kernel {
     }
 }
 
-/// Requests a kernel, returning the placeholder name a fusion uses until codegen generates it.
 pub(crate) fn request(kernel: Kernel) -> String {
     kernel.pending().to_owned()
 }
 
-/// MPS rejects ops Metal has no kernel for; it plans its passed graph with scratch, generates and compiles the
-/// kernels, optionally autotunes them, and labels the dots reading packed weight blocks.
 impl Device for Mps {
     const NAME: &'static str = "mps";
 
-    /// Plans `module`'s graph, generates its kernels and autotunes them.
     fn lower(module: DeviceModule<'_, Self>, _: crate::Device) -> Result<Box<dyn Plan>, String> {
         Ok(Box::new(lower(module)?))
     }
 }
 
-/// Compiles `graph` for MPS as `device::compile` does, keeping the plan's MPS type for tests to inspect.
 #[cfg(test)]
 pub(crate) fn compile(graph: &Graph, options: &Options) -> Result<MpsPlan, String> {
     let mut module = DeviceModule::<Mps>::new(graph, options);
@@ -477,8 +437,6 @@ pub(crate) fn compile(graph: &Graph, options: &Options) -> Result<MpsPlan, Strin
     lower(module)
 }
 
-/// Plans MPS `module`'s passed graph with scratch, generates and compiles the kernels, optionally autotunes, and
-/// labels the dots reading packed weight blocks.
 fn lower(module: DeviceModule<'_, Mps>) -> Result<MpsPlan, String> {
     let options = module.options;
     let config = &options.config;
@@ -576,8 +534,6 @@ fn lower(module: DeviceModule<'_, Mps>) -> Result<MpsPlan, String> {
     Ok(plan)
 }
 
-/// Positions of the step inputs that output `p` of `primitive` is computed from: those its fusion
-/// body reads for that output, or every input of another primitive.
 fn feeding(primitive: &Primitive, p: usize, inputs: usize) -> Vec<usize> {
     let Primitive::Fusion { body, .. } = primitive else {
         return (0..inputs).collect();

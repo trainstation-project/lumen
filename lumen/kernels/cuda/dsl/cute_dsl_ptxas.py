@@ -58,7 +58,7 @@ VERBOSE = os.environ.get("CUTE_DSL_PTXAS_VERBOSE", "0") == "1"
 
 _original_load_cuda_library = None
 _original_create_tvm_ffi_function = None
-_user_wanted_ptx = False  # True if user originally requested KEEP=ptx / KEEP_PTX=1
+_user_wanted_ptx = False
 
 
 def _log(msg: str):
@@ -82,7 +82,6 @@ def _read_complete_ptx(ptx_path: Path) -> str | None:
 
 
 def _get_ptx(compiled_func) -> tuple[str, Path] | None:
-    """Find dumped PTX for the compiled function."""
     func_name = getattr(compiled_func, "function_name", None)
     if not func_name:
         _log("Compiled function is missing function_name")
@@ -95,7 +94,6 @@ def _get_ptx(compiled_func) -> tuple[str, Path] | None:
     _log(f"Searching dumped PTX for {func_name} in {dump_dir}")
     _log(f"Found {len(ptx_paths)} PTX candidate files in {dump_dir}")
 
-    # Strategy 1: match by filename
     filename_matches = [ptx_path for ptx_path in ptx_paths if func_name in ptx_path.name]
     if filename_matches:
         _log(f"Found {len(filename_matches)} filename matches for {func_name}")
@@ -106,7 +104,6 @@ def _get_ptx(compiled_func) -> tuple[str, Path] | None:
             _log(f"Using PTX filename match for {func_name}: {ptx_path}")
             return content, ptx_path
 
-    # Strategy 2: match by .entry directive inside PTX
     entry_pattern = re.compile(rf"\.entry\s+{re.escape(func_name)}(?:\s|\()", re.MULTILINE)
     for ptx_path in ptx_paths:
         content = _read_complete_ptx(ptx_path)
@@ -116,7 +113,6 @@ def _get_ptx(compiled_func) -> tuple[str, Path] | None:
             _log(f"Found PTX for {func_name}: {ptx_path}")
             return content, ptx_path
 
-    # Strategy 3: use sole candidate as fallback
     if len(ptx_paths) == 1:
         content = _read_complete_ptx(ptx_paths[0])
         if content is not None:
@@ -128,16 +124,12 @@ def _get_ptx(compiled_func) -> tuple[str, Path] | None:
 
 
 def _compile_ptx(ptx_path: Path, ptx_content: str) -> bytes:
-    """Compile PTX to cubin using system ptxas."""
-    # Extract arch from PTX
     match = re.search(r"\.target\s+(sm_\d+[a-z]?)", ptx_content)
     arch = match.group(1) if match else "sm_90a"
 
-    # Write stripped content back if needed
     if ptx_path.read_text() != ptx_content:
         ptx_path.write_text(ptx_content)
 
-    # Compile
     cubin_tmp = ptx_path.with_suffix(".cubin.tmp")
     try:
         assert CUTE_DSL_PTXAS_PATH is not None
@@ -152,7 +144,6 @@ def _compile_ptx(ptx_path: Path, ptx_content: str) -> bytes:
         cubin_data = cubin_tmp.read_bytes()
         _log(f"Compiled {ptx_path.name} -> {len(cubin_data)} bytes ({arch})")
 
-        # Save cubin if CUTE_DSL_KEEP_CUBIN is set
         if os.environ.get("CUTE_DSL_KEEP_CUBIN", "0") == "1":
             cubin_out = ptx_path.with_suffix(".cubin")
             cubin_out.write_bytes(cubin_data)
@@ -164,8 +155,6 @@ def _compile_ptx(ptx_path: Path, ptx_content: str) -> bytes:
 
 
 def _patched_load_cuda_library(self):
-    """Replacement for _load_cuda_library that uses system ptxas."""
-
     result = _get_ptx(self)
     if not result:
         _log("PTX not found, falling back to embedded ptxas")
@@ -179,7 +168,6 @@ def _patched_load_cuda_library(self):
         _log(f"Compilation failed ({e}), falling back to embedded ptxas")
         return _original_load_cuda_library(self)
 
-    # Load cubin
     import cuda.bindings.runtime as cuda_runtime
 
     err, library = cuda_runtime.cudaLibraryLoadData(cubin, None, None, 0, None, None, 0)
@@ -209,7 +197,6 @@ def _patched_load_cuda_library(self):
 
     _log(f"Loaded kernel from {ptx_path.name}")
 
-    # Delete PTX if user didn't originally want it kept
     if not _user_wanted_ptx:
         ptx_path.unlink(missing_ok=True)
 
@@ -217,7 +204,6 @@ def _patched_load_cuda_library(self):
 
 
 def _patched_create_tvm_ffi_function(self):
-    # Ensure CUDA library is loaded before TVM FFI creation
     if getattr(self, "_ptxas_cuda_library", None) is None:
         self._ptxas_cuda_library = self._load_cuda_library()
         _log(f"Loaded {len(self._ptxas_cuda_library)} CUDA libraries before creating TVM FFI function")
@@ -244,7 +230,6 @@ def _force_live_keep_ptx() -> None:
 
 
 def patch():
-    """Install system ptxas hook."""
     global _original_load_cuda_library, _original_create_tvm_ffi_function, _user_wanted_ptx
 
     assert CUTE_DSL_PTXAS_PATH is not None
