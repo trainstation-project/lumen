@@ -1,5 +1,6 @@
 pub mod dummy_op;
 pub(crate) mod ffi;
+#[cfg_attr(not(lumen_mps_linked), allow(dead_code))]
 pub mod mps;
 pub(crate) mod python;
 pub mod register;

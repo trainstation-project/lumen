@@ -23,7 +23,6 @@ pub enum Grid {
 
 /// A compiled Metal compute pipeline from user source.
 pub struct MetalKernel {
-    #[cfg_attr(not(lumen_mps_linked), allow(dead_code))]
     /// Name the pipeline is registered under in the MPS kernel cache.
     key: String,
     /// Name of the kernel function chosen from the source.
