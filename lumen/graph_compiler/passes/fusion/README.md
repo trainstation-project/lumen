@@ -3,7 +3,7 @@
 The `fusion` pass groups nodes into `Fusion` nodes, each compiled by the backend to one kernel:
 elementwise chains, reductions with their prologues and epilogues, normalization rows found by the
 `diamonds` pass, and GEMMs with their elementwise epilogues. It runs late, after `place_concats` and
-before `wide_rows`, `place_views`, `alone`, `concats` and `horizontal`; it consumes the module's `rows`
+before `place_views`, `alone`, `concats` and `horizontal`; it consumes the module's `rows`
 (set by `diamonds`) and clears them.
 
 ## Files
@@ -70,7 +70,8 @@ yes, MPS and CUDA not).
   from scratch until every by-value scalar is read only by fusions; it merges kernels in the
   `horizontal_fusion` pass, as the other backends do.
 - Triton: with `fuse`. Ops with Triton dtypes (adds `DynamicSlice`), any number of inputs, reduction and
-  contraction epilogues from config, `row_dot` = `dot_row_fits`. Fusions are named by kind (`named`):
+  contraction epilogues from config, `row_dot` limited to rows of at most `ROW_TILE` (`dot_row_fits`) unless
+  `linear_reordering` is on (`row_dot`). Fusions are named by kind (`named`):
   `dot_row`, `row`, `dot_general`, `combine` (a split-K combine, `kinds::combine_root`), `reduction`,
   `elementwise` (`codegen::fusion::triton`'s `fusible` and `named`).
 - CUDA: with `fuse`. Elementwise and layout ops (and gathers) with CuTe dtypes only; no reduction epilogues and no rows;

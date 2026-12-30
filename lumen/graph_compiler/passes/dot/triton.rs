@@ -1,7 +1,7 @@
 //! Triton's answers to the dot passes.
 
 use crate::codegen::devices::triton::Triton;
-use crate::graph::{Graph, Primitive};
+use crate::graph::Primitive;
 
 impl super::canonicalize::DotLayouts for Triton {
     fn readable(_: &Primitive, _: [&crate::graph::TensorType; 2], _: usize) -> bool {
@@ -34,18 +34,5 @@ impl super::split_k::SplitsK for Triton {
         _: &crate::graph::TensorType,
     ) -> bool {
         crate::codegen::dot_general::triton::gemv(dot, lhs, rhs)
-    }
-}
-
-/// Triton's GEMM writes a wide row's partials over `partial_tile`-column blocks, except on the GEMV kernel.
-impl super::wide_rows::PartialRows for Triton {
-    /// `dot_general::triton::partial_tile`.
-    fn partial_tile(n: usize) -> Option<usize> {
-        crate::codegen::dot_general::triton::partial_tile(n)
-    }
-
-    /// `dot_general::triton::gemv_body`.
-    fn gemv(body: &Graph) -> bool {
-        crate::codegen::dot_general::triton::gemv_body(body)
     }
 }

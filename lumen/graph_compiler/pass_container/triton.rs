@@ -7,9 +7,7 @@ use crate::graph_compiler::passes::chunked_cross_entropy::ChunkedCrossEntropy;
 use crate::graph_compiler::passes::cse::Cse;
 use crate::graph_compiler::passes::dot::canonicalize::CanonicalizeDots;
 use crate::graph_compiler::passes::diamonds::Diamonds;
-use crate::graph_compiler::passes::dot::{
-    split_k::SplitK, strength::DotStrength, wide_rows::WideRows,
-};
+use crate::graph_compiler::passes::dot::{split_k::SplitK, strength::DotStrength};
 use crate::graph_compiler::passes::fusion::Fusion;
 use crate::graph_compiler::passes::horizontal::HorizontalFusion;
 use crate::graph_compiler::passes::linear_cross_entropy::LinearCrossEntropy;
@@ -101,10 +99,6 @@ impl Passes for Triton {
         if fuse {
             passes.push(Box::new(PlaceConcats));
             passes.push(Box::new(Fusion));
-        }
-
-        if fuse && config.normalization_diamonds && config.linear_reordering {
-            passes.push(Box::new(WideRows));
         }
 
         passes.push(Box::new(PlaceViews::of::<Self>()));

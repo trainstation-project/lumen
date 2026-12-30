@@ -844,18 +844,7 @@ pub(crate) fn untuned_row_gemm(n: usize) -> Config {
 
 /// Columns of a wide row each partial covers: the narrowest GEMM tile's `BLOCK_SIZE_N`, so every
 /// candidate tile (each a multiple of it) writes whole partials and the autotuner picks any.
-const PARTIAL_WIDTH: usize = 32;
-
-/// Narrowest partial: a row width no power of two this wide divides (an odd one) stays whole.
-const LEAST_PARTIAL_WIDTH: usize = 8;
-
-/// The partial width for a GEMM whose product rows are `n` wide and normalized after it, rows too wide
-/// for one tile (past `ROW_TILE`): the widest power of two up to `PARTIAL_WIDTH` dividing `n`, so
-/// rows of any width MPS splits are split too (1000 in partials of 8).
-pub(crate) fn partial_tile(n: usize) -> Option<usize> {
-    let tile = (1 << n.trailing_zeros()).min(PARTIAL_WIDTH);
-    (n > ROW_TILE && tile >= LEAST_PARTIAL_WIDTH).then_some(tile)
-}
+pub(crate) const PARTIAL_WIDTH: usize = 32;
 
 crate::autotune::python::config_class! {
     /// `lumen.autotune.TritonGemmConfig`: a tile of the Triton backend's GEMM.
@@ -891,10 +880,13 @@ impl crate::codegen::kernel::Kernel for Gemm {
     type Buffers = Tensors;
     type Config = Config;
 
-    /// Every GEMM config for a GEMM step (whole-row tiles for a row epilogue).
+    /// Every GEMM config for a GEMM step (whole-row tiles for a single-tile row epilogue; normal
+    /// GEMM tiles for a wide row's partials pass, every `block_n` a multiple of `PARTIAL_WIDTH`).
     fn configs(&self, step: &TritonStep) -> Vec<Config> {
         match &step.primitive {
-            Primitive::Fusion { name, .. } if name == DOT_ROW => {
+            Primitive::Fusion { name, body, .. }
+                if name == DOT_ROW && row::tile_scratch(body).is_none() =>
+            {
                 row_gemm_configs(step.output.1.shape.last().copied().unwrap_or(1))
             }
             _ if launch::runs_gemv(step) => gemv_configs(gemv_rows(step).unwrap_or(1)),
@@ -908,8 +900,8 @@ impl crate::codegen::kernel::Kernel for Gemm {
         &self,
         step: &TritonStep,
         config: Option<&Config>,
-        (inputs, out, outs, _scratch): &Tensors,
+        (inputs, out, outs, scratch): &Tensors,
     ) -> Result<(), String> {
-        launch::gemm(step, inputs, out, outs, config)
+        launch::gemm(step, inputs, out, outs, scratch.as_ref(), config)
     }
 }

@@ -1114,15 +1114,19 @@ pub(crate) fn encode_with(
         let args: Vec<Vec<u8>> = scalars.iter().cloned().chain([dims_arg(plan.p)]).collect();
 
         // Row-tile epilogues run as two launches: the GEMM writes tiles to scratch, then a row kernel finishes.
-        if let Some((offsets, _)) = gemm::tile_scratch(body) {
+        if let Some(layout) = gemm::tile_scratch(body) {
             let at = |o: usize| scratch.wrapping_add(o).cast_const();
 
             // The dot's value, then each tile reduction's partials and a cut kept in scratch, bound in
             // that order after both kernels' outputs.
-            let (dotv, tiles): (*const u8, Vec<*const u8>) = (
-                at(offsets[0]),
-                offsets[1..].iter().map(|&o| at(o)).collect(),
-            );
+            let dotv = at(layout.dot.expect("MPS always stages dotv"));
+
+            let tiles: Vec<*const u8> = layout
+                .partials
+                .iter()
+                .chain(&layout.cut)
+                .map(|&o| at(o))
+                .collect();
 
             let [m, n] = [plan.p[0], plan.p[1]];
             let mut first = buffers.clone();
@@ -1358,8 +1362,8 @@ pub(crate) fn encode_with(
 
 /// Scratch bytes a fusion kernel needs: tile buffers for row-tile GEMMs or partials for reductions.
 pub(crate) fn fusion_scratch_bytes(body: &Graph) -> usize {
-    if let Some((_, bytes)) = gemm::tile_scratch(body) {
-        return bytes;
+    if let Some(layout) = gemm::tile_scratch(body) {
+        return layout.bytes;
     }
 
     match reduction_root(body).filter(|r| {

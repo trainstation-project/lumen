@@ -21,24 +21,9 @@
 //! inputs the TPU row kernel reads as `Kind::Full` rows, `fits` always true and `through` on (a residual add between a
 //! projection and the next norm joins them, its sum an extra output).
 //!
-//! ## Triton: `WideRows`
-//!
-//! Slot right after `fusion`. Enabled when `fuse`, `normalization_diamonds` and `linear_reordering` are all
-//! on. It handles rows too wide for one GEMM tile (`partial_tile(n)` gives the column tile):
-//!
-//! - Matches a `row` fusion fed by a GEMM (a plain dot or a GEMM fusion with its epilogue) whose output is
-//!   read whole by the row, with tile-splittable last-axis reductions over the rows' shape
-//!   (`diamonds::tile_reductions`).
-//! - Replaces the GEMM with a `dot_partials` fusion that writes the row's operand plus each split
-//!   reduction's partials over `tile`-column blocks (`[rows, n / tile]`), then the GEMM's own extra outputs.
-//! - Reduces each partials output, reshapes it to the reduction's shape, and rebuilds the `row` fusion so it
-//!   reads those totals as extra inputs instead of reducing the rows again.
-//!
-//! The GEMM's values may be read elsewhere only after the row; its `FusionOutput` readers are renumbered
-//! past the partials.
-//!
 //! Devices: `dot_rows` runs, with `normalization_diamonds`, on each device implementing `FullRows`
-//! (which row-body inputs its row kernel reads as whole rows): TPU. Triton's wide rows are `dot::wide_rows`.
+//! (which row-body inputs its row kernel reads as whole rows): TPU. MPS and Triton handle wide GEMM-fed
+//! rows inside `fusion` and `codegen::row::wide`.
 use crate::graph::{FUSION_SEPARATOR, Graph, Node, Primitive, Var, intern};
 use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::elementwise;

@@ -57,11 +57,10 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 30. `fusion` - group elementwise chains, reductions, rows and epilogues into `Fusion` kernels [cuda, mps, triton, tpu].
 31. `layout_assignment` - store each group of values joined by reshapes and transposes in the one form its kernels
     write and read through, dropping the copies between them [tpu].
-32. `wide_rows` - GEMMs feeding rows wider than a tile also write the row's partial reductions [triton].
-33. `place_views` - slices read only by GEMMs become strided views [mps, triton, tpu].
-34. `alone` - wrap leftover nodes that only a generated kernel can compute into one-node fusions [cuda, mps, triton, tpu].
-35. `concats` - copy the concatenations fusion could not place in place [mps, tpu].
-36. `horizontal_fusion` - merge independent small kernels of the same kind into one launch [triton, tpu].
+32. `place_views` - slices read only by GEMMs become strided views [mps, triton, tpu].
+33. `alone` - wrap leftover nodes that only a generated kernel can compute into one-node fusions [cuda, mps, triton, tpu].
+34. `concats` - copy the concatenations fusion could not place in place [mps, tpu].
+35. `horizontal_fusion` - merge independent small kernels of the same kind into one launch [triton, tpu].
 
 ## Other files
 
@@ -71,7 +70,7 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 - `gather_rows.rs` - the `gather_rows` pass (a single file: its code is the same wherever it runs).
 - `rms_norm.rs` - `rms_norms` detects RMS norms written as primitives, so autograd can differentiate
   them from saved `1 / rms` (called from `graph/ir/python.rs`, not a pipeline pass).
-- `dot/` - the dot passes (`canonicalize`, `fold_reshapes`, `fuse`, `rows`, `split_k`, `strength`, `wide_rows`) and
+- `dot/` - the dot passes (`canonicalize`, `fold_reshapes`, `fuse`, `rows`, `split_k`, `strength`) and
   each device's answers to them (`mps.rs`, `triton.rs`, `tpu.rs`).
 - Folders with each device's answers beside the pass: `alone/`, `attention/`, `diamonds/`, `fusion/`,
   `horizontal/`, `layout_assignment/`, `place_concats/`, `place_views/`, `unsupported/` (each with a README); `neural_engine/` and
