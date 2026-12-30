@@ -1,3 +1,8 @@
+#[cfg(lumen_mps_linked)]
+mod mps;
+mod tpu;
+mod triton;
+
 use crate::DType;
 use crate::graph::{Graph, Node, Primitive, UPDATES, Var, intern};
 use crate::graph_compiler::device::DeviceModule;
@@ -265,21 +270,4 @@ pub(crate) fn overlaps(
             (s.clone(), later)
         })
         .collect()
-}
-
-/// Metal binds 29 buffers, so an `updates` kernel takes at most that many; a lone update is left alone.
-#[cfg(lumen_mps_linked)]
-impl Merges for crate::graph_compiler::device::Mps {
-    const LEAST: usize = 2;
-    const MOST: usize = 29;
-}
-
-/// Triton's kernel takes any number of updates; a lone update is left alone.
-impl Merges for crate::graph_compiler::device::Triton {
-    const LEAST: usize = 2;
-}
-
-/// TPU merges even a lone update, which its `updates` kernel writes in place.
-impl Merges for crate::graph_compiler::device::Tpu {
-    const LEAST: usize = 1;
 }
