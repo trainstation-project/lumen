@@ -1,6 +1,3 @@
-//! Python bindings of `lumen.autotune`: the kernel config classes a `lumen.autotune.use` block forces in place of
-//! autotuning (each defined next to its kernel's config, most with `config_class!`), and the block's entry and exit.
-
 use std::sync::Arc;
 
 use pyo3::exceptions::PyTypeError;
@@ -28,9 +25,6 @@ pub(crate) fn py_repr(value: &dyn std::fmt::Debug) -> String {
     }
 }
 
-/// Defines `$py`, the Python class `lumen.autotune.$name` wrapping kernel config `$inner`, a struct of the listed
-/// fields (each with an optional constructor default): its constructor, a getter per field, its repr, and the
-/// extra methods given (its `candidates`).
 macro_rules! config_class {
     (
         $(#[doc = $doc:literal])*
@@ -46,7 +40,6 @@ macro_rules! config_class {
 
         #[pyo3::pymethods]
         impl $py {
-            /// The config of these fields.
             #[new]
             #[pyo3(signature = ($($field $(= $default)?),*))]
             fn new($($field: $ty),*) -> Self {
@@ -54,14 +47,12 @@ macro_rules! config_class {
             }
 
             $(
-                /// The config's field of this name.
                 #[getter]
                 fn $field(&self) -> $ty {
                     self.0.$field
                 }
             )*
 
-            /// The config as its constructor call.
             fn __repr__(&self) -> String {
                 let fields: Vec<String> = vec![
                     $(format!("{}={}", stringify!($field), crate::autotune::python::py_repr(&self.0.$field))),*
@@ -77,7 +68,6 @@ macro_rules! config_class {
 
 pub(crate) use config_class;
 
-/// The forced config Python object `config` stands for: any kernel config class of `lumen.autotune`.
 fn forced_of(config: &Bound<'_, PyAny>) -> PyResult<Forced> {
     macro_rules! try_class {
         ($($class:ty),*) => {
@@ -97,7 +87,6 @@ fn forced_of(config: &Bound<'_, PyAny>) -> PyResult<Forced> {
         PyTritonLoopConfig
     );
 
-    // The Metal kernels' configs exist in a build with Metal.
     #[cfg(lumen_mps_linked)]
     try_class!(
         PyMpsGemmConfig,
@@ -111,7 +100,6 @@ fn forced_of(config: &Bound<'_, PyAny>) -> PyResult<Forced> {
     )))
 }
 
-/// Enters a `lumen.autotune.use` block forcing `configs` (at most one of each kernel family's type).
 #[pyfunction]
 fn _push(configs: Vec<Bound<'_, PyAny>>) -> PyResult<()> {
     let forced = configs
@@ -122,14 +110,11 @@ fn _push(configs: Vec<Bound<'_, PyAny>>) -> PyResult<()> {
     Ok(())
 }
 
-/// Leaves the innermost `lumen.autotune.use` block.
 #[pyfunction]
 fn _pop() {
     forced::pop();
 }
 
-/// Adds the config classes (the Metal kernels' in a build with Metal) and the block's entry and exit to
-/// `lumen.autotune._C`.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCudaAttentionConfig>()?;
     m.add_class::<PyCudaGemmConfig>()?;

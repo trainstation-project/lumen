@@ -1,10 +1,6 @@
-/// Updates of one axis position the row kernel sorts in threadgroup memory; a position hit more often
-/// walks the indices in order instead (at most `m / SCATTER_SEGMENT` positions can).
 #define SCATTER_SEGMENT 1024
-/// Threads of the row kernel's threadgroup, one a column.
 #define SCATTER_THREADS 256
 
-/// Counts the updates at each axis position: `counts` (zeroed) gets one per index.
 #define SCATTER_COUNT(INAME, I)                                                            \
     kernel void scatter_add_count_##INAME(device const I *index [[buffer(0)]],             \
                                           device atomic_uint *counts [[buffer(1)]],        \
@@ -15,8 +11,6 @@
         }                                                                                  \
     }
 
-/// Writes each update's number into its axis position's segment of `order`, at `starts` plus the
-/// position's `cursor` (zeroed); a segment's order is arbitrary, the row kernel sorts it.
 #define SCATTER_PLACE(INAME, I)                                                                     \
     kernel void scatter_add_place_##INAME(device const I *index [[buffer(0)]],                      \
                                           device const uint *starts [[buffer(1)]],                  \
@@ -30,10 +24,7 @@
         }                                                                                           \
     }
 
-/// Threadgroup per (axis position, column block, outer index) with updates: sorts the position's
-/// segment of update numbers and adds those updates into its row in update order, a thread a
-/// column, so duplicate indices sum as the serial kernel does, deterministically without float
-/// atomics. A position with more updates than a segment holds walks all the indices in order.
+/// Sums duplicates in order by sorting updates (or walking indices when > SCATTER_SEGMENT).
 #define SCATTER_ROWS(NAME, T, INAME, I)                                                         \
     kernel void scatter_add_rows_##NAME##_##INAME(device const T *updates [[buffer(0)]],        \
                                                   device const I *index [[buffer(1)]],          \
@@ -84,16 +75,13 @@
         }                                                                                       \
     }
 
-/// The scatter kernels for element type `T`, with int32 and int64 indices.
 #define SCATTER_KERNELS(NAME, T) SCATTER_ROWS(NAME, T, i32, int) SCATTER_ROWS(NAME, T, i64, long)
 
-/// Adds `v` into `*p` with a native atomic add.
 template <typename T> inline void scatter_atomic_add(device T *p, T v) {
     atomic_fetch_add_explicit((device _atomic<T> *)p, v, memory_order_relaxed);
 }
 
-/// Adds the 16-bit `v` into `*p` by compare-and-swap of the 32-bit word holding it (Metal has no
-/// 16-bit atomics).
+/// CAS loop because Metal has no 16-bit atomics.
 template <typename T> inline void scatter_atomic_add16(device T *p, T v) {
     const ulong at = ulong(p);
     device atomic_uint *word = (device atomic_uint *)(at & ~ulong(3));
@@ -105,15 +93,10 @@ template <typename T> inline void scatter_atomic_add16(device T *p, T v) {
     } while (!atomic_compare_exchange_weak_explicit(word, &old, next, memory_order_relaxed, memory_order_relaxed));
 }
 
-/// Adds `v` into `*p` atomically.
 inline void scatter_atomic_add(device half *p, half v) { scatter_atomic_add16(p, v); }
-
-/// Adds `v` into `*p` atomically.
 inline void scatter_atomic_add(device bfloat *p, bfloat v) { scatter_atomic_add16(p, v); }
 
-/// Thread per update element (torch's `index_add`): adds it into its row with an atomic add, so
-/// duplicate indices sum in an arbitrary order. Index math in 32 bits (64-bit division is slow);
-/// `count` (the updates' elements) fits.
+/// 32-bit index math because 64-bit division is slow; caller ensures `count` fits.
 #define SCATTER_ATOMIC(NAME, T, INAME, I)                                                      \
     kernel void scatter_add_atomic_##NAME##_##INAME(device const T *updates [[buffer(0)]],     \
                                                     device const I *index [[buffer(1)]],       \
@@ -130,7 +113,6 @@ inline void scatter_atomic_add(device bfloat *p, bfloat v) { scatter_atomic_add1
         scatter_atomic_add(out + (ulong(o) * n + ulong(index[i])) * inner + c, updates[t]);    \
     }
 
-/// The atomic scatter kernels for element type `T`, with int32 and int64 indices.
 #define SCATTER_ATOMICS(NAME, T) SCATTER_ATOMIC(NAME, T, i32, int) SCATTER_ATOMIC(NAME, T, i64, long)
 
 #ifndef TEMPLATES_ONLY
@@ -145,8 +127,6 @@ SCATTER_COUNT(i64, long)
 SCATTER_PLACE(i32, int)
 SCATTER_PLACE(i64, long)
 
-/// Exclusive prefix sum of the `n` per-position `counts` into `starts` (`n + 1` entries), zeroing the
-/// counts for the place kernel's cursors: one threadgroup of 1024 threads, each a contiguous run.
 kernel void scatter_add_starts(device uint *counts [[buffer(0)]],
                                device uint *starts [[buffer(1)]],
                                constant ulong &n [[buffer(2)]],

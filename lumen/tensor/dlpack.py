@@ -1,5 +1,3 @@
-"""DLPack export (``Tensor.__dlpack__``) and import (``from_dlpack``) for lumen tensors."""
-
 import enum
 
 from lumen._native import LIBRARY_NAME
@@ -19,7 +17,6 @@ class DLDeviceType(enum.IntEnum):
     kDLMetal = 8
 
 
-# lumen device type name to its DLPack device type.
 _DEVICE_TYPES = {
     "cpu": DLDeviceType.kDLCPU,
     "cuda": DLDeviceType.kDLCUDA,
@@ -79,7 +76,6 @@ def __dlpack__(self, *, stream=None, max_version=None, dl_device=None, copy=None
 
 
 def _device_of(dl_device):
-    """The lumen device a ``(device_type, device_id)`` pair names."""
     device_type, device_id = dl_device
     names = {v: k for k, v in _DEVICE_TYPES.items()}
     if device_type not in names:

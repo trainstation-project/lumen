@@ -13,32 +13,23 @@ use crate::graph::tracing::trace::rules::{self as r, Any};
 use crate::graph::tracing::trace::tensor::{T, shape, var_of};
 use crate::graph_compiler::passes::attention::{Score, traced};
 
-/// An attention the compiler matches, `o = softmax(chain(q' k'^T)) v'` over the dots' batch dimensions, with what
-/// its backward reads.
+/// FlashAttention-2 backward from saved log-sum-exp.
 pub(crate) struct Attention {
-    /// The scores dot's contracting and batch dimensions, `(lhs, rhs)` each, and its accumulation dtype.
     contracting: (Vec<usize>, Vec<usize>),
     batch: (Vec<usize>, Vec<usize>),
     accum: DType,
-    /// The output dot's rhs (`v`) contracting and batch dimensions.
     v_contracting: Vec<usize>,
     v_batch: Vec<usize>,
-    /// The ops between the scores dot and the softmax: rounds and scales.
     chain: Vec<Score>,
-    /// The causal mask's offset, if masked.
     causal: Option<i64>,
-    /// The dropout mask and the kept probabilities' scale, if dropped.
     dropout: Option<(Var, f64)>,
     q: Var,
     k: Var,
     v: Var,
     o: Var,
-    /// Each query's log-sum-exp, `max + log(sum)`.
     lse: Var,
 }
 
-/// `tape` with each attention whose nodes it recorded replaced by one node of `q`, `k` and `v` where its output was;
-/// its log-sum-exp (from the softmax's own max and sum) is added to the graph for its backward.
 pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
     let Some(py) = tape.first().map(|e| e.py()) else {
         return Ok(tape);
@@ -141,8 +132,6 @@ pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
 }
 
 impl Attention {
-    /// The gradients of `q`, `k` and `v` from `o`'s, `g0`: the probabilities recomputed from the saved log-sum-exp
-    /// (FlashAttention-2's backward).
     pub(super) fn backward<'py>(&self, g0: &T<'py>) -> PyResult<Vec<Option<T<'py>>>> {
         let py = g0.py();
         let (q, k, v, o) = (
@@ -254,7 +243,6 @@ impl Attention {
         ])
     }
 
-    /// `t` with the dropped probabilities zeroed and the kept ones scaled by `keep`.
     fn dropped<'py>(&self, dropped: &T<'py>, t: T<'py>, keep: f64) -> PyResult<T<'py>> {
         let py = t.py();
         let kept =
@@ -267,7 +255,6 @@ impl Attention {
     }
 }
 
-/// `grad`, `[batch..., row, col]`, permuted into `x`'s layout and cast to its dtype.
 fn operand<'py>(
     grad: &T<'py>,
     x: &T<'py>,

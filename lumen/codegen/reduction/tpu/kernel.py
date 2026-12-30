@@ -1,5 +1,3 @@
-"""Pallas TPU reduction program: a sum or max over rows, columns or everything, with fused prologue and epilogue."""
-
 import math
 
 import lumen
@@ -9,7 +7,6 @@ from lumen.kernels import pallas as pl
 
 
 def _identity(name, dtype, shape):
-    """Returns a `shape` tensor of `dtype` filled with the identity of reduction `name` (0 for sum, the lowest value for max)."""
     if name == "sum":
         return lumen.full(shape, 0, dtype)
     if dtype in ("float32", "bfloat16", "float16"):
@@ -20,9 +17,7 @@ def _identity(name, dtype, shape):
 
 
 def _exact_max(x, axes, dtype):
-    """``x``'s 32-bit integers' maximum over ``axes`` through float32
-    maxima of their 16-bit halves (each exact in float32): the high
-    halves' maximum, then the low halves' among the values holding it."""
+    # Max via 16-bit halves, each exact in float32.
     high, low = x >> 16, x & 0xFFFF
     top = F.amax(high.to("float32"), axes)
     at_top = high.to("float32") == top
@@ -31,12 +26,6 @@ def _exact_max(x, axes, dtype):
 
 
 def _schedule(spec):
-    """The views, blocks and grid of ``spec``'s layout: ``rows`` (the last
-    axis: ``[m, n]`` to ``[m]``, ``[lead, h, m, n]`` to ``[lead, h, m]``),
-    ``columns`` (every axis but the last: ``[lead, m, n]`` to ``[n]``),
-    ``slabs`` (leading axes: ``[lead, keep, m, n]`` to ``[keep, m, n]``,
-    each block the sum of its ``lead`` slabs' blocks) or ``total`` (every
-    axis, to a scalar); the grid's reduced axes last."""
     layout, blocks = spec["layout"], spec["blocks"]
     lead, m, n = spec["lead"], spec["m"], spec["n"]
     if layout == "rows" and spec["rank"] == 2:
@@ -96,16 +85,6 @@ def _schedule(spec):
 
 
 def program(spec):
-    """A reduction with its prologue and epilogue (the hand-written
-    schedule; the fused work generated: ``lumen/codegen/devices/tpu/reduction.rs``).
-    ``inputs`` (each ``[dtype, kind]``: ``in``, the reduced operand's shape;
-    ``out``, the result's; or ``scalar``), ``prologue`` (nodes computing the
-    reduced ``operand`` on its blocks), ``reduce`` (``sum`` in ``accum``, or
-    ``max``), ``epilogue`` (nodes after it, the reduced value numbered after
-    the prologue's) and ``result`` (the value written, ``output``). A step
-    reduces an operand block into a VMEM accumulator; the last step of a
-    block of results runs the epilogue. Its scalars are the operands' rows,
-    then the output's."""
     s = _schedule(spec)
     (x_view, x_spec, x_block), (o_view, o_spec, o_block) = s["x"], s["o"]
     grid, reduced = s["grid"], s["reduced"]
@@ -114,10 +93,7 @@ def program(spec):
     steps = math.prod(grid[len(grid) - reduced :])
 
     def reduce(x):
-        """Reduces a block over the schedule's axes, keeping a 1-element shape for total reductions."""
-        # total max of 32-bit ints or non-float32 values goes through float32, exactly for ints via 16-bit halves
         if not s["axes"]:
-            # a slab's block is already the result's: the grid's last axis reduces
             r = x.to(accum)
         elif name == "sum":
             r = F.sum(x.to(accum), s["axes"])
@@ -130,20 +106,15 @@ def program(spec):
         return r.expand((1,)) if total else r
 
     def combine(a, b):
-        """Folds a block's partial into the running accumulator."""
         return a + b if name == "sum" else F.maximum(a, b)
 
     def kernel(rows, memory, result, acc):
-        """Pallas kernel body: reads scalar operands, then pipelines operand blocks through the reduction."""
-
         def copy(src, dst):
-            """Copies `src` to `dst` with a blocking DMA."""
             c = pl.make_async_copy(src, dst, pl.scratch(pl.SemaphoreType.DMA))
             c.start()
             c.wait()
 
         read = {}
-        # scalar operands, and output-shaped operands of a total reduction, are read once up front
         for i, (dtype, kind) in enumerate(inputs):
             if kind == "scalar" or (kind == "out" and total):
                 v = pl.scratch(pl.VMEM((1,), dtype))
@@ -157,13 +128,11 @@ def program(spec):
         out = pallas.view(result, rows[len(inputs)], o_view, spec["output"])
 
         def finish(r, given):
-            """Runs the epilogue on reduced value `r` with operands from `read` or the current `given` blocks."""
             values = [read.get(i, given.get(i)) for i in range(len(inputs))]
             values += [None] * len(spec["prologue"]) + [r]
             return computed(spec["epilogue"], values, o_block)[spec["result"]]
 
         def body(*refs):
-            """Pipeline step: reduces one operand block and accumulates it, finishing the output block on its last step."""
             blocks = dict(zip(ins + outs, refs))
             values = [read[i] if i in read else blocks[i][...] if i in ins else None for i in range(len(inputs))]
             partial = reduce(computed(spec["prologue"], values, x_block)[spec["operand"]])
@@ -171,7 +140,6 @@ def program(spec):
                 refs[-1][...] = finish(partial, {i: blocks[i][...] for i in outs})
                 return
             ids = [pl.program_id(a) for a in range(len(grid) - reduced, len(grid))]
-            # first/last step of the reduced grid axes for the current output block
             first = last = None
             for a, k in zip(ids, grid[len(grid) - reduced :]):
                 first = (a == 0) if first is None else first & (a == 0)
@@ -179,7 +147,6 @@ def program(spec):
 
             @pl.when(first)
             def _():
-                """Resets the accumulator before the first reduced block."""
                 acc[...] = _identity(name, accum, o_block)
 
             acc[...] = combine(acc[...], partial)
@@ -187,11 +154,10 @@ def program(spec):
 
                 @pl.when(last)
                 def _():
-                    """Writes the finished output block after the last reduced block."""
                     refs[-1][...] = finish(acc[...], {i: blocks[i][...] for i in outs})
 
         if total:
-            # a scalar result has no output block spec: finish in VMEM after the pipeline and DMA it out
+            # Scalar result has no block spec: finish in VMEM and DMA out.
             pl.emit_pipeline(body, grid=grid, in_specs=specs, out_specs=[])(*piped)
             vmem = pl.scratch(pl.VMEM((1,), spec["output"]))
             vmem[...] = finish(acc[...], {})

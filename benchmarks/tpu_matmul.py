@@ -1,5 +1,3 @@
-"""Measures lumen's TPU matmul throughput in TFLOP/s for a set of ``MxKxN`` shapes."""
-
 import argparse
 import time
 
@@ -21,7 +19,6 @@ SHAPES = [
 
 
 def tflops(m, k, n, dtype, seconds):
-    """Achieved TFLOP/s of an ``[m, k] @ [k, n]`` ``dtype`` matmul on the TPU, timed over ``seconds`` after a warm-up."""
     rng = np.random.default_rng(0)
     a = lumen.from_numpy(rng.standard_normal((m, k), dtype=np.float32)).to(dtype=dtype).to("tpu")
     b = lumen.from_numpy(rng.standard_normal((k, n), dtype=np.float32)).to(dtype=dtype).to("tpu")
@@ -41,7 +38,6 @@ def tflops(m, k, n, dtype, seconds):
 
 
 def main():
-    """Parses ``--dtype``, ``--shapes`` and ``--seconds`` and prints the throughput of each shape."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--dtype", default="bfloat16")
     parser.add_argument("--shapes", nargs="*", default=SHAPES)

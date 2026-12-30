@@ -1,12 +1,5 @@
 # Copyright (c) 2026, Tri Dao.
-"""lumen's Ampere GEMM, D = A @ B with warp-level tensor-core MMA (mma.sync) and cp.async loads.
-
-Written after QuACK's GEMM classes (https://github.com/Dao-AILab/quack, commit bb0e6b2, Apache-2.0): the constructor,
-`_setup_tiled_mma`, `epi_retile_acc` and the scheduler setup are QuACK's (its `GemmSm80`,
-`GemmSm90`, `GemmSm120` and `GemmBase`); QuACK's own SM80 mainloop and epilogue are unimplemented, so the kernel body
-follows its SM120 warp-MMA consumer with the TMA pipelines swapped for SM80's: every CTA thread issues cp.async,
-mma.sync and the epilogue's copies, with no warp specialization.
-"""
+"""After QuACK's GEMM classes (https://github.com/Dao-AILab/quack, commit bb0e6b2, Apache-2.0)."""
 
 from __future__ import annotations
 
@@ -53,19 +46,6 @@ class AmpereGemm:
         d_dtype: type[cutlass.Numeric] | None = None,
         copy_bytes: tuple[int, int, int] = (16, 16, 16),
     ):
-        """The GEMM for `a_dtype` operands accumulating in `accum_dtype`, one CTA per (M, N) tile of `tile_shape_mnk`
-        (K defaulting to four MMA instructions), with `NUM_WARPS` warps (4, or 8 for the widest tiles) and
-        `occupancy` CTAs per SM. `aligned_m`, `aligned_n` and `aligned_k` compile it for an M, N or K that is a
-        multiple of the tile's: no bounds checks on A's rows (and D's), B's rows (and D's columns), or a partial last
-        k-tile, each set independently so only a dimension that needs them is checked.
-        `ab_stage` fixes the A/B pipeline stages (as many as fit otherwise); unless `occupancy` is given, it runs as
-        many CTAs per SM as fit them, at most the default. With `epilogue` (a generated module: `EPILOGUE` and its
-        tensors' `TYPES`, `SPANS` and `INPUTS`, see `codegen/dot_general/cuda`) it writes no D: each thread hands its
-        vectors of the product, rounded to `d_dtype`, to `EPILOGUE`, which computes and stores the fusion's outputs,
-        moving its tensors by vectors when `epilogue_aligned` (every one 16-byte aligned). `copy_bytes` is A's, B's
-        and D's vector width (16, 8, 4 or 2 bytes, dividing each tensor's address, contiguous extent and strides), so a
-        vector lies wholly inside the tensor or outside it: A and B load by cp.async of that width (synchronous copies
-        below 4 bytes) and D stores by it."""
         if arch not in (80, 86, 87, 89):
             raise ValueError(f"SM80-family GEMM supports arch in {self._supported_archs}, got {arch}")
 
@@ -126,8 +106,6 @@ class AmpereGemm:
         self.NUM_WARPS = NUM_WARPS
 
     def _default_occupancy(self, a_dtype) -> int:
-        """CTAs per SM: two with 4 warps, one with 8, or one when two would not fit three stages of A and B tiles of
-        dtype `a_dtype` in shared memory."""
         default_occupancy = 1 if self.NUM_WARPS == 8 else 2
         tile_m, tile_n, tile_k = self.cta_tile_shape_mnk
         ab_bytes_per_stage = (tile_m + tile_n) * tile_k * a_dtype.width // 8
@@ -146,11 +124,7 @@ class AmpereGemm:
         return get_smem_capacity_in_bytes(f"sm_{arch}")
 
     def _device_smem_capacity(self, arch: int) -> int:
-        """Shared memory one CTA may use: `arch`'s, the instruction target's, capped by the running GPU's. A CTA
-        gets 100 KB on the consumer Ampere and Ada chips (sm_86, sm_89) against sm_80's 164 KB, so sizing the
-        pipeline from `arch` alone asks for more than those chips have. Only ever caps, so a GPU with more than
-        the target (sm_90's 227 KB) keeps the stages the target was tuned for. Falls back to `arch`'s capacity
-        when no GPU is visible, or when CUTLASS does not know the one that is (cross-compiling, a newer chip)."""
+        # Cap to the running GPU (sm_86/89 have 100 KB vs sm_80's 164 KB); never raise past `arch`.
         target = self._smem_capacity_for_arch(arch)
 
         try:
@@ -160,8 +134,7 @@ class AmpereGemm:
             return target
 
     def _setup_tiled_mma(self) -> None:
-        """The CTA's tiled mma.sync: `atom_layout_mnk` warps of 16x8x16 instructions, each warp two instructions wide
-        in N so its B fragments load with 4-matrix ldmatrix."""
+        # Two MMA instructions wide in N so B fragments load with 4-matrix ldmatrix.
         op = warp.MmaF16BF16Op(self.a_dtype, self.accum_dtype, self.mma_inst_mnk)
         atom_m, atom_n, atom_k = self.atom_layout_mnk
         tC = cute.make_layout(self.atom_layout_mnk)
@@ -174,7 +147,6 @@ class AmpereGemm:
         self.tiled_mma_gated_postact = self.tiled_mma
 
     def _setup_attributes(self) -> None:
-        """The tiled MMA, epilogue subtile, stage counts and shared memory layouts for the traced operands."""
         assert not self.is_persistent, "lumen's SM80 GEMM launches one CTA per tile"
         self._setup_tiled_mma()
 
@@ -228,13 +200,6 @@ class AmpereGemm:
         tCrA: cute.Tensor,
         tCrB: cute.Tensor,
     ):
-        """Multistage cp.async mainloop accumulating the tile's `k_tile_cnt` k-tiles into `acc`.
-
-        `copy_A` / `copy_B` (k_tile, stage, pred_k) start a k-tile's gmem -> smem copy; `copy_block_A` / `copy_block_B`
-        (stage, k_block) load one k16 block of a stage into the fragments. ab_stage - 1 k-tiles are kept in flight:
-        k-tile t + ab_stage - 1 is issued into the stage k-tile t - 1 vacated, once every thread has moved past it.
-        The register side has the produce rhythm of QuACK's SM120 warp-MMA mainloop: load block k + 1 (slot 0 of
-        the next stage at the tile's last block), then MMA block k; the last k-tile is peeled off the loop."""
         num_k_blocks = cute.size(tCrA, mode=[2])
 
         # Prologue: issue the first ab_stage - 1 k-tiles, one commit group each (empty past the last k-tile, so
@@ -253,10 +218,8 @@ class AmpereGemm:
 
             cute.arch.cp_async_commit_group()
 
-        # The stage being read, and the one being refilled (the one read the k-tile before).
         read_stage, write_stage = Int32(0), Int32(self.ab_stage - 1)
 
-        # Load first k-block
         cute.arch.cp_async_wait_group(self.ab_stage - 2)
         cute.arch.sync_threads()
 
@@ -307,10 +270,7 @@ class AmpereGemm:
         write_stage: Int32,
         refill: cutlass.Constexpr[int],
     ):
-        """One k-tile of the loop (all but the last): its MMAs, the next k-tile's first block preloaded, and the
-        stage the k-tile before read refilled with k-tile `k_tile + ab_stage - 1`: a full copy (`refill` 1), one
-        checked against K (2, the last k-tile when K is not a tile multiple), or none (0, past the last).
-        Returns the updated (read_stage, write_stage)."""
+        """`refill`: 1 full copy, 2 K-predicated (last k-tile), 0 none."""
         num_k_blocks = cute.size(tCrA, mode=[2])
 
         for k in cutlass.range_constexpr(num_k_blocks):
@@ -353,12 +313,7 @@ class AmpereGemm:
         tile_coord_mnkl: cute.Coord,
         tidx: Int32,
     ):
-        """Stores the tile's accumulator `acc` to D one epilogue subtile at a time: registers -> `sD` (converted to
-        D's dtype), then `sD` -> gmem in 16-byte vectors along D's contiguous dimension; with a fused epilogue, `sD`
-        -> the generated `EPILOGUE` (of `shape_mn`'s product), writing the fusion's outputs `outs` from it and its
-        inputs `ins`, instead."""
-        # No stmatrix before SM90: each thread stores its C fragment of a subtile straight into `sD`, partitioned by
-        # the tiled MMA as the accumulator is (MMA, MMA_M / EPI_M, MMA_N / EPI_N, STAGE).
+        # No stmatrix before SM90: store C fragment straight into `sD`.
         tCsD = tiled_mma.get_slice(tidx).partition_C(sD)
         # (MMA, MMA_M / EPI_M, MMA_N / EPI_N, (EPI_M, EPI_N)), and one subtile's fragment in D's dtype
         tRS_rAcc = self.epi_retile_acc(acc)
@@ -396,11 +351,6 @@ class AmpereGemm:
         aligned: cutlass.Constexpr[bool],
         tidx: Int32,
     ) -> Callable:
-        """`copy(k_tile, stage, pred_k=False)`: the cp.async of k-tile `k_tile` of row tile `tile_idx` of `mX` (mn, k)
-        into stage `stage` of `sX` (tile_mn, tile_k, STAGE). Vectors outside `mX` are zero in smem (the copy width
-        divides the contiguous extent, so a vector is wholly inside or outside): rows past MN are zeroed in every stage
-        here, once per tile, and columns past K by `pred_k`, which only the last k-tile needs. With `aligned` (the tile
-        divides `mX`'s rows) no row is checked."""
         tile_shape = (tile_mn, self.cta_tile_shape_mnk[2])
         # (tile_mn, tile_k, RestK)
         gX = cute.local_tile(mX, tile_shape, (tile_idx, None))
@@ -456,8 +406,6 @@ class AmpereGemm:
         transpose: bool,
         tidx: Int32,
     ) -> Callable:
-        """`copy_block(stage, k_block)`: ldmatrix (LDSM.T when `transpose`) of k16 block `k_block` of stage `stage` of
-        `sX` into the MMA fragment `tCrX`; `make_tiled_copy` is `cute.make_tiled_copy_A` or `_B`."""
         atom = cute.make_copy_atom(warp.LdMatrix8x8x16bOp(transpose, 4), sX.element_type)
         smem_tiled_copy = make_tiled_copy(atom, tiled_mma)
         thr_copy = smem_tiled_copy.get_slice(tidx)
@@ -478,9 +426,6 @@ class AmpereGemm:
         tile_coord_mnkl: cute.Coord,
         tidx: Int32,
     ) -> Callable:
-        """`copy_D(src_idx, dst_idx)`: stage `src_idx` of `sD` to epilogue subtile `dst_idx` (epi_m, epi_n) of D's tile
-        `tile_coord_mnkl`, in vectors of `d_copy_bytes` along D's contiguous dimension, skipping those outside D (none
-        when `aligned_m` and `aligned_n`; only the coordinate of a dimension the tile does not divide is checked)."""
         tile_mn = self.cta_tile_shape_mnk[:2]
         gD = cute.local_tile(mD_mn, tile_mn, (tile_coord_mnkl[0], tile_coord_mnkl[1]))
         cD = cute.local_tile(cute.make_identity_tensor(mD_mn.shape), tile_mn, (tile_coord_mnkl[0], tile_coord_mnkl[1]))
@@ -533,10 +478,6 @@ class AmpereGemm:
         tile_coord_mnkl: cute.Coord,
         tidx: Int32,
     ) -> Callable:
-        """`apply(src_idx, dst_idx)`: each of the thread's 16-byte vectors (along n) of stage `src_idx` of `sD`, epilogue
-        subtile `dst_idx` (epi_m, epi_n) of the product's tile `tile_coord_mnkl` (of `shape_mn`), handed to the
-        generated `EPILOGUE` with its (batch, m, n) to compute and store the fusion's outputs in `ins` and `outs`,
-        skipping vectors outside the product as `epilog_gmem_copy_fn` does (a vector is wholly inside or outside)."""
         tile_mn = self.cta_tile_shape_mnk[:2]
         cD = cute.local_tile(cute.make_identity_tensor(shape_mn), tile_mn, (tile_coord_mnkl[0], tile_coord_mnkl[1]))
         # (epi_M, epi_N, EPI_M, EPI_N)
@@ -580,15 +521,10 @@ class AmpereGemm:
         batch: Int32,
         coord: cute.Coord,
     ):
-        """The generated `EPILOGUE` on the product's vector `vector` in shared memory, copied into registers `acc`, at
-        `coord` (m, n) of batch `batch`, reading `ins` and writing `outs`."""
         cute.autovec_copy(vector, acc)
         self.epilogue_module.EPILOGUE(ins, outs, acc, batch, coord[0], coord[1], self.epilogue_aligned)
 
     def epi_retile_acc(self, acc: cute.Tensor) -> cute.Tensor:
-        """The accumulator (MMA, MMA_M, MMA_N) split by epilogue subtile, (MMA, MMA_M / EPI_M, MMA_N / EPI_N,
-        (EPI_M, EPI_N)): each subtile's slice is the tiled MMA's C fragment of an epi_tile (QuACK's SM90 version
-        reshapes for stmatrix's register order first; SM80 has no stmatrix)."""
         # (MMA, MMA_M / EPI_M, MMA_N / EPI_N)
         epi_acc_shape = (acc.shape[0], *cute.ceil_div(acc.shape[1:], self.epi_tile_shape))
         # (MMA, MMA_M / EPI_M, MMA_N / EPI_N, 1, EPI_M, EPI_N)
@@ -601,8 +537,6 @@ class AmpereGemm:
         cta_tile_shape_mnk: tuple[int, int, int],
         atom_layout_mnk: tuple[int, int, int],
     ) -> tuple[int, int]:
-        """The epilogue subtile: at most 64 x 32 of the CTA tile, covering the tiled MMA's warp spans (16 rows per
-        M-warp, 16 columns per N-warp) so the r2s partition never wraps across warps."""
         m_span = atom_layout_mnk[0] << 4
         n_span = atom_layout_mnk[1] << 4
         tile_m = max(math.gcd(64, cta_tile_shape_mnk[0]), m_span)
@@ -621,8 +555,6 @@ class AmpereGemm:
         occupancy: int,
         ab_stage: int | None = None,
     ) -> tuple[int, int]:
-        """(A/B stages, D epilogue stages) filling a CTA's share of shared memory: QuACK's split, with the A/B stages
-        first (`ab_stage` of them when given, else as many as fit) and the leftover going to D."""
         epi_tiles = (cta_tile_shape_mnk[0] * cta_tile_shape_mnk[1]) // cute.size(cute.shape(epi_tile))
         epi_stage = min(epi_tiles, 4 if epi_tile[1] <= 16 else 2)
         epi_bytes_per_stage = cute.size(cute.shape(epi_tile)) * d_dtype.width // 8
@@ -647,11 +579,7 @@ class AmpereGemm:
         shape: tuple[int, int],
         stage: int,
     ) -> cute.ComposedLayout:
-        """`stage` swizzled (rows, cols) tiles in shared memory, for A (tile_m, tile_k), B (tile_n, tile_k) or the
-        epilogue's D (epi_m, epi_n): contiguous along cols for a row-major `layout`, along rows otherwise, as the
-        tensor is in global memory. The atom is 8 lines of the widest of 128, 64, 32 or 16 bytes the tile's contiguous
-        side holds, XOR-swizzled `Sw<B,4,3>` (B = 3, 2, 1, 0) so the 8 lines of an ldmatrix read hit distinct banks;
-        the atoms tile the other side first, then the contiguous one, then the stages."""
+        """Swizzled `Sw<B,4,3>` so the 8 lines of an ldmatrix read hit distinct banks."""
         row_major = layout == LayoutEnum.ROW_MAJOR
         contiguous_bits = (shape[1] if row_major else shape[0]) * dtype.width
         swizzle_bits = next(b for b in (3, 2, 1, 0) if contiguous_bits % (128 << b) == 0)
@@ -666,11 +594,7 @@ class AmpereGemm:
         return cute.tile_to_shape(atom, (*shape, stage), order=(0, 1, 2) if row_major else (1, 0, 2))
 
     def _make_gmem_tiled_copy_AB(self, dtype, major_mode, tile_mn, copy_bits=128):
-        """cp.async tiled copy of a (tile_mn, tile_k) operand tile by all CTA threads in `copy_bits` vectors along its
-        contiguous dimension, at most a 128-byte cache line per row of threads (QuACK's `_make_gmem_tiled_copy_A`
-        with the tile's MN extent passed in, for A and B): 16-byte vectors bypass L1 (`.cg`), 4- and 8-byte ones
-        cache it (`.ca`, as cp.async requires), and 2-byte ones, which cp.async can't copy, are plain loads and
-        stores."""
+        # 16B bypasses L1 (.cg), 4/8B caches (.ca, required by cp.async), <4B can't use cp.async.
         if copy_bits >= 32:
             mode = cpasync.LoadCacheMode.GLOBAL if copy_bits == 128 else cpasync.LoadCacheMode.ALWAYS
             op = cpasync.CopyG2SOp(cache_mode=mode)
@@ -683,14 +607,12 @@ class AmpereGemm:
         shape_dim_1 = cute.size(self.cta_tile_shape_mnk[2]) // copy_elems
         if shape_dim_1 > loads_per_cache_line:
             shape_dim_1 = math.gcd(shape_dim_1, loads_per_cache_line)
-        # thread layout for copy
         thread_layout = cute.make_layout((self.NUM_THREADS // shape_dim_1, shape_dim_1), stride=(shape_dim_1, 1))
         if major_mode != LayoutEnum.ROW_MAJOR:
             shape_dim_0 = cute.size(tile_mn) // copy_elems
             if shape_dim_0 > loads_per_cache_line:
                 shape_dim_0 = math.gcd(shape_dim_0, loads_per_cache_line)
             thread_layout = cute.make_layout((shape_dim_0, self.NUM_THREADS // shape_dim_0), stride=(1, shape_dim_0))
-        # Value layout for copy
         value_layout = (
             cute.make_layout((1, copy_elems))
             if major_mode == LayoutEnum.ROW_MAJOR
@@ -699,15 +621,11 @@ class AmpereGemm:
         return cute.make_tiled_copy_tv(atom_async_copy, thread_layout, value_layout)
 
     def _batch_last(self, t: cute.Tensor) -> cute.Tensor:
-        """Batched `t` (l, x, y) as (x, y, l), or unbatched `t` (x, y) with a size-1 batch (lumen, after QuACK's
-        GemmBase.permute_batch_last)."""
         if cutlass.const_expr(cute.rank(t) == 3):
             return layout_utils.select(t, [1, 2, 0])
         return layout_utils.expand(t, 2, 1)
 
     def _scheduler_params(self, mA: cute.Tensor, mB: cute.Tensor) -> TileScheduler.Params:
-        """The tile scheduler's parameters for A (m, k, l) and B (n, k, l): one CTA per tile of D (m, n, l), grouped by
-        8 along the heuristic's raster order."""
         tile_sched_args = TileSchedulerArguments(
             problem_shape_ntile_mnl=(
                 cute.ceil_div(cute.size(mA, mode=[0]), self.cta_tile_shape_mnk[0]),
@@ -739,10 +657,6 @@ class AmpereGemm:
         epi_smem_layout: cute.ComposedLayout,
         TileSchedulerCls: cutlass.Constexpr[Callable],
     ):
-        """One CTA's GEMM: per scheduled (m, n, batch) tile, the A/B mainloop into a float32 accumulator, then the
-        epilogue storing it to D, or with a fused epilogue computing the fusion's outputs `outs` from it and its inputs
-        `ins` (pointers). Its runtime parameters are the tensors and pointers alone (the rest is static), so Rust
-        launches it with a plain `cuLaunchKernel`; the scheduler's parameters are built here from their shapes."""
         tidx, _, _ = cute.arch.thread_idx()
 
         # A fused epilogue's tensors, each a flat view of the elements it spans, retyped (pointers keep only their
@@ -764,7 +678,6 @@ class AmpereGemm:
         sB = storage.sB.get_tensor(b_smem_layout.outer, swizzle=b_smem_layout.inner)
         sD = storage.sD.get_tensor(epi_smem_layout.outer, swizzle=epi_smem_layout.inner)
 
-        # Make fragments
         thr_mma = tiled_mma.get_slice(tidx)
 
         acc = cute.make_rmem_tensor(thr_mma.partition_shape_C(self.cta_tile_shape_mnk[:2]), self.accum_dtype)
@@ -833,12 +746,7 @@ class AmpereGemm:
         outs: list,
         stream: cuda.CUstream,
     ) -> None:
-        """Writes `mA @ mB` into `mD`, crossing as the caller holds them: A (l, m, k), B (l, k, n) and D (l, m, n), or
-        unbatched (m, k), (k, n) and (m, n), each with any one dimension contiguous; or, with a fused epilogue (`mD`
-        None), the fusion's outputs at pointers `outs`, computed from the product and its inputs at pointers `ins`.
-        lumen only compiles through this (`launch.compile`) and launches the kernel from Rust."""
-        # Tensors arrive batch-first: rotate (l, x, y) -> (x, y, l) at trace time, a trivial batch appended to rank-2
-        # operands, and B relabelled from the caller's (k, n) to the kernel's (n, k) (QuACK's b_transposed).
+        # Rotate (l, x, y) -> (x, y, l) and relabel B from (k, n) to (n, k).
         mA, mB = [self._batch_last(t) for t in (mA, mB)]
         mB = layout_utils.select(mB, [1, 0, 2])
 

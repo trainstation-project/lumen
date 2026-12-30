@@ -1,5 +1,3 @@
-"""Tests of horizontal fusion on MPS and on CUDA through Triton: independent kernels merged into one launch."""
-
 import re
 
 import numpy as np
@@ -17,7 +15,6 @@ MAX_BUFFERS = {"mps": 30, "cuda": 64}
 
 
 def _device(device, *arrays):
-    """`arrays` on `device`; skips the test when it is unavailable."""
     try:
         return [lumen.from_numpy(a).to(device) for a in arrays]
     except RuntimeError as e:
@@ -25,26 +22,19 @@ def _device(device, *arrays):
 
 
 def _steps(device, f, *args):
-    """The plan steps of `f` traced on `args`, compiled for `device`."""
     return lumen.graph_compiler.Plan(lumen.make_graph(f)(*args), device).steps()
 
 
 def _merged(label):
-    """Whether a step's (or kernel's) label is a horizontal fusion's: its
-    members' labels, ``Nx`` before one N share, joined by ``|``."""
     return " | " in label or re.match(r"\d+x ", label) is not None
 
 
 def _independent(a, b, c):
-    """Three independent elementwise computations of equal element count, one a lone cast."""
     return F.exp(a) * 2.0 + 1.0, (b - 1.0) * b, c.bfloat16()
 
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_independent_elementwise_fusions_are_one_kernel(device):
-    """Independent elementwise fusions (and a lone cast) of as many elements are
-    one step, each output what it was alone, bit for bit; with
-    ``horizontal_fusion`` off, a step each."""
     arrays = rand(64, 32), rand(32, 64, seed=1), rand(16, 128, seed=2)
     args = _device(device, *arrays)
     steps = _steps(device, _independent, *args)
@@ -63,8 +53,6 @@ def test_independent_elementwise_fusions_are_one_kernel(device):
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_fusions_of_one_chain_are_labelled_by_their_count(device):
-    """Members computing the same primitives are labelled once, with how
-    many there are, as merged dots are (``3x dot_general``)."""
     args = _device(device, rand(64, 32), rand(64, 32, seed=1), rand(64, 32, seed=2))
     steps = _steps(device, lambda *xs: tuple(F.exp(x) * 2.0 for x in xs), *args)
     assert len(steps) == 1, [s["label"] for s in steps]
@@ -74,13 +62,9 @@ def test_fusions_of_one_chain_are_labelled_by_their_count(device):
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_fusions_of_different_record_function_calls_are_not_fused(device):
-    """Fusions traced in different ``record_function`` calls (two layers'
-    weight casts) stay apart, so each kernel runs in its own call's range
-    when profiled; the same fusions outside any range are one."""
     args = _device(device, rand(64, 32), rand(64, 32, seed=1))
 
     def in_calls(a, b):
-        """Each input's computation inside its own `record_function("layer")` range."""
         outs = []
         for x in (a, b):
             with lumen.profiler.record_function("layer"):
@@ -95,12 +79,7 @@ def test_fusions_of_different_record_function_calls_are_not_fused(device):
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_different_sizes_split_the_grid(device):
-    """Fusions of different element counts are one kernel too: each count
-    runs on its own range of threads, each output what it was alone, bit for
-    bit, under every elementwise tuning."""
-
     def f(a, b, c, d):
-        """Two computations of 2048 elements, one of 256 and one of 7."""
         return a * 2.0 + 1.0, F.exp(b), c * 3.0 - 1.0, d * d
 
     args = _device(device, rand(64, 32), rand(32, 64, seed=1), rand(16, 16, seed=2), rand(7, seed=3))
@@ -119,12 +98,9 @@ def test_different_sizes_split_the_grid(device):
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_dependent_fusions_are_not_fused(device):
-    """A fusion reading another's value, or one computed from it (through a
-    reduction between them), is not fused with it: that would be a cycle."""
     (a,) = _device(device, rand(64, 32))
 
     def f(a):
-        """`x` and a value computed from `x` through a reduction."""
         x = F.exp(a) + 1.0
         return x, x * F.sum(x)
 
@@ -138,14 +114,10 @@ def test_dependent_fusions_are_not_fused(device):
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_fusions_bind_at_most_a_kernels_buffers(device):
-    """Many independent fusions are fused in groups, each kernel binding
-    at most the device's buffers: 30 on MPS (Metal's 31, less the element
-    count), 64 on Triton."""
     arrays = [rand(8, 8, seed=k) for k in range(40)]
     args = _device(device, *arrays)
 
     def f(*xs):
-        """One independent elementwise fusion per input."""
         return tuple(x * 2.0 + float(k) for k, x in enumerate(xs))
 
     steps = _steps(device, f, *args)
@@ -158,26 +130,18 @@ def test_fusions_bind_at_most_a_kernels_buffers(device):
 
 
 class _Parameters(lumen.nn.Module):
-    """A module holding a list of parameter tensors."""
-
     xs: list
 
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_in_place_updates_fused(device):
-    """An optimizer's updates of its parameters, each written in place over
-    the parameter, fused into one step: each parameter as updated alone,
-    every step, the same bits each run."""
     shapes = [(64, 64), (64, 64), (32, 128), (4096,)]
 
     def run(horizontal):
-        """Compiles an in-place update step with `horizontal` fusion on or off, runs it three times on
-        fresh parameters and returns the parameters and the plan's step labels."""
         with lumen.config.compiler.patch(horizontal_fusion=horizontal):
             params = _Parameters([lumen.empty(list(s), "float32", device="meta") for s in shapes])
 
             def step(p, *grads):
-                """Updates every parameter in place from its gradient."""
                 for x, g in zip(p.xs, grads):
                     x.copy_(x * 0.99 - 0.1 * g)
                 return grads[0] * 1.0

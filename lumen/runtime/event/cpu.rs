@@ -6,7 +6,6 @@ use crate::device::Device;
 
 pub(crate) struct CpuEvent {
     timing: bool,
-    /// Host time of the last record, if any.
     marks: Option<Arc<Recorded>>,
 }
 

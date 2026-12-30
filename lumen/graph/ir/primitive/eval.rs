@@ -6,14 +6,13 @@ use crate::tensor::dtype::{f8e4m3b11fnuz, f8e4m3fn, f8e5m2, to_bf16, to_f16};
 use crate::tensor::for_each_index;
 use crate::{DType, Device, Element, Scalar, Tensor, TensorOptions};
 
-/// A tensor's elements flattened row-major: integers and bools widened to i128, floats to f64.
+/// Flattened row-major; ints/bools widened to i128, floats to f64.
 #[derive(Debug, Clone)]
 pub(crate) enum Values {
     Int(Vec<i128>),
     Float(Vec<f64>),
 }
 
-/// Collects scalars into `Values`, wrapping integers to `dtype`'s range.
 pub(crate) fn from_scalars(scalars: impl Iterator<Item = Scalar>, dtype: DType) -> Values {
     if dtype.is_float() {
         Values::Float(scalars.map(Scalar::to_f64).collect())
@@ -30,10 +29,8 @@ pub(crate) fn from_scalars(scalars: impl Iterator<Item = Scalar>, dtype: DType) 
     }
 }
 
-/// Evaluates every node of `graph` in order and returns the values of its outputs.
 pub(crate) fn eval_graph(graph: &Graph, inputs: Vec<Values>) -> Vec<Values> {
     let mut env: Vec<Option<Values>> = vec![None; graph.types.len()];
-    // extra outputs of multi-output fusions, read back by their FusionOutput nodes
     let mut extra: Vec<Vec<Values>> = vec![Vec::new(); graph.types.len()];
 
     for (&var, values) in graph.inputs().iter().zip(inputs) {
@@ -74,8 +71,6 @@ pub(crate) fn eval_graph(graph: &Graph, inputs: Vec<Values>) -> Vec<Values> {
 }
 
 impl Graph {
-    /// Evaluates the graph on `inputs` (its reference semantics) and returns its outputs as tensors on the first
-    /// input's device.
     pub fn run(&self, inputs: &[Tensor]) -> Result<Vec<Tensor>, String> {
         let graph = self;
 
@@ -110,13 +105,11 @@ impl Graph {
     }
 }
 
-/// Reads a tensor's elements into `Values`.
 fn load(t: &Tensor) -> Values {
     let dtype = t.dtype();
     dispatch_dtype!(dtype, T => from_scalars(t.to_vec::<T>().into_iter().map(Element::to_scalar), dtype))
 }
 
-/// Converts values to elements of `T`.
 pub(crate) fn to_elements<T: Element>(values: &Values) -> Box<dyn Iterator<Item = T> + '_> {
     match values {
         Values::Int(v) => Box::new(v.iter().map(|&x| T::from_scalar(Scalar::Int(x as i64)))),
@@ -124,7 +117,6 @@ pub(crate) fn to_elements<T: Element>(values: &Values) -> Box<dyn Iterator<Item 
     }
 }
 
-/// Builds a tensor of type `ty` on `device` from values.
 fn store(values: &Values, ty: &TensorType, device: Device) -> Tensor {
     dispatch_dtype!(ty.dtype, T => {
         let data: Vec<T> = to_elements(values).collect();
@@ -133,14 +125,11 @@ fn store(values: &Values, ty: &TensorType, device: Device) -> Tensor {
 }
 
 impl Primitive {
-    /// The primitive's result on `args` (of `types`), of type `out`: its reference semantics, element by element in
-    /// i128/f64, rounded or wrapped to `out`'s dtype.
     pub(crate) fn eval(&self, args: &[&Values], types: &[&TensorType], out: &TensorType) -> Values {
         eval(self, args, types, out)
     }
 }
 
-/// Wraps an integer to `dtype` with two's complement overflow, including the 2- and 4-bit types.
 fn wrap(x: i128, dtype: DType) -> i128 {
     use DType::*;
 
@@ -163,7 +152,6 @@ fn wrap(x: i128, dtype: DType) -> i128 {
     }
 }
 
-/// Rounds `x` to the nearest value representable in float `dtype`.
 fn round(x: f64, dtype: DType) -> f64 {
     match dtype {
         DType::F16 => to_f16(x).to_f64(),
@@ -177,7 +165,7 @@ fn round(x: f64, dtype: DType) -> f64 {
     }
 }
 
-/// Converts a float to integer `dtype` as a cast does: saturating, NaN to 0.
+/// Saturating float-to-int cast; NaN maps to 0.
 fn saturate(x: f64, dtype: DType) -> i128 {
     use DType::*;
 
@@ -197,7 +185,6 @@ fn saturate(x: f64, dtype: DType) -> i128 {
     }
 }
 
-/// Returns the identity of max for `dtype` as a single value.
 fn lowest(dtype: DType) -> Values {
     match dtype {
         d if d.is_float() => Values::Float(vec![f64::NEG_INFINITY]),
@@ -208,7 +195,6 @@ fn lowest(dtype: DType) -> Values {
     }
 }
 
-/// Minimum that propagates NaN.
 fn fmin(x: f64, y: f64) -> f64 {
     if x.is_nan() || y.is_nan() {
         f64::NAN
@@ -217,7 +203,6 @@ fn fmin(x: f64, y: f64) -> f64 {
     }
 }
 
-/// Returns the bit width of `dtype`, counting bool as 1.
 fn bits(dtype: DType) -> u32 {
     match dtype {
         DType::Bool => 1,
@@ -225,7 +210,6 @@ fn bits(dtype: DType) -> u32 {
     }
 }
 
-/// Reinterprets the low `w` bits of `x` as a signed integer.
 fn signed_bits(x: i128, w: u32) -> i128 {
     let bits = unsigned_bits(x, w) as i128;
 
@@ -236,12 +220,11 @@ fn signed_bits(x: i128, w: u32) -> i128 {
     }
 }
 
-/// Returns the low `w` bits of `x`.
 fn unsigned_bits(x: i128, w: u32) -> u128 {
     (x as u128) & ((1u128 << w) - 1)
 }
 
-/// Inverse error function via Giles' single-precision polynomial approximation.
+/// Giles' single-precision polynomial approximation.
 fn erf_inv(x: f64) -> f64 {
     if x.abs() == 1.0 {
         return x * f64::INFINITY;
@@ -286,8 +269,7 @@ fn erf_inv(x: f64) -> f64 {
     p * x
 }
 
-/// Rounds `x` to a float with `exponent_bits` and `mantissa_bits`, like XLA's ReducePrecision: round to nearest
-/// even, overflow to infinity and underflow to signed zero.
+/// Matches XLA ReducePrecision: round-half-even, overflow to inf, underflow to signed zero.
 fn reduce_precision(x: f64, exponent_bits: u32, mantissa_bits: u32) -> f64 {
     if x.is_nan() {
         return x;
@@ -318,7 +300,6 @@ fn reduce_precision(x: f64, exponent_bits: u32, mantissa_bits: u32) -> f64 {
     f64::from_bits(b)
 }
 
-/// Returns the next representable value of float `dtype` after `x` towards `y`.
 fn nextafter(x: f64, y: f64, dtype: DType) -> f64 {
     if x.is_nan() || y.is_nan() {
         return f64::NAN;
@@ -359,7 +340,6 @@ fn nextafter(x: f64, y: f64, dtype: DType) -> f64 {
     }
 }
 
-/// Maximum that propagates NaN.
 fn fmax(x: f64, y: f64) -> f64 {
     if x.is_nan() || y.is_nan() {
         f64::NAN
@@ -368,7 +348,6 @@ fn fmax(x: f64, y: f64) -> f64 {
     }
 }
 
-/// Builds an `out`-shaped tensor whose element at each index is `x[source(index)]`.
 fn gather(x: &Values, out: &TensorType, source: impl Fn(&[usize]) -> usize) -> Values {
     let mut index = Vec::with_capacity(out.numel());
 
@@ -382,14 +361,12 @@ fn gather(x: &Values, out: &TensorType, source: impl Fn(&[usize]) -> usize) -> V
     }
 }
 
-/// Returns the row-major flat offset of `idx` within `shape`.
 fn ravel(idx: impl IntoIterator<Item = usize>, shape: &[usize]) -> usize {
     idx.into_iter()
         .zip(shape)
         .fold(0, |flat, (i, n)| flat * n + i)
 }
 
-/// Reads integer indices into an axis of size `n`, clamped into range.
 fn taken(indices: &Values, n: usize) -> Vec<usize> {
     let Values::Int(v) = indices else {
         unreachable!("integer indices")
@@ -400,7 +377,6 @@ fn taken(indices: &Values, n: usize) -> Vec<usize> {
         .collect()
 }
 
-/// Reads dynamic slice start indices, clamped so a slice of `sizes` stays inside `x`.
 fn starts(x: &TensorType, indices: &[&Values], sizes: &[usize]) -> Vec<usize> {
     indices
         .iter()
@@ -416,7 +392,6 @@ fn starts(x: &TensorType, indices: &[&Values], sizes: &[usize]) -> Vec<usize> {
         .collect()
 }
 
-/// Evaluates one primitive on `args` of `types`, producing a result of type `out`.
 fn eval(p: &Primitive, args: &[&Values], types: &[&TensorType], out: &TensorType) -> Values {
     use Primitive::*;
     use Values::{Float, Int};
@@ -594,8 +569,7 @@ fn eval(p: &Primitive, args: &[&Values], types: &[&TensorType], out: &TensorType
             Float(x.iter().map(|&a| round(f(a), dtype)).collect())
         }
         Cast { .. } => match (args[0], dtype.is_float()) {
-            // Rounded once to the target: a cast to a float narrower than float32 is of a 16-bit or narrower
-            // integer (wider ones are a type error), exact in f64.
+            // Rounded once: ints wider than 16 bits are rejected for sub-f32 targets in type inference.
             (Int(x), true) => Float(
                 x.iter()
                     .map(|&a| match dtype {
@@ -629,7 +603,6 @@ fn eval(p: &Primitive, args: &[&Values], types: &[&TensorType], out: &TensorType
                 _ => lowest(dtype),
             };
 
-            // flat output index each input element accumulates into
             let mut target = Vec::with_capacity(x.numel());
 
             if x.numel() > 0 {
@@ -810,7 +783,6 @@ fn eval(p: &Primitive, args: &[&Values], types: &[&TensorType], out: &TensorType
             }
         }
         Cumsum { axis, reverse, .. } => {
-            // walk each line along `axis` of the `(outer, n, b)` view, backwards when reversed
             let shape = &types[0].shape;
             let n = shape[*axis];
             let b: usize = shape[axis + 1..].iter().product();
@@ -879,7 +851,6 @@ fn eval(p: &Primitive, args: &[&Values], types: &[&TensorType], out: &TensorType
             .collect();
 
             let contracted: Vec<usize> = lhs_contracting.iter().map(|&d| lhs.shape[d]).collect();
-            // per output element, the (lhs, rhs) flat offset pairs summed over the contracting dims
             let mut terms: Vec<Vec<(usize, usize)>> = Vec::with_capacity(out.numel());
 
             if out.numel() > 0 {
@@ -1012,7 +983,6 @@ fn eval(p: &Primitive, args: &[&Values], types: &[&TensorType], out: &TensorType
                 ),
             };
 
-            // per operand: its start along `d` and its offset in the flattened concatenation
             let (mut starts, mut bases) = (Vec::new(), Vec::new());
             let (mut start, mut base) = (0, 0);
 
@@ -1105,7 +1075,6 @@ fn eval(p: &Primitive, args: &[&Values], types: &[&TensorType], out: &TensorType
     }
 }
 
-/// Elementwise select: `x` where `pred` is nonzero, else `y`.
 fn pick<T: Copy>(pred: &[i128], x: &[T], y: &[T]) -> Vec<T> {
     pred.iter()
         .zip(x.iter().zip(y))
@@ -1113,13 +1082,11 @@ fn pick<T: Copy>(pred: &[i128], x: &[T], y: &[T]) -> Vec<T> {
         .collect()
 }
 
-/// Returns the first 32-bit word of Philox4x32-10 for a 64-bit key and counter.
 pub(crate) fn philox_bits(key: u64, counter: u64) -> u32 {
     let counter = [counter as u32, (counter >> 32) as u32, 0, 0];
     philox4x32([key as u32, (key >> 32) as u32], counter)[0]
 }
 
-/// Philox4x32 with 10 rounds: maps a 2-word key and 4-word counter to 4 random words.
 pub(crate) fn philox4x32(mut k: [u32; 2], mut c: [u32; 4]) -> [u32; 4] {
     let mulhilo = |a: u32, b: u32| {
         let p = a as u64 * b as u64;

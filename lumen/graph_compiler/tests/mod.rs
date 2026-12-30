@@ -1,5 +1,3 @@
-//! Tests for the shared graph compiler passes: CSE, simplification, host stages and the pass pipeline.
-
 #[cfg(lumen_mps_linked)]
 mod mps;
 mod tpu;
@@ -8,7 +6,6 @@ use crate::graph::{Graph, Primitive, TensorType, Var};
 use crate::plan::tests::data;
 use crate::{DType, Scalar};
 
-/// `g` as the `Simplify` pass leaves it, with `matched` as given.
 fn simplified(g: &Graph, matched: bool) -> Graph {
     super::pass_container::rewritten::<super::device::Cpu, _>(
         g,
@@ -16,27 +13,22 @@ fn simplified(g: &Graph, matched: bool) -> Graph {
     )
 }
 
-/// `g` as the `Cse` pass leaves it.
 fn cse(g: &Graph) -> Graph {
     super::pass_container::rewritten::<super::device::Cpu, _>(g, super::passes::cse::Cse)
 }
 
-/// An `f32` tensor type of `shape`.
 fn ty(shape: &[usize]) -> TensorType {
     TensorType::new(DType::F32, shape)
 }
 
-/// Applies `p` to `inputs`, panicking on a type error.
 fn apply(g: &mut Graph, p: Primitive, inputs: &[Var]) -> Var {
     g.apply(p, inputs).unwrap()
 }
 
-/// Primitive names of `g`'s nodes, in order.
 fn names(g: &Graph) -> Vec<&'static str> {
     g.nodes().iter().map(|n| n.primitive.name()).collect()
 }
 
-/// A plain `[m, k] x [k, n]` matmul accumulating and returning `f32`.
 fn matmul() -> Primitive {
     DotGeneral {
         lhs_contracting: vec![1],
@@ -48,7 +40,6 @@ fn matmul() -> Primitive {
     }
 }
 
-/// CSE merges the repeated matmul and zero broadcast and keeps the results unchanged.
 #[test]
 fn repeated_computations_run_once() {
     let mut g = Graph::new();
@@ -107,7 +98,6 @@ fn repeated_computations_run_once() {
     assert_eq!(e[0].to_vec::<f32>(), a[0].to_vec::<f32>());
 }
 
-/// CSE keeps nodes that differ in parameters or operand order.
 #[test]
 fn different_parameters_or_order_are_kept() {
     let mut g = Graph::new();
@@ -121,7 +111,6 @@ fn different_parameters_or_order_are_kept() {
     assert_eq!(names(&cse(&g)), names(&g));
 }
 
-/// CSE keeps equal collectives apart: each is a message, and processes must issue as many.
 #[test]
 fn equal_collectives_are_kept() {
     let mut g = Graph::new();
@@ -140,7 +129,6 @@ fn equal_collectives_are_kept() {
     assert_eq!(names(&cse(&g)), ["all_reduce", "all_reduce", "add"]);
 }
 
-/// Asserts `g` and `simplified` produce identical `f32` outputs on `inputs`.
 fn same_values(g: &Graph, simplified: &Graph, inputs: &[crate::Tensor]) {
     let want = g.run(inputs).unwrap();
     let got = simplified.run(inputs).unwrap();
@@ -150,7 +138,6 @@ fn same_values(g: &Graph, simplified: &Graph, inputs: &[crate::Tensor]) {
     }
 }
 
-/// A filled `f32` constant of `shape`.
 fn full(shape: &[usize], value: f64) -> Primitive {
     Full {
         shape: shape.to_vec(),
@@ -159,8 +146,6 @@ fn full(shape: &[usize], value: f64) -> Primitive {
     }
 }
 
-/// Identities, double negation, same-branch selects, no-op casts and reshape, transpose and broadcast
-/// chains all fold away.
 #[test]
 fn algebraic_simplification() {
     let mut g = Graph::new();
@@ -237,8 +222,6 @@ fn algebraic_simplification() {
     same_values(&g, &simplified, &[data(&[2, 3], 1)]);
 }
 
-/// An update as large as its operand (a lone chunk's gradient written into zeros) is the update itself; a smaller
-/// one stays.
 #[test]
 fn whole_updates_are_their_update() {
     let build = |rows: usize| {
@@ -271,7 +254,6 @@ fn whole_updates_are_their_update() {
     assert!(names(&kept).contains(&"dynamic_update_slice"), "{kept}");
 }
 
-/// A transposed matmul becomes a matmul with swapped operands when the untransposed result isn't read.
 #[test]
 fn transposes_of_dots_swap_their_operands() {
     let build = |read_twice: bool| {
@@ -305,8 +287,6 @@ fn transposes_of_dots_swap_their_operands() {
     assert_eq!(names(&twice), ["dot_general", "transpose"], "{twice}");
 }
 
-/// The late fold: a bfloat16 dot's float32 accumulator, cast to bfloat16 (after a reshape too), becomes
-/// one dot rounding to bfloat16 once pattern matching has run; read twice, or before, it stays a cast.
 #[test]
 fn rounding_casts_fold_into_their_dots() {
     let build = |reshaped: bool, read_twice: bool| {
@@ -352,7 +332,6 @@ fn rounding_casts_fold_into_their_dots() {
     assert_eq!(names(&twice), ["dot_general", "cast"], "{twice}");
 }
 
-/// With rearranging enabled, operand transposes move after the elementwise ops into one transpose.
 #[test]
 fn rearranges_move_past_elementwise_primitives() {
     let mut g = Graph::new();
@@ -386,8 +365,6 @@ fn rearranges_move_past_elementwise_primitives() {
     );
 }
 
-/// A widening cast moves after reshapes, transposes and slices, and after a concat only when the
-/// constant it joins survives the round trip.
 #[test]
 fn casts_move_past_layout_primitives() {
     let cast = |dtype| Cast { new_dtype: dtype };
@@ -460,7 +437,6 @@ fn casts_move_past_layout_primitives() {
     }
 }
 
-/// A device multiply copied to the host and multiplied there.
 fn to_host_graph() -> Graph {
     let mut g = Graph::new();
     let x = g.input(ty(&[2]));
@@ -474,7 +450,6 @@ fn to_host_graph() -> Graph {
     g
 }
 
-/// Work after a `ToHost` runs in a separate host stage that reads the copied value.
 #[test]
 fn host_values_run_in_a_host_stage() {
     let device = match crate::device::mps::MPS.is_available() {
@@ -500,8 +475,6 @@ fn host_values_run_in_a_host_stage() {
     }
 }
 
-/// A host stage waits for its copy from the device at a `device_wait` placed after the host work that doesn't
-/// read the copy, so that work overlaps the copy (started without waiting); the result is unchanged.
 #[test]
 fn host_stages_wait_for_copies_at_their_first_reader() {
     let device = match crate::device::mps::MPS.is_available() {
@@ -544,8 +517,6 @@ fn host_stages_wait_for_copies_at_their_first_reader() {
     }
 }
 
-/// A pair swap written as two slices and a concatenation (an interleaved rotary's `cat([x[.., 1:], x[.., :1]])`)
-/// becomes one `SwapPairs` computing the same values; a concatenation of other slices is left alone.
 #[test]
 fn pair_swaps_become_swap_pairs() {
     let mut g = Graph::new();
@@ -600,9 +571,6 @@ fn pair_swaps_become_swap_pairs() {
     }
 }
 
-/// A swap of each head's halves (a rotate-half rotary's `cat([x[.., d/2:], x[.., :d/2]])`) becomes one `SwapPairs` of
-/// distance `d / 2`, and with the first half negated (`cat([-x[.., d/2:], x[.., :d/2]])`) that swap times a sign; each
-/// computes the same values. Halves of a non-power-of-two width keep their slices.
 #[test]
 fn half_swaps_become_swap_pairs_of_half_the_width() {
     let build = |d: usize, negated: bool| {
@@ -666,7 +634,6 @@ fn half_swaps_become_swap_pairs_of_half_the_width() {
     assert!(super::passes::swap_pairs::swapped(&build(12, false)).is_none());
 }
 
-/// A value copied to the host and straight back splits the plan into device, host and device stages.
 #[test]
 fn values_copied_back_at_once_pass_through_a_host_stage() {
     let device = match crate::device::mps::MPS.is_available() {
@@ -703,7 +670,6 @@ fn values_copied_back_at_once_pass_through_a_host_stage() {
     }
 }
 
-/// A `ToDevice` of a device value is a no-op and leaves one unstaged plan.
 #[test]
 fn programs_without_host_values_are_one_plan() {
     let mut g = Graph::new();
@@ -718,8 +684,6 @@ fn programs_without_host_values_are_one_plan() {
     assert_eq!(steps, ["mul"]);
 }
 
-/// A staged program with copies both ways, of a program input and of computed values, computes what the graph does; the
-/// CPU stands in for the device.
 #[test]
 fn staged_programs_compute_the_graphs_values() {
     let mut g = Graph::new();
@@ -750,7 +714,6 @@ fn staged_programs_compute_the_graphs_values() {
     }
 }
 
-/// A returned copy to the host is not waited for, even beside host work reading another copy.
 #[test]
 fn returned_copies_are_not_waited_for() {
     let mut g = Graph::new();
@@ -790,7 +753,6 @@ fn returned_copies_are_not_waited_for() {
     assert_eq!(hosts, [false]);
 }
 
-/// An op reading a copy to the host without its `device_wait` is a compile error, not a read of unwritten memory.
 #[test]
 fn copies_read_without_a_wait_raise() {
     for back in [false, true] {
@@ -804,7 +766,6 @@ fn copies_read_without_a_wait_raise() {
     }
 }
 
-/// Mixing a host value and a device value in one op is a compile error.
 #[test]
 fn ops_on_host_and_device_values_raise() {
     let mut g = Graph::new();
@@ -820,8 +781,6 @@ fn ops_on_host_and_device_values_raise() {
     );
 }
 
-/// A device runs its passes in order and dumps the graph before and after each to `dump_to`: the CPU's CSE shares the
-/// two `exp`s, and its dumps name each of its passes.
 #[test]
 #[cfg_attr(miri, ignore = "file I/O, which Miri isolates")]
 fn a_device_runs_its_passes_in_order_and_dumps_each() {
@@ -878,7 +837,6 @@ fn a_device_runs_its_passes_in_order_and_dumps_each() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// `Strides::of` keeps only the operands not laid out contiguously in their own buffers.
 #[test]
 fn attention_strides_record_only_strided_operands() {
     use super::passes::attention::Strides;
@@ -911,8 +869,6 @@ fn attention_strides_record_only_strided_operands() {
     );
 }
 
-/// `x` (`[8, 32]`) scaled per row by `r` (`[8]`), rounded to bfloat16, times a bfloat16 `w` (`[32, 16]`)
-/// accumulated in float32 and rounded to bfloat16: a norm's `1 / rms` before the next matmul.
 fn row_scaled_matmul(extra_output: bool) -> Graph {
     let mut g = Graph::new();
     let x = g.input(ty(&[8, 32]));
@@ -953,9 +909,6 @@ fn row_scaled_matmul(extra_output: bool) -> Graph {
     g
 }
 
-/// A per-row scale of a matmul's lhs, through a rounding cast, moves to its output: the matmul of the
-/// rounded unscaled rows in float32, times the scale, rounded once to bfloat16; the values the traced
-/// program's to bfloat16 rounding.
 #[test]
 fn row_scale_moves_past_its_matmul() {
     use super::pass_container::rewritten;
@@ -999,8 +952,6 @@ fn row_scale_moves_past_its_matmul() {
     }
 }
 
-/// A per-row division of a matmul's lhs (`x / rms`, the rms kept `[rows, 1]`) moves to its output as a
-/// division; the values the traced program's to float32 rounding.
 #[test]
 fn row_division_moves_past_its_matmul() {
     use super::pass_container::rewritten;
@@ -1038,9 +989,6 @@ fn row_division_moves_past_its_matmul() {
     }
 }
 
-/// A matmul's lhs read elsewhere too (the rounded rows returned) keeps its scale: removing it would
-/// compute the rows twice. A per-column scale (over the contracted axis) does not commute with the matmul
-/// and stays.
 #[test]
 fn shared_lhs_and_column_scales_stay() {
     use super::pass_container::rewritten;
@@ -1074,9 +1022,6 @@ fn shared_lhs_and_column_scales_stay() {
     );
 }
 
-/// A weight's per-output-channel scale (`x · (q · s)`, a dequantized weight's) moves to the matmul's
-/// output columns: the scaled weight is never computed; the values the traced program's to float32
-/// rounding.
 #[test]
 fn column_scale_of_the_weight_moves_past_its_matmul() {
     use super::pass_container::rewritten;
@@ -1114,8 +1059,6 @@ fn column_scale_of_the_weight_moves_past_its_matmul() {
     }
 }
 
-/// `factor` (an input of the kept axes' sizes, or `full`'s rank with 1s on the others when `keepdim`)
-/// broadcast to `full` along `kept`.
 fn broadcast_factor(g: &mut Graph, full: &[usize], kept: &[usize], keepdim: bool) -> Var {
     let sizes: Vec<usize> = match keepdim {
         true => (0..full.len())
@@ -1139,9 +1082,6 @@ fn broadcast_factor(g: &mut Graph, full: &[usize], kept: &[usize], keepdim: bool
     apply(g, spread, &[f])
 }
 
-/// An `[8, 32] x [32, 16]` matmul of `x` stored `[32, 8]` when `xt` and `w` stored `[16, 32]` when `wt`,
-/// its lhs scaled per output row when `row` and its rhs per output column when `col` (each factor of its
-/// kept axis's size, or the operand's rank with 1s when `keepdim`); the graph and its inputs' shapes.
 fn factored_matmul(
     xt: bool,
     wt: bool,
@@ -1193,8 +1133,6 @@ fn factored_matmul(
     (g, shapes)
 }
 
-/// Asserts `out`, `g` reordered, multiplies only after its matmul, `moved` times (one a factor), and
-/// computes `g`'s values to float32 rounding; `case` names the graph.
 fn assert_reordered(g: &Graph, out: &Graph, shapes: &[Vec<usize>], moved: usize, case: &str) {
     let nodes = out.nodes();
     let dot = nodes
@@ -1223,9 +1161,6 @@ fn assert_reordered(g: &Graph, out: &Graph, shapes: &[Vec<usize>], moved: usize,
     }
 }
 
-/// A per-row factor of the lhs and a per-column factor of the rhs, alone or together, move to the
-/// matmul's output in every layout (`x W`, `x W.T`, `x.T W`, `x.T W.T`), each factor of its kept axis's
-/// size or kept with its operand's rank; the values the traced program's to float32 rounding.
 #[test]
 fn factors_move_past_their_matmul_in_every_layout() {
     use super::pass_container::rewritten;
@@ -1245,8 +1180,6 @@ fn factors_move_past_their_matmul_in_every_layout() {
     }
 }
 
-/// A factor along the contracted axis (the lhs's per-column `x · γ` of `x W`, the rhs's per-row
-/// `W · t` of `x W`) does not commute with the matmul and stays, on either side in every layout.
 #[test]
 fn contracted_axis_factors_stay_in_every_layout() {
     use super::pass_container::rewritten;
@@ -1288,9 +1221,6 @@ fn contracted_axis_factors_stay_in_every_layout() {
     }
 }
 
-/// A batched lhs (`[2, 4, 32] x [32, 16]`, `W` or `W.T`) moves its per-token factor (`[2, 4]` or
-/// `[2, 4, 1]`) to the output's rows, with the weight's per-column factor too; the values the traced
-/// program's to float32 rounding.
 #[test]
 fn batched_rows_move_past_their_matmul() {
     use super::pass_container::rewritten;
@@ -1331,8 +1261,6 @@ fn batched_rows_move_past_their_matmul() {
     }
 }
 
-/// `x` (`[8, 128]`) scaled per row by `1 / sqrt(sum(x²))` over its 128-wide rows (a norm's), times `w`
-/// (`[128, 16]`).
 fn norm_scaled_matmul() -> Graph {
     let mut g = Graph::new();
     let x = g.input(ty(&[8, 128]));
@@ -1360,10 +1288,6 @@ fn norm_scaled_matmul() -> Graph {
     g
 }
 
-/// With a tile width, the pass moves only a factor of a reduction over rows wider than the tile (a
-/// norm's `1 / rms` over 128-wide rows past 64-wide tiles), whose rows would otherwise take a pass of
-/// their own after the GEMM; not over rows a tile holds whole (256-wide tiles), nor a factor that is an
-/// input (a per-row scale, a weight's dequantization scale); without one, any factor moves.
 #[test]
 fn reordering_moves_only_factors_of_cross_tile_reductions() {
     use super::pass_container::rewritten;
@@ -1406,9 +1330,6 @@ fn reordering_moves_only_factors_of_cross_tile_reductions() {
     );
 }
 
-/// With `preserve_precision`, a forward reader of a round trip through bfloat16 (`f32(bf16(x))`) reads
-/// `x`; a gradient's reader keeps the round trip (the activation saved in bfloat16); a round trip
-/// through a wider dtype (`bf16(f32(y))`) is dropped for both.
 #[test]
 fn preserve_precision_drops_forward_round_trips() {
     use super::pass_container::rewritten;
@@ -1440,7 +1361,6 @@ fn preserve_precision_drops_forward_round_trips() {
     let nodes = out.nodes();
     let reads = |name: &str| nodes.iter().find(|n| n.primitive.name() == name).unwrap();
 
-    // The forward exp reads x; the gradient's mul reads the round trip; neg reads y.
     assert_eq!(reads("exp").inputs, [out.inputs()[0]], "{out}");
     let mul = reads("mul");
     assert!(mul.backward, "{out}");
@@ -1457,8 +1377,6 @@ fn preserve_precision_drops_forward_round_trips() {
     );
 }
 
-/// Triton runs a matrix-vector product (MPS's GEMV rule: at most 8 rows, the matrix contracted along its last dim)
-/// on its GEMV kernel and keeps it whole over K; more rows, or a matrix read across K, take the GEMM.
 #[test]
 fn triton_gemv_rule_follows_mps() {
     use crate::codegen::dot_general::triton::gemv;
@@ -1480,9 +1398,6 @@ fn triton_gemv_rule_follows_mps() {
     assert!(!gemv(&dot(0), &ty(&[1, 2048]), &ty(&[2048, 3072])));
 }
 
-/// Each device's default pass list (`pass_container/<device>.rs`), in the shared order: every device first runs CSE and
-/// `simplify`, then rejects what it has no kernel for; the CPU then only simplifies, CuTe merges dots, fuses attention
-/// and rotary pair swaps, elementwise work and GEMM epilogues, Triton and TPU run their own lists.
 #[test]
 fn devices_run_the_passes_they_list() {
     use super::device::{Cpu, Cuda, Tpu, Triton};
@@ -1490,7 +1405,6 @@ fn devices_run_the_passes_they_list() {
 
     let config = super::CompilerConfig::default();
 
-    /// The names of device `D`'s passes under `config`, in order.
     fn names<D: Passes>(config: &super::CompilerConfig) -> Vec<&'static str> {
         D::passes(config).iter().map(|p| p.name()).collect()
     }

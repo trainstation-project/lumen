@@ -9,7 +9,6 @@ use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 use crate::tensor::scalar::Scalar;
 
-/// Whether `v` is made by a scalar `i32` integer fill, i.e. a compile-time start index.
 fn constant(graph: &Graph, producer: &[Option<usize>], v: Var) -> bool {
     producer[v].is_some_and(|p| {
         matches!(
@@ -19,8 +18,6 @@ fn constant(graph: &Graph, producer: &[Option<usize>], v: Var) -> bool {
     })
 }
 
-/// Finds chains of constant-start updates, each writing into the previous one's sole result, of at
-/// most `most` updates (a longer one continues as the next chain).
 fn chains(graph: &Graph, most: usize) -> Vec<Vec<usize>> {
     let nodes = graph.nodes();
     let mut producer: Vec<Option<usize>> = vec![None; graph.types.len()];
@@ -31,7 +28,6 @@ fn chains(graph: &Graph, most: usize) -> Vec<Vec<usize>> {
         node.inputs.iter().for_each(|&v| readers[v] += 1);
     }
 
-    // An update whose start indices are all compile-time constants.
     let fixed = |node: &Node| {
         matches!(node.primitive, Primitive::DynamicUpdateSlice)
             && node.inputs[2..]
@@ -49,7 +45,6 @@ fn chains(graph: &Graph, most: usize) -> Vec<Vec<usize>> {
 
         let operand = node.inputs[0];
 
-        // Extend the producer's chain when this update is its only reader and the update shapes match.
         let joined = producer[operand].filter(|&p| {
             fixed(&nodes[p])
                 && readers[operand] == 1
@@ -75,7 +70,6 @@ fn chains(graph: &Graph, most: usize) -> Vec<Vec<usize>> {
     chains
 }
 
-/// Builds the fusion body for `chain`: operand and each update are inputs, starts are rebuilt as constants.
 fn body(graph: &Graph, chain: &[usize]) -> Graph {
     let nodes = graph.nodes();
     let mut out = Graph::new();
@@ -107,7 +101,6 @@ fn body(graph: &Graph, chain: &[usize]) -> Graph {
     out
 }
 
-/// Each update of an `updates` fusion's `body` with its constant start indices, in order.
 pub(crate) fn starts(body: &Graph) -> Vec<(Var, Vec<i64>)> {
     let producer = |v: Var| body.nodes().iter().find(|n| n.output == v);
 
@@ -131,24 +124,17 @@ pub(crate) fn starts(body: &Graph) -> Vec<(Var, Vec<i64>)> {
         .collect()
 }
 
-/// A backend's update chains: how short a chain is worth merging, and how many updates one of its kernels
-/// binds.
 pub(crate) trait Merges {
-    /// Fewest updates in a chain worth merging into one kernel.
     const LEAST: usize;
-    /// Most updates one `updates` kernel binds; by default as many as a chain has.
     const MOST: usize = usize::MAX;
 }
 
-/// Compiler pass merging constant-offset `dynamic_update_slice` chains of `least` to `most` updates (the
-/// buffers one kernel can bind) into `updates` fusions.
 pub(crate) struct Updates {
     pub(crate) least: usize,
     pub(crate) most: usize,
 }
 
 impl Updates {
-    /// The pass, merging the chains device `D` merges.
     pub(crate) fn of<D: Merges>() -> Self {
         Updates {
             least: D::LEAST,
@@ -190,7 +176,6 @@ impl<D> CompilerPass<DeviceModule<'_, D>> for Updates {
         }
 
         for (i, node) in nodes.iter().enumerate() {
-            // Earlier chain members are folded into the fusion emitted at the chain's end.
             if merged[i] && last[i].is_none() {
                 continue;
             }
@@ -200,7 +185,6 @@ impl<D> CompilerPass<DeviceModule<'_, D>> for Updates {
             if let Some(c) = last[i] {
                 let chain = &chains[c];
 
-                // Reads are the chain's base operand followed by each update.
                 let reads: Vec<Var> = std::iter::once(nodes[chain[0]].inputs[0])
                     .chain(chain.iter().map(|&d| nodes[d].inputs[1]))
                     .map(|v| map[v])
@@ -233,10 +217,7 @@ impl<D> CompilerPass<DeviceModule<'_, D>> for Updates {
     }
 }
 
-/// For each of an `updates` chain's updates (all of shape `update`) into an operand of shape `x`: its
-/// start indices clamped so it stays in bounds, and the later updates whose region overlaps its own, which
-/// write over it there. A kernel writing every update at once skips those elements, so the last update to
-/// write an element wins as when they run in order.
+/// Returns `(clamped starts, overlapping later updates)` so parallel writes match sequential order.
 pub(crate) fn overlaps(
     x: &[usize],
     update: &[usize],

@@ -1,7 +1,3 @@
-//! TPU's fusion, by planned groups: plans which nodes fuse together into `elementwise`, `reduction` and `row` kernels
-//! (a reduction with broadcasts), copying a broadcast into each group reading it and splitting off layout ops until
-//! every group's indexing can be planned, and turns the groups into fusions, a reduction's reducing member leading.
-
 use std::collections::HashMap;
 
 use crate::codegen::devices::tpu::fusible;
@@ -12,32 +8,22 @@ use crate::graph::{Graph, Primitive, Var};
 use crate::graph_compiler::device::{DeviceModule, Tpu};
 use crate::graph_compiler::utils::elementwise::{body, fused, members};
 
-/// How a node may join the fusion group of its readers.
 #[derive(Clone, Copy, PartialEq)]
 enum Join {
-    /// Joins its readers' group when the usual rules allow.
     Any,
-    /// Starts its own group, which its producers may still join.
     Alone,
-    /// Stays out of every fusion.
     Bare,
 }
 
-/// Fusion assignment of every node.
 struct Groups {
-    /// Root node of the group each node belongs to, `None` for unfused nodes.
     group: Vec<Option<usize>>,
-    /// Per root, whether its group contains a reduction.
     reduces: Vec<bool>,
 }
 
-/// Whether node `i` is a broadcast.
 fn spreads(graph: &Graph, i: usize) -> bool {
     matches!(graph.nodes()[i].primitive, Primitive::BroadcastInDim { .. })
 }
 
-/// Whether node `i` is a broadcast or a reshape adding or dropping unit dims: layout ops a row kernel runs on its
-/// per-row and per-lane values.
 fn rows_take(graph: &Graph, i: usize) -> bool {
     let node = &graph.nodes()[i];
 
@@ -56,13 +42,11 @@ fn rows_take(graph: &Graph, i: usize) -> bool {
             && unit(node.inputs[0]) == unit(node.output)
 }
 
-/// Whether node `i` moves data by index (a layout op) and isn't plain elementwise.
 fn indexes(graph: &Graph, i: usize) -> bool {
     let p = &graph.nodes()[i].primitive;
     layout(p) && !fusible(p)
 }
 
-/// Groups nodes back to front: each fusible node joins its readers' group when they all share one.
 fn groups(graph: &Graph, join: &[Join]) -> Groups {
     let nodes = graph.nodes();
     let mut readers: Vec<Vec<usize>> = vec![Vec::new(); graph.types.len()];
@@ -80,7 +64,6 @@ fn groups(graph: &Graph, join: &[Join]) -> Groups {
     let mut layouts = vec![false; nodes.len()];
     let reducing = |r: usize| reducible(graph, &nodes[r]);
 
-    // Walk consumers before producers so a producer can join the group of its readers.
     for i in (0..nodes.len()).rev() {
         let (reduction, indexed) = (reducing(i), indexes(graph, i));
 
@@ -102,8 +85,7 @@ fn groups(graph: &Graph, join: &[Join]) -> Groups {
             reducing(r) || indexes(graph, r) || graph.type_of(nodes[r].output).shape == *shape
         };
 
-        // Join only when every reader is in one group; a group holds at most one reduction and never mixes a
-        // reduction with layout ops other than broadcasts and unit reshapes (a row kernel's per-row and per-lane values).
+        // One reduction per group; no layout ops except broadcasts and unit reshapes alongside a reduction.
         let spread = rows_take(graph, i);
 
         let joined = match readers[v].split_first() {
@@ -127,8 +109,6 @@ fn groups(graph: &Graph, join: &[Join]) -> Groups {
     Groups { group, reduces }
 }
 
-/// Groups nodes but the `held` ones (a small fusion's), splitting off layout ops until every elementwise group's
-/// indexing can be planned and every reducing group with broadcasts runs as a row kernel (`row::tpu::fits`).
 fn planned(graph: &Graph, held: &[bool]) -> Groups {
     let mut join: Vec<Join> = held
         .iter()
@@ -152,8 +132,6 @@ fn planned(graph: &Graph, held: &[bool]) -> Groups {
                 .filter(|&j| indexes(graph, j))
                 .collect();
 
-            // Groups whose indexing plans fine stay as they are: a reducing one runs as a row kernel when it has
-            // broadcasts, else as a reduction.
             let fine = |b: &Graph| match groups.reduces[root] {
                 true => crate::codegen::row::tpu::fits(b),
                 false => plan(b, 0).is_ok(),
@@ -164,8 +142,7 @@ fn planned(graph: &Graph, held: &[bool]) -> Groups {
             }
 
             changed = true;
-            // Isolate the offending layout ops: drop a lone root from fusion, otherwise give each non-root layout op
-            // its own group, broadcasts last (a group's broadcasts plan once its reshapes and transposes are out).
+            // Isolate offending layout ops: drop a lone root, otherwise split non-root ops (broadcasts last).
             let joined: Vec<usize> = layouts.iter().copied().filter(|&j| j != root).collect();
             let broadcast = |j: &usize| spreads(graph, *j);
 
@@ -186,10 +163,6 @@ fn planned(graph: &Graph, held: &[bool]) -> Groups {
     }
 }
 
-/// Each node's small fusion (`codegen::elementwise::tpu::small`), by its root (its last node): the connected groups
-/// of two or more nodes the small kernel takes, each reading only graph inputs and other such nodes (so the group is
-/// computed from inputs alone) and building on an iota (a table, as a rotary's angles or its swap's sign), whose inputs
-/// and outputs it reads and writes whole, all joined into one fusion.
 fn small_groups(graph: &Graph) -> Vec<Option<usize>> {
     use crate::codegen::elementwise::tpu::small::{buffer, takes};
 
@@ -212,7 +185,6 @@ fn small_groups(graph: &Graph) -> Vec<Option<usize>> {
                 .all(|&v| producer[v].is_none_or(|k| ok[k]));
     }
 
-    // Connected groups of taken nodes, by union-find.
     let mut parent: Vec<usize> = (0..nodes.len()).collect();
 
     fn find(parent: &mut [usize], mut i: usize) -> usize {
@@ -268,7 +240,7 @@ fn small_groups(graph: &Graph) -> Vec<Option<usize>> {
         }
     }
 
-    // The groups read graph inputs alone, so they run as one kernel, rooted at their last node.
+    // Small groups read graph inputs alone, so they run as one kernel at their last node.
     let root = (0..nodes.len()).rev().find(|&k| group[k].is_some());
     group
         .iter_mut()
@@ -277,7 +249,6 @@ fn small_groups(graph: &Graph) -> Vec<Option<usize>> {
     group
 }
 
-/// `graph` with the nodes `group` assigns a group moved to its start, in order (they read graph inputs alone).
 fn first(graph: &Graph, group: &[Option<usize>]) -> Graph {
     if group.iter().all(Option::is_none) {
         return graph.clone();
@@ -310,17 +281,12 @@ fn first(graph: &Graph, group: &[Option<usize>]) -> Graph {
     out
 }
 
-/// `graph` with each broadcast its planned groups leave alone (its readers in several groups) copied into each
-/// elementwise group reading it, so every copy fuses there and no kernel writes the broadcast whole; the original stays
-/// for readers no copy serves (a reducing group, a graph output, a node no group takes).
 fn shared_broadcasts(graph: &Graph) -> Graph {
     let nodes = graph.nodes();
     let small = small_groups(graph);
     let held: Vec<bool> = small.iter().map(Option::is_some).collect();
     let Groups { group, .. } = planned(graph, &held);
 
-    // A reader's group takes a copy unless it is a small fusion's: an elementwise group plans it, a reducing one runs
-    // it in a row kernel (`planned` splits it off again otherwise).
     let takes = |r: usize| group[r].filter(|_| small[r].is_none());
 
     let alone = |b: usize| {
@@ -350,7 +316,6 @@ fn shared_broadcasts(graph: &Graph) -> Graph {
         map[v] = out.input(graph.type_of(v).clone());
     }
 
-    // Each copied broadcast's copy per reading group, made right before the group's first reader.
     let mut copies: HashMap<(usize, usize), Var> = HashMap::new();
     let producer = |v: Var| nodes.iter().position(|n| n.output == v);
 
@@ -389,12 +354,8 @@ fn shared_broadcasts(graph: &Graph) -> Graph {
     out.prune().0
 }
 
-/// Rewrites `graph` with each planned group replaced by one fusion, named `reduction` when it reduces, and each small
-/// group (`small_groups`) by a `small` fusion. Broadcasts read by several groups are first copied into each
-/// (`shared_broadcasts`).
 pub(crate) fn elementwise_fusion(graph: &Graph) -> Graph {
-    // Small groups read graph inputs alone: they move to the start, so each fusion (at its last node) precedes every
-    // reader of its values.
+    // Small groups read graph inputs alone, so they move to the start before any reader.
     let moved = shared_broadcasts(&first(graph, &small_groups(graph)));
     let graph = &moved;
     let nodes = graph.nodes();
@@ -414,8 +375,7 @@ pub(crate) fn elementwise_fusion(graph: &Graph) -> Graph {
         node.inputs.iter().for_each(|&v| readers[v].push(i));
     }
 
-    // A slice alone in its group stays out: `place_views` may make it a view, else `alone` wraps it. So does a reshape
-    // keeping every element in its tile (a leading unit axis added or dropped): the plan reads its input's memory as it.
+    // Keep lone slices (potential views) and tile-preserving reshapes out of fusions.
     for (i, node) in nodes.iter().enumerate() {
         let view = match node.primitive {
             Primitive::Slice { .. } => true,
@@ -434,8 +394,7 @@ pub(crate) fn elementwise_fusion(graph: &Graph) -> Graph {
         graph,
         &group,
         |root, members| {
-            // A reducing member leads a reduction so the kernel is built around it (and is in its scope); a reducing
-            // group with broadcasts (`planned` checked it fits) is a row kernel's body.
+            // A reducing member leads a reduction so the kernel is built around it.
             let main = members.iter().find(|&&j| reducible(graph, &nodes[j]));
             let row = reduces[root] && members.iter().any(|&j| rows_take(graph, j));
 
@@ -446,7 +405,6 @@ pub(crate) fn elementwise_fusion(graph: &Graph) -> Graph {
                 _ => (crate::codegen::fusion::ELEMENTWISE, root),
             }
         },
-        // A small group's other values read outside it are its further outputs.
         |root| match small[root] {
             Some(_) => members(&group, root)
                 .into_iter()
@@ -462,9 +420,7 @@ pub(crate) fn elementwise_fusion(graph: &Graph) -> Graph {
     )
 }
 
-/// TPU's fusion (the `fusion` pass): its planned groups.
 impl super::Fuses for Tpu {
-    /// Rewrites the graph with each planned group fused into an `elementwise` or `reduction` fusion.
     fn fuse(m: &mut DeviceModule<'_, Tpu>) -> Result<(), String> {
         m.graph = elementwise_fusion(&m.graph);
         Ok(())

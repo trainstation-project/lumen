@@ -3,12 +3,7 @@ use crate::codegen::fusion::CONCATENATE;
 use crate::graph::Primitive;
 use crate::graph_compiler::device::DeviceModule;
 
-/// TPU's lone kernels: each concatenation not written in place, copied by a `CONCATENATE` fusion of its own, and each
-/// slice fusion left out and `place_views` made no view, copied by an `elementwise` one when that plans; TPU passes no
-/// input by value.
 impl super::Lone for DeviceModule<'_, Tpu> {
-    /// Whether `node` is a concatenation not written in place, or a slice that is no view whose elementwise kernel
-    /// plans (others stay as fusion left them).
     fn alone(graph: &crate::graph::Graph, node: &crate::graph::Node) -> bool {
         let planned = || {
             let i = graph

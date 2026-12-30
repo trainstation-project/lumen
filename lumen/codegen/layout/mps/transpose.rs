@@ -1,5 +1,3 @@
-//! Metal source for transposes fused with elementwise ops, staged through threadgroup tiles so
-//! both the reads and the writes are coalesced.
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -14,7 +12,6 @@ use crate::codegen::store::mps::{gather_index, written};
 use crate::graph::{Graph, TensorType, Var};
 
 impl TransposeTiling {
-    /// Launch grid: one threadgroup per `TILE` x `TILE` tile of each batch.
     pub(crate) fn grid(&self) -> crate::runtime::kernel::mps::Grid {
         let batches = self.batch.iter().map(|d| d.0).product();
         crate::runtime::kernel::mps::Grid::Groups([
@@ -25,14 +22,10 @@ impl TransposeTiling {
     }
 }
 
-/// Metal layout: tiled transposes fused with elementwise ops; plain layout steps run the fixed strided copy.
 impl LayoutCodegen for Mps {
-    /// The kernel's name and source.
     type Code = (String, String);
     type Options = HashMap<usize, (usize, Vec<usize>)>;
 
-    /// The tiled transpose kernel: loads each hero transpose's input into a tile at input order, then
-    /// computes and stores the outputs reading the tile transposed.
     fn transpose(
         body: &Graph,
         by_value: &[bool],
@@ -122,7 +115,6 @@ impl LayoutCodegen for Mps {
         )))
     }
 
-    /// None: a reshape runs the fixed strided copy.
     fn reshape(from: &TensorType, to: &TensorType) -> Result<(String, String), String> {
         Err(format!(
             "a reshape of {from} to {to} runs Metal's strided copy"

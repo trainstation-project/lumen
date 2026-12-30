@@ -10,8 +10,6 @@ impl<D> CompilerPass<DeviceModule<'_, D>> for TakeAlongAxis {
         "take_along_axis"
     }
 
-    /// Rewrites each `take_along_axis` as a gather from the flattened operand at flat positions built from
-    /// iotas and the indices (int64 for 64-bit indices, int32 otherwise).
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
         let graph = m.graph();
 
@@ -49,7 +47,6 @@ impl<D> CompilerPass<DeviceModule<'_, D>> for TakeAlongAxis {
             let mut flat = None;
             let mut stride = 1;
 
-            // Flat position: sum over dims of the coordinate (the index along `axis`) times the stride.
             for d in (0..x.shape.len()).rev() {
                 let at = match d == axis {
                     true if indices.dtype == dtype => inputs[1],

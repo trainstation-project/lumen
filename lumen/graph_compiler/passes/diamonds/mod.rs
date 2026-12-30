@@ -1,45 +1,3 @@
-//! Normalization rows ("diamonds"): a value combined with a broadcast of its own last-axis reduction, such as
-//! softmax, RMS norm or layer norm. A backend can run each one as a single row kernel. This folder finds those
-//! rows. On TPU it fuses them directly; on MPS and Triton it hands them to `fusion`.
-//!
-//! ## Pattern
-//!
-//! - A diamond is an elementwise node `side op broadcast(reduce(x))`, where `side` and `x` come from the same
-//!   value through trivial ops. For `Add`, `Mul` and `Max` either operand may be the side. Single-use
-//!   elementwise producers of that value are absorbed too.
-//! - `diamonds(graph, fusible)` builds one `Row` per diamond, then grows it:
-//!   - A diamond over the root of an earlier row that only it reads absorbs that row (chained norms).
-//!   - `grown` extends rows backwards over same-shaped producers, per-row values and earlier rows, so a
-//!     pattern with several reductions becomes one row.
-//!   - `consumed` moves a row's root forward to a later elementwise consumer whose cheap inputs reach the row.
-//! - Only nodes the backend's `Fusible` accepts go into a row.
-//! - `Row` lists the root, the last-axis reductions, the other inner nodes, the nodes read outside the row,
-//!   attached column partial sums, and `statistics` (a matmul's rows plus per-row values of one reduction of
-//!   them, CODA's statistics).
-//!
-//! ## Passes (both named `normalization_diamonds`)
-//!
-//! - `Diamonds` - finds the rows, and with `partials` splits column sums over the same rows into a per-group
-//!   partial inside the row kernel plus a final sum over groups (bounded by the backend's `Partials`:
-//!   widest row, most and fewest groups). It stores the rows in the module (`RowsModule::rows_mut`, i.e.
-//!   `DeviceModule::rows`). It runs after `dynamic_update_slices`, and `fusion` consumes and clears the rows.
-//! - `FusedDiamonds` - finds the rows and rewrites each one whose body the backend `fits` into a `row`
-//!   fusion (`fused`), with extra outputs through `FusionOutput`. A row is emitted only when it is convex
-//!   and sealed. It runs after `canonicalize_dots` and before TPU's `dot_rows`.
-//!
-//! ## Devices
-//!
-//! - `Diamonds` runs, with `fuse` and `normalization_diamonds`, on each device implementing `NormalizationRows` (the
-//!   nodes its fusion fuses into a row, and its row kernels' `Partials`, in `<device>.rs`): MPS and Triton, finding the
-//!   same rows.
-//! - `FusedDiamonds` runs, with `normalization_diamonds`, on each device implementing `FusedRows` (the nodes its row
-//!   kernel takes and the bodies that fit it): TPU.
-//! - CUDA and CPU run neither.
-//!
-//! `depends_on`, `softmax_pair` (`sum(exp(x - max(x)))` over the same axes) and `tile_reductions` (which leading row
-//! reductions a tiled pass may take partially; used by the MPS and Triton wide GEMM row kernels via `codegen::row::wide`) are helpers
-//! codegen uses.
-
 #[cfg(lumen_mps_linked)]
 mod mps;
 mod tpu;
@@ -51,28 +9,19 @@ use crate::graph_compiler::passes::{CompilerPass, Module};
 use crate::graph_compiler::{constant, elementwise};
 use std::collections::HashMap;
 
-/// Whether the backend can put a node in a row kernel.
 pub(crate) type Fusible = fn(&Graph, &Node) -> bool;
 
-/// Nodes of one row kernel, as node indices into the graph.
 #[derive(Debug, Clone)]
 pub(crate) struct Row {
-    /// Last node of the row; its output is the kernel's main result.
     pub root: usize,
-    /// Last-axis reductions computed inside the row.
     pub reductions: Vec<usize>,
-    /// Other nodes computed inside the row.
     pub inner: Vec<usize>,
-    /// Nodes whose values are also read outside the row (or are graph outputs).
     pub outputs: Vec<usize>,
-    /// Partial column sums a backend attached to the row.
     pub partials: Vec<usize>,
-    /// Whether the row is a matmul's rows and per-row values of one reduction of them, whose result
-    /// leaves the row only per row (CODA's statistics): it may write whole rows other kernels read.
+    /// Single-reduction matmul row whose outputs leave only per row; may write whole rows.
     pub statistics: bool,
 }
 
-/// Every row kernel in `graph`, built from diamonds and then grown backwards and forwards.
 pub(crate) fn diamonds(graph: &Graph, fusible: Fusible) -> Vec<Row> {
     let finder = Finder::new(graph, fusible);
     let mut rows: Vec<Row> = Vec::new();
@@ -116,8 +65,6 @@ pub(crate) fn diamonds(graph: &Graph, fusible: Fusible) -> Vec<Row> {
     rows
 }
 
-/// Grows rows backwards from each free elementwise root, absorbing same-shaped producers, per-row
-/// values and earlier rows, so a pattern with several reductions becomes one row.
 fn grown(finder: &Finder, rows: &mut Vec<Row>) {
     let graph = finder.graph;
     let nodes = graph.nodes();
@@ -159,8 +106,6 @@ fn grown(finder: &Finder, rows: &mut Vec<Row>) {
         let ty = graph.type_of(root.output);
         let rows_of: &[Row] = rows;
 
-        // Flood-fill earlier nodes that fit a layout of `rows` elements with rows of `n`; with
-        // `statistics`, values of the rows themselves read after the root are written too.
         let grow =
             |rows: usize, n: usize, statistics: bool| -> (Vec<bool>, Vec<usize>, Vec<usize>) {
                 let each = rows / n;
@@ -190,8 +135,7 @@ fn grown(finder: &Finder, rows: &mut Vec<Row>) {
                         && !finder.readers[v].is_empty()
                         && finder.readers[v].iter().all(|&r| inside[r]);
 
-                    // Per-row values may also be read after the root: they become row outputs; in a
-                    // statistics row so may the rows themselves (a matmul's rows, a residual stream).
+                    // Statistics rows may also expose whole rows read after the root.
                     let rows_written = statistics && shaped(v);
 
                     let read_after = (!finder.output[v] || rows_written)
@@ -268,10 +212,7 @@ fn grown(finder: &Finder, rows: &mut Vec<Row>) {
             _ => None,
         };
 
-        // A per-row root's row needs several reductions, or one over a matmul's rows whose result
-        // leaves the row only per row (a statistics row): a row node reads a matmul, so the fusion
-        // makes the row its epilogue, and the row writes rows another kernel reads, which it then
-        // doesn't read again (a lone statistic is a reduction kernel's).
+        // A lone reduction fits a per-row root only as a matmul statistics row.
         let dot = |inside: &[bool]| {
             let matmul = |v: Var| {
                 finder.producer[v]
@@ -347,7 +288,6 @@ fn grown(finder: &Finder, rows: &mut Vec<Row>) {
     }
 }
 
-/// Whether `v` is computed only from iotas and constants through layout and elementwise ops.
 fn indices(graph: &Graph, producer: &[Option<usize>], v: Var) -> bool {
     let Some(p) = producer[v] else { return false };
     let node = &graph.nodes()[p];
@@ -362,8 +302,6 @@ fn indices(graph: &Graph, producer: &[Option<usize>], v: Var) -> bool {
     }
 }
 
-/// Moves each row's root forward to a later elementwise consumer whose cheap input cone reaches the
-/// row, so that consumer is computed in the row kernel too.
 fn consumed(finder: &Finder, rows: &mut [Row]) {
     let graph = finder.graph;
     let nodes = graph.nodes();
@@ -414,7 +352,6 @@ fn consumed(finder: &Finder, rows: &mut [Row]) {
                 )
         };
 
-        // Candidates are the last elementwise nodes of a chain, tried from the end of the graph.
         let candidate = |c: usize| {
             finder.live[c]
                 && elementwise(&nodes[c].primitive)
@@ -483,7 +420,6 @@ fn consumed(finder: &Finder, rows: &mut [Row]) {
                     .collect();
 
                 if finder.output[v] || !readers.is_empty() {
-                    // Per-row values, or (in a statistics row) the rows themselves, are written.
                     let written = graph.type_of(v).numel() == each || statistics && shaped(v);
 
                     if !written {
@@ -536,7 +472,6 @@ fn consumed(finder: &Finder, rows: &mut [Row]) {
     }
 }
 
-/// Length of the reduced last axis behind per-row value `root`, through elementwise and layout ops.
 fn row_length(finder: &Finder, root: usize) -> Option<usize> {
     let graph = finder.graph;
     let nodes = graph.nodes();
@@ -579,23 +514,16 @@ fn row_length(finder: &Finder, root: usize) -> Option<usize> {
     None
 }
 
-/// Producers, readers and liveness of a graph's values, for row matching.
 pub(crate) struct Finder<'a> {
     graph: &'a Graph,
-    /// Whether the backend can fuse a node.
     fusible: Fusible,
-    /// Node producing each value.
     pub(crate) producer: Vec<Option<usize>>,
-    /// Live nodes reading each value.
     pub(crate) readers: Vec<Vec<usize>>,
-    /// Whether each value is a graph output.
     pub(crate) output: Vec<bool>,
-    /// Whether each node feeds a graph output.
     pub(crate) live: Vec<bool>,
 }
 
 impl<'a> Finder<'a> {
-    /// Finder over `graph` with uses and liveness computed.
     pub(crate) fn new(graph: &'a Graph, fusible: Fusible) -> Self {
         let nodes = graph.nodes();
         let n = graph.types.len();
@@ -637,12 +565,10 @@ impl<'a> Finder<'a> {
         }
     }
 
-    /// Whether `v` isn't an output and only `nodes` read it.
     fn read_only_by(&self, v: Var, nodes: &[usize]) -> bool {
         !self.output[v] && self.readers[v].iter().all(|r| nodes.contains(r))
     }
 
-    /// Whether `v` is a constant or a broadcast graph input (the same for every element of a row).
     fn splat(&self, v: Var) -> bool {
         let graph_input = |v: Var| self.producer[v].is_none();
 
@@ -655,8 +581,6 @@ impl<'a> Finder<'a> {
             })
     }
 
-    /// Whether node `i` is a reshape or an elementwise op on one non-splat value; it must be
-    /// single-use unless `shared`.
     fn trivial(&self, i: usize, shared: bool) -> bool {
         let node = &self.graph.nodes()[i];
 
@@ -672,7 +596,6 @@ impl<'a> Finder<'a> {
         }
     }
 
-    /// The non-splat operand of node `i`.
     fn through(&self, i: usize) -> Var {
         let inputs = &self.graph.nodes()[i].inputs;
 
@@ -682,7 +605,6 @@ impl<'a> Finder<'a> {
         }
     }
 
-    /// Walks back from `v` through trivial nodes to one matching `is`; returns it and the path.
     fn edge(
         &self,
         mut v: Var,
@@ -707,8 +629,6 @@ impl<'a> Finder<'a> {
         }
     }
 
-    /// The row rooted at elementwise node `i` combining a value with a broadcast of its reduction,
-    /// and the value both sides derive from.
     fn diamond(&self, i: usize) -> Option<(Row, Var)> {
         let nodes = self.graph.nodes();
         let root = &nodes[i];
@@ -734,8 +654,6 @@ impl<'a> Finder<'a> {
             .find_map(|&(side, reduced)| self.closed(i, side, reduced))
     }
 
-    /// Matches `side op broadcast(reduce(x))` at node `i` where `side` and `x` derive from the same value
-    /// through trivial ops; also absorbs single-use elementwise producers of that value.
     fn closed(&self, i: usize, side: Var, reduced: Var) -> Option<(Row, Var)> {
         let nodes = self.graph.nodes();
         let ty = self.graph.type_of(nodes[i].output);
@@ -803,7 +721,6 @@ impl<'a> Finder<'a> {
 
         inner.push(r);
 
-        // Pull in elementwise ops above the shared value that only the row reads.
         while let Some(k) = self.producer[producer] {
             let node = &nodes[k];
             let mut inside = inner.clone();
@@ -839,8 +756,6 @@ impl<'a> Finder<'a> {
         Some((row, producer))
     }
 
-    /// Row nodes whose values are needed outside the row; `None` when one is read before the root
-    /// or the broadcast is read by something that can't fuse.
     fn outputs(
         &self,
         root: usize,
@@ -893,23 +808,15 @@ impl<'a> Finder<'a> {
     }
 }
 
-/// A candidate `row` fusion extracted from a diamond.
 struct Fused {
-    /// Sorted node indices folded into the fusion.
     members: Vec<usize>,
-    /// Values read from outside the fusion, in body input order.
     reads: Vec<Var>,
-    /// Values the fusion produces: the root's first, then the row's extra outputs and partials.
     outputs: Vec<Var>,
-    /// Members that only lay out an output (a broadcast of a row's `rms`) and are also read outside:
-    /// emitted again there, reading the fusion's output.
+    /// Layout-only members over an output that outside readers recompute.
     cloned: Vec<usize>,
     body: Graph,
 }
 
-/// Collects the members, external reads, outputs and body graph of `row`; with `recompute`, the
-/// layout ops and constants it reads that the backend can fuse are computed in it too, up to the
-/// values rows write (`written`).
 fn fusion(graph: &Graph, row: &Row, fusible: Fusible, written: &[bool], recompute: bool) -> Fused {
     let nodes = graph.nodes();
 
@@ -930,8 +837,7 @@ fn fusion(graph: &Graph, row: &Row, fusible: Fusible, written: &[bool], recomput
         producer[node.output] = Some(k);
     }
 
-    // Layout ops and constants the row reads are recomputed in it (index maps, not loads); other
-    // readers still get them from outside.
+    // Recompute layout ops and constants inside the row so they aren't loaded.
     let recomputed = |k: usize| {
         matches!(
             nodes[k].primitive,
@@ -1025,7 +931,6 @@ fn fusion(graph: &Graph, row: &Row, fusible: Fusible, written: &[bool], recomput
     }
 }
 
-/// Whether no read of `f` depends on one of its members, so the fusion can be emitted as one node.
 fn convex(graph: &Graph, f: &Fused) -> bool {
     let mut after = vec![false; graph.types.len()];
 
@@ -1037,7 +942,6 @@ fn convex(graph: &Graph, f: &Fused) -> bool {
     !f.reads.iter().any(|&v| after[v])
 }
 
-/// Whether every member value not exposed as an output or cloned is read only inside the fusion.
 fn sealed(graph: &Graph, f: &Fused) -> bool {
     let inside = |v: Var| {
         let readers = graph
@@ -1061,7 +965,6 @@ fn sealed(graph: &Graph, f: &Fused) -> bool {
         .all(|v| f.outputs.contains(&v) || inside(v))
 }
 
-/// Rewrites `graph` with each row whose body the backend `fits` replaced by a `row` fusion.
 pub(crate) fn fused(
     graph: &Graph,
     rows: &[Row],
@@ -1080,7 +983,6 @@ pub(crate) fn fused(
     }
 
     for row in rows {
-        // Recomputing the row's reads, or failing that reading them, whichever the backend can run.
         let found = [true, false].into_iter().find_map(|recompute| {
             let f = fusion(graph, row, fusible, &written, recompute);
             (fits(&f.body) && convex(graph, &f) && sealed(graph, &f)).then_some(f)
@@ -1109,8 +1011,7 @@ pub(crate) fn fused(
         map[v] = out.input(graph.type_of(v).clone());
     }
 
-    // Emit nodes in order but defer any whose reads aren't mapped yet: a fusion emitted at its root
-    // may read values made later in the graph, and its readers then wait for it.
+    // Defer nodes until their inputs are mapped; a fusion at its root can depend on later nodes.
     let mut deferred: Vec<usize> = Vec::new();
 
     for i in 0..nodes.len() {
@@ -1143,8 +1044,7 @@ pub(crate) fn fused(
     compacted(&out)
 }
 
-/// `graph` without dead values, each `row` fusion writing only the outputs still read (a value a row
-/// once exposed can go unread once its readers recompute it).
+/// Prunes dead values and strips unused extra outputs from `row` fusions.
 fn compacted(graph: &Graph) -> Graph {
     let (graph, _) = graph.prune();
     let nodes = graph.nodes();
@@ -1158,7 +1058,6 @@ fn compacted(graph: &Graph) -> Graph {
 
     let mut out = Graph::new();
     let mut map: Vec<Var> = vec![usize::MAX; graph.types.len()];
-    // New position of each kept output of each row fusion, by its old index.
     let mut position: Vec<Vec<Option<usize>>> = vec![Vec::new(); graph.types.len()];
 
     for &v in graph.inputs() {
@@ -1215,7 +1114,6 @@ fn compacted(graph: &Graph) -> Graph {
     out
 }
 
-/// Copies `node` unchanged into `out`.
 fn copy(out: &mut Graph, map: &mut [Var], node: &Node) {
     out.set_origin(node);
     let inputs: Vec<Var> = node.inputs.iter().map(|&v| map[v]).collect();
@@ -1227,7 +1125,6 @@ fn copy(out: &mut Graph, map: &mut [Var], node: &Node) {
     out.set_label(map[node.output], node.label);
 }
 
-/// Emits `f` as a `row` fusion, with extra outputs exposed through `FusionOutput` nodes.
 fn emit(out: &mut Graph, map: &mut [Var], graph: &Graph, node: &Node, f: Fused) {
     out.set_origin(node);
     let nodes = graph.nodes();
@@ -1256,8 +1153,6 @@ fn emit(out: &mut Graph, map: &mut [Var], graph: &Graph, node: &Node, f: Fused) 
     }
 }
 
-/// How a backend's row kernels take column sums along: the widest row, and the most and fewest row
-/// groups a sum is split into.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Partials {
     pub columns: usize,
@@ -1265,31 +1160,21 @@ pub(crate) struct Partials {
     pub fewest_groups: usize,
 }
 
-/// A module that keeps the normalization rows the diamonds pass finds, for its fusion to fuse.
 pub(crate) trait RowsModule: Module {
-    /// The rows found so far, which the fusion consumes.
     fn rows_mut(&mut self) -> &mut Vec<Row>;
 }
 
-/// A backend whose fusion fuses normalization rows (the `normalization_diamonds` pass, `Diamonds`):
-/// the nodes it fuses into a row, and how its row kernels take column sums along.
 pub(crate) trait NormalizationRows {
-    /// Its row kernels' bounds on column sums riding along a row as per-group partials.
     const PARTIALS: crate::graph_compiler::passes::diamonds::Partials;
-    /// Whether its fusion can put `node` of `graph` in a row.
     fn fusible(graph: &crate::graph::Graph, node: &crate::graph::Node) -> bool;
 }
 
-/// Compiler pass finding each normalization row the backend's fusion can merge (`fusible`), with column
-/// sums over the same rows riding along as per-group partials within `partials`, and keeping them for its
-/// fusion.
 pub(crate) struct Diamonds {
     pub fusible: Fusible,
     pub partials: Partials,
 }
 
 impl Diamonds {
-    /// The pass, fusing the rows device `D`'s kernels take.
     pub(crate) fn of<D: NormalizationRows>() -> Self {
         Diamonds {
             fusible: D::fusible,
@@ -1299,12 +1184,10 @@ impl Diamonds {
 }
 
 impl<D: NormalizationRows> CompilerPass<DeviceModule<'_, D>> for Diamonds {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "normalization_diamonds"
     }
 
-    /// Stores the rows found and the graph rewritten for their partial sums.
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
         let found = diamonds(m.graph(), self.fusible);
         let (graph, rows) = partials(m.graph(), found, self.fusible, self.partials);
@@ -1314,24 +1197,17 @@ impl<D: NormalizationRows> CompilerPass<DeviceModule<'_, D>> for Diamonds {
     }
 }
 
-/// A backend fusing each normalization row into a `row` fusion of its own (the graph compiler's
-/// `normalization_diamonds` pass, `FusedDiamonds`; TPU's): the nodes its row kernel takes and the bodies that fit it.
 pub(crate) trait FusedRows {
-    /// Whether the row kernel takes `node` of `graph`.
     fn fusible(graph: &crate::graph::Graph, node: &crate::graph::Node) -> bool;
-    /// Whether a row body fits the row kernel.
     fn fits(body: &crate::graph::Graph) -> bool;
 }
 
-/// Compiler pass replacing each normalization row the backend's row kernel can take (`fusible` nodes, a
-/// body that `fits`) with a `row` fusion of its own.
 pub(crate) struct FusedDiamonds {
     pub fusible: Fusible,
     pub fits: fn(&Graph) -> bool,
 }
 
 impl FusedDiamonds {
-    /// The pass, with the rows device `D`'s row kernel fits.
     pub(crate) fn of<D: FusedRows>() -> Self {
         FusedDiamonds {
             fusible: D::fusible,
@@ -1341,12 +1217,10 @@ impl FusedDiamonds {
 }
 
 impl<D: FusedRows> CompilerPass<DeviceModule<'_, D>> for FusedDiamonds {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "normalization_diamonds"
     }
 
-    /// Rewrites the graph with each row fused.
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
         let rows = diamonds(m.graph(), self.fusible);
         *m.graph_mut() = fused(m.graph(), &rows, self.fusible, self.fits);
@@ -1354,9 +1228,6 @@ impl<D: FusedRows> CompilerPass<DeviceModule<'_, D>> for FusedDiamonds {
     }
 }
 
-/// Splits column sums that can share a row kernel into a per-group partial sum attached to that row
-/// and a final sum over the groups, within `limits`; returns the rewritten graph and rows with
-/// remapped node indices.
 pub(crate) fn partials(
     graph: &Graph,
     mut rows: Vec<Row>,
@@ -1376,7 +1247,6 @@ pub(crate) fn partials(
         }
     }
 
-    // Whether `v` depends on a node `on` accepts, looking only at producers at or after `floor`.
     let depends = |v: Var, on: &dyn Fn(usize) -> bool, floor: usize| {
         let (mut seen, mut stack) = (vec![false; nodes.len()], vec![v]);
 
@@ -1398,7 +1268,6 @@ pub(crate) fn partials(
 
     let mut attach: Vec<Option<(usize, usize)>> = vec![None; nodes.len()];
 
-    // Look for sums over every axis but the last of a fusible value.
     for (c, node) in nodes.iter().enumerate() {
         let Primitive::ReduceSum { axes, .. } = &node.primitive else {
             continue;
@@ -1418,7 +1287,6 @@ pub(crate) fn partials(
             continue;
         }
 
-        // Use the largest group count up to `limits.groups` that divides the row count.
         let count = ty.numel() / n;
 
         let Some(groups) = (1..=limits.groups.min(count))
@@ -1429,7 +1297,6 @@ pub(crate) fn partials(
             continue;
         };
 
-        // Walk back through fusible non-reduction producers to find the values the sum's operand is built from.
         let (mut reads, mut stack) = (Vec::new(), vec![x]);
 
         while let Some(v) = stack.pop() {
@@ -1449,8 +1316,6 @@ pub(crate) fn partials(
             }
         }
 
-        // Attach to a row of the same shape that shares those values, is not needed to compute them,
-        // and does not itself depend on the sum.
         attach[c] = rows
             .iter()
             .enumerate()
@@ -1507,7 +1372,6 @@ pub(crate) fn partials(
         let mut primitive = node.primitive.clone();
 
         if let Some((r, groups)) = attach[i] {
-            // Rewrite as reshape to `[groups, rows/groups, n]`, sum within each group, then sum the groups.
             let Primitive::ReduceSum { accum_dtype, .. } = node.primitive else {
                 unreachable!("a sum")
             };
@@ -1560,7 +1424,6 @@ pub(crate) fn partials(
     (out, rows)
 }
 
-/// Whether `v` depends on any of `of` through the body's nodes.
 pub(crate) fn depends_on(body: &Graph, v: Var, of: &[Var]) -> bool {
     let producer: HashMap<Var, &Node> = body.nodes().iter().map(|n| (n.output, n)).collect();
     let (mut stack, mut seen) = (vec![v], Vec::new());
@@ -1579,8 +1442,6 @@ pub(crate) fn depends_on(body: &Graph, v: Var, of: &[Var]) -> bool {
     false
 }
 
-/// Whether `max` and `sum` form a softmax denominator: `sum(exp(x - broadcast(max(x))))` over the
-/// same axes and dtype.
 pub(crate) fn softmax_pair(body: &Graph, max: &Node, sum: &Node) -> bool {
     use Primitive::*;
     let producer: HashMap<Var, &Node> = body.nodes().iter().map(|n| (n.output, n)).collect();
@@ -1623,8 +1484,7 @@ pub(crate) fn softmax_pair(body: &Graph, max: &Node, sum: &Node) -> bool {
         && sub.is_some_and(|d| d.inputs[0] == max.inputs[0] && of_max(d.inputs[1]))
 }
 
-/// The leading row reductions of `reductions` a tiled pass can take partially, by index (none reads
-/// an earlier one's result), or `None` when a softmax pair among them is combined online instead.
+/// Leading independent row reductions a tiled pass can take partially; `None` for an online softmax pair.
 pub(crate) fn tile_reductions(body: &Graph, reductions: &[&Node]) -> Option<Vec<usize>> {
     if reductions
         .windows(2)

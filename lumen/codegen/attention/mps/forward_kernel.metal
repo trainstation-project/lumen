@@ -1,22 +1,14 @@
-// Flash attention forward templates: a tiled simdgroup-matrix kernel for prefill and a per-query kernel for decode.
-
-/// Dropout functor that keeps every probability.
 struct NoDropout {
     template <typename U> inline U operator()(U x, uint, uint, uint) const { return x; }
 };
 
-// Each simdgroup owns ATTN_ROWS query rows; a threadgroup of ATTN_GROUPS simdgroups covers ATTN_BQ queries.
 #define ATTN_ROWS 8
 #define ATTN_GROUPS 8
 #define ATTN_BQ (ATTN_ROWS * ATTN_GROUPS)
 #define ATTN_UNROLL _Pragma("clang loop unroll(full)")
-/// Elements a threadgroup tile's rows are padded by (16 bytes), so simdgroup loads of eight rows fall in
-/// different banks.
+// 16-byte row padding avoids bank conflicts across 8-row simdgroup loads.
 #define ATTN_PAD(T) (16 / sizeof(T))
 
-/// Loads rows `r0 ..` `r0 + ROWS` of a `D`-wide operand at `src` (rows `ROW` apart, columns `COL`) into the
-/// `LD`-wide rows of `dst`, zero past row `n`, with the threadgroup's `THREADS` threads: 16-byte vectors when
-/// the columns are contiguous and the rows and `src` aligned, one element at a time otherwise.
 template <typename T, uint ROWS, uint D, uint LD, uint ROW, uint COL, uint THREADS = 256>
 inline void load_tile(threadgroup T *dst, device const T *src, uint r0, uint n, uint t) {
     constexpr uint W = 16 / sizeof(T);
@@ -34,13 +26,7 @@ inline void load_tile(threadgroup T *dst, device const T *src, uint r0, uint n, 
     }
 }
 
-/// Computes attention for block `BLOCK_ID_M` of BLOCK_SIZE_M (`GROUPS` simdgroups of ATTN_ROWS) queries of head
-/// `BLOCK_ID_H` of batch `BLOCK_ID_B` with 8x8 simdgroup matrices, streaming BLOCK_SIZE_N keys at a time through
-/// threadgroup memory with an online softmax in base 2 (scores times log2(e), so each exponential is one `exp2`).
-/// Only key blocks crossing the end of the keys or a simdgroup's causal diagonal are masked element by element,
-/// and a simdgroup skips blocks wholly past its diagonal.
-/// Writes `epi` of the output, optionally the raw output (`RAW`) and the row log-sum-exp (`LSE`).
-/// `offset` shifts the causal diagonal so query `i` sees keys up to `i + offset`.
+/// Online softmax runs in base 2; `offset` shifts the causal diagonal (`key <= query + offset`).
 template <typename T,
           typename O,
           uint D,
@@ -78,7 +64,6 @@ inline void flash_attention(device const T *q,
                             Epi epi = Epi(),
                             Drop drop = Drop()) {
     constexpr uint BLOCK_SIZE_M = ATTN_ROWS * GROUPS;
-    // The flat batch index, as dropout's stream and the log-sum-exp's row count it.
     const uint bh = BLOCK_ID_B * NUM_BLOCKS_H + BLOCK_ID_H;
     q += ix.q(BLOCK_ID_B, BLOCK_ID_H);
     k += ix.k(BLOCK_ID_B, BLOCK_ID_H);
@@ -97,27 +82,21 @@ inline void flash_attention(device const T *q,
     }
     simdgroup_matrix<float, 8, 8> om[DV / 8];
     ATTN_UNROLL for (uint c = 0; c < DV / 8; ++c) { om[c] = simdgroup_matrix<float, 8, 8>(0); }
-    // The running maximum is of scores in base 2 (times log2(e)).
     float m = -INFINITY, l = 0;
-    // Causal blocks stop at the last key their last query can see.
     uint last = sk;
     if (CAUSAL) {
         long hi = long(min(BLOCK_ID_M * BLOCK_SIZE_M + BLOCK_SIZE_M, sq)) + long(offset);
         last = uint(clamp(hi, 0l, long(sk)));
     }
-    // The key and value tiles' padded row lengths.
     constexpr uint LK = D + ATTN_PAD(T), LV = DV + ATTN_PAD(T);
-    // All the threads stage the next BLOCK_SIZE_N keys and values; rows past `sk` are zero-filled.
     for (uint k0 = 0; k0 < last; k0 += BLOCK_SIZE_N) {
         threadgroup_barrier(mem_flags::mem_threadgroup);
         load_tile<T, BLOCK_SIZE_N, D, LK, Ix::K_ROW, Ix::K_COL, GROUPS * 32>(ks, k, k0, sk, t);
         load_tile<T, BLOCK_SIZE_N, DV, LV, Ix::V_ROW, Ix::V_COL, GROUPS * 32>(vs, v, k0, sk, t);
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        // A block wholly past this simdgroup's diagonal adds nothing to its rows.
         if (CAUSAL && long(k0) > long(r0) + ATTN_ROWS - 1 + offset) {
             continue;
         }
-        // A block wholly within the keys and at or before the diagonal needs no mask.
         const bool whole = k0 + BLOCK_SIZE_N <= sk && (!CAUSAL || long(k0) + BLOCK_SIZE_N - 1 <= long(r0) + offset);
         simdgroup_matrix<float, 8, 8> s[BLOCK_SIZE_N / 8];
         float mx = -INFINITY;
@@ -139,7 +118,6 @@ inline void flash_attention(device const T *q,
         // Each 8-wide row of a fragment is spread over lanes differing in bits 0 and 3.
         mx = max(mx, simd_shuffle_xor(mx, 1));
         mx = max(mx, simd_shuffle_xor(mx, 8));
-        // Rescale the running sum and output to the new running maximum.
         float m_new = max(m, mx);
         float factor = m_new == -INFINITY ? 1.0f : exp2(m - m_new);
         simdgroup_matrix<T, 8, 8> pm[BLOCK_SIZE_N / 8];
@@ -183,9 +161,6 @@ inline void flash_attention(device const T *q,
     }
 }
 
-/// Computes attention for query `BLOCK_ID_M` (one a threadgroup) of head `BLOCK_ID_H` of batch `BLOCK_ID_B`: each
-/// of the ATTN_GROUPS simdgroups takes every ATTN_GROUPS-th key with lanes splitting the head dims, then partial
-/// softmaxes merge in threadgroup memory.
 template <typename T,
           typename O,
           uint D,
@@ -221,9 +196,7 @@ inline void attention_decode(device const T *q,
                              uint t,
                              Epi epi = Epi(),
                              Drop drop = Drop()) {
-    // Each lane holds head dims `lane`, `lane + 32`, ... of the query and its output.
     constexpr uint QN = (D + 31) / 32, VN = (DV + 31) / 32;
-    // The flat batch index, as dropout's stream and the log-sum-exp's row count it.
     const uint bh = BLOCK_ID_B * NUM_BLOCKS_H + BLOCK_ID_H;
     q += ix.q(BLOCK_ID_B, BLOCK_ID_H);
     k += ix.k(BLOCK_ID_B, BLOCK_ID_H);
@@ -273,7 +246,6 @@ inline void attention_decode(device const T *q,
             os[sg * DV + d] = ov[n];
         }
     }
-    // Merge per-simdgroup partials by rescaling each to the global maximum.
     threadgroup_barrier(mem_flags::mem_threadgroup);
     float mm = -INFINITY;
     for (uint g = 0; g < ATTN_GROUPS; ++g) {

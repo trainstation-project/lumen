@@ -4,11 +4,10 @@ use crate::DType;
 use crate::graph::TensorType;
 
 impl Primitive {
-    /// Checks operand count and types and returns the output type, or an error naming the op.
     pub fn infer(&self, args: &[&TensorType]) -> Result<TensorType, String> {
         use Primitive::*;
 
-        // Number of operands; index ops take a scalar per dimension of the indexed tensor.
+        // Index ops take a scalar per dimension of the indexed tensor.
         let arity = match self {
             Full { .. } | Iota { .. } | Recv { .. } => 0,
             RandomBits { .. } => 2,
@@ -68,8 +67,7 @@ impl Primitive {
 
                 Ok(x.clone())
             }
-            // A 32- or 64-bit integer to a float narrower than float32 has two roundings to choose from (once,
-            // or through float32), so the program says which: it casts to float32 first.
+            // Ambiguous rounding (direct vs via f32); require an explicit f32 cast first.
             Cast { new_dtype }
                 if args[0].dtype.is_int()
                     && args[0].dtype.bits() > 16
@@ -552,7 +550,6 @@ impl Primitive {
     }
 }
 
-/// Errors unless `dims` are distinct dimensions of a rank-`ndim` tensor.
 fn check_dims(dims: &[usize], ndim: usize, what: &str) -> Result<(), String> {
     for (i, &d) in dims.iter().enumerate() {
         if d >= ndim || dims[..i].contains(&d) {
@@ -563,7 +560,6 @@ fn check_dims(dims: &[usize], ndim: usize, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Errors unless process `rank` (a collective's `what`) is one of its group's `ranks`.
 fn member(rank: usize, ranks: &[usize], what: &str) -> Result<(), String> {
     match ranks.contains(&rank) {
         true => Ok(()),
@@ -574,12 +570,10 @@ fn member(rank: usize, ranks: &[usize], what: &str) -> Result<(), String> {
     }
 }
 
-/// Dimensions `0..ndim` not listed in `used`, in order.
 pub(crate) fn free_dims(ndim: usize, used: &[usize]) -> impl Iterator<Item = usize> + '_ {
     (0..ndim).filter(move |d| !used.contains(d))
 }
 
-/// Output type of gathering `x` along `axis` with `indices`: the axis is replaced by the indices' shape.
 fn gathered(x: &TensorType, indices: &TensorType, axis: usize) -> Result<TensorType, String> {
     if axis >= x.shape.len() {
         return Err(format!("axis {axis} is not a dimension of {x}"));
@@ -601,7 +595,6 @@ fn gathered(x: &TensorType, indices: &TensorType, axis: usize) -> Result<TensorT
     Ok(TensorType::new(x.dtype, &shape))
 }
 
-/// Errors unless `indices` are int32 or int64 scalars of one dtype.
 fn check_indices(x: &TensorType, indices: &[&TensorType]) -> Result<(), String> {
     let dtype = indices.first().map(|i| i.dtype);
 
@@ -622,7 +615,6 @@ fn check_indices(x: &TensorType, indices: &[&TensorType]) -> Result<(), String> 
     }
 }
 
-/// Errors unless `accum` is the operand's dtype, or f32/i32 for floats/ints narrower than 4 bytes.
 fn check_accum(x: &TensorType, accum: DType) -> Result<(), String> {
     let narrower = x.dtype.size_of() < 4;
 

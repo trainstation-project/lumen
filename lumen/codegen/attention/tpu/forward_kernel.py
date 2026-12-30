@@ -1,5 +1,3 @@
-"""Pallas flash attention forward kernel for TPU, modeled on splash attention."""
-
 import lumen
 import lumen.functional as F
 from lumen.codegen.attention.tpu.utils import (
@@ -36,10 +34,7 @@ from lumen.kernels import pallas as pl
 
 
 def folded(spec, ops):
-    """How many heads each grid step takes: the last batch dim's split (the query heads sharing a key and value head)
-    when every operand in ``ops`` (each ``(op, width)``) reads that group as one block: the shared head's slab, the
-    group's consecutive slabs, or its consecutive columns filling whole lanes, the group's first head aligned to it;
-    else 1."""
+    """Query heads per grid step when every operand reads the GQA group as one block, else 1."""
     group = _splits(spec)[-1]
     if group == 1:
         return 1
@@ -58,20 +53,6 @@ def folded(spec, ops):
 
 
 def program(spec):
-    """Splash attention's forward (``flash_attention_kernel``): for each head
-    and block of queries, the blocks of keys in order, an online softmax of
-    their scores (its running max and sum in ``(BLOCK_SIZE_M, 128)`` lanes) and its
-    probabilities' product with the values (a block of keys in chunks of
-    up to 512, as ``block_kv_compute``), normalized after the last and
-    rounded to ``o_dtype``: written as ``o`` and, through ``epilogue`` (its
-    ``nodes`` on the output block, the scalars it reads by row), as ``e``;
-    the rows' log-sum-exp too if ``lse``. A causal mask skips the blocks
-    past the diagonal, and their copies. A group of query heads sharing a
-    key and value head (``folded``) runs in one grid step, each key block
-    read once for the group and its queries and outputs read and written as
-    one block. Otherwise outputs whose ``pack`` heads share each 128-lane
-    block get each head's value in its lanes, the query block outermost on
-    the grid so a block's heads run back to back."""
     BLOCK_SIZE_M, BLOCK_SIZE_N = spec["blocks"]
     bkc = chunk(BLOCK_SIZE_N)
     NUM_BLOCKS_M, NUM_BLOCKS_N = spec["sq"] // BLOCK_SIZE_M, spec["sk"] // BLOCK_SIZE_N
@@ -81,7 +62,6 @@ def program(spec):
     outs = [x for x in (o, e) if x]
 
     def key_block(BLOCK_ID_M, BLOCK_ID_N):
-        """Key block fetched for query block `BLOCK_ID_M` at step `BLOCK_ID_N`."""
         return fetched(spec, BLOCK_ID_M, BLOCK_ID_N)
 
     widths = [(q, h), (k, h), (v, hv)] + [(x, hv) for x in outs] + ([(lse, 1)] if lse else [])
@@ -93,20 +73,16 @@ def program(spec):
     grid = (NUM_BLOCKS_M, *groups, NUM_BLOCKS_N) if packed else (*groups, NUM_BLOCKS_M, NUM_BLOCKS_N)
 
     def split(ids):
-        """`(batch ids, query block, key step)` of grid ids `ids`; a folded group's first head's batch ids."""
         batch, m, n = (tuple(ids[1:-1]), ids[0], ids[-1]) if packed else (tuple(ids[:-2]), ids[-2], ids[-1])
         return (*batch, 0) if G > 1 else batch, m, n
 
     def block(op, height, width, block_of, vector=False):
-        """Block spec of `op`'s `(height, width)` tiles (`width` its view's for a `vector`), placed by
-        `block_of(*ids) -> (batch ids, row block)`: a folded group's as one block, else one head's."""
         if G == 1:
             return vector_spec(spec, op, height, block_of) if vector else matrix(spec, op, height, width, block_of)
         width = op["view"][2] if vector else width
         _, divisor, slab_step, _ = op["dims"][-1]
 
         def index(*ids):
-            """Block index `(slab, row block, column)` of the group for grid ids `ids`."""
             g, i = block_of(*ids)
             slab, column = head(spec, op, g)
             if divisor == G:
@@ -118,12 +94,9 @@ def program(spec):
         return pl.BlockSpec((G, height, width) if slab_step else (None, height, G * width), index)
 
     def kernel(rows, memory, result, *scratch):
-        """Pipelines the attention blocks over the grid, reading `rows` of `memory` and writing into `result`, each
-        head's running max, sum and output in its own scratch."""
         m_refs, l_refs, acc_refs = scratch[:G], scratch[G : 2 * G], scratch[2 * G :]
 
         def copy(src, dst):
-            """Copies `src` into `dst` with a blocking DMA."""
             c = pl.make_async_copy(src, dst, pl.scratch(pl.SemaphoreType.DMA))
             c.start()
             c.wait()
@@ -143,11 +116,9 @@ def program(spec):
             out_specs.append(block(lse, BLOCK_SIZE_M, 1, query_rows, vector=True))
 
         def body(qb, kb, vb, *rest):
-            """Accumulates one key block into each head's running softmax and output, finalizing after the last."""
             BLOCK_ID_BATCH, BLOCK_ID_M, BLOCK_ID_N = split([pl.program_id(a) for a in range(len(grid))])
 
             def at(x, ref, g):
-                """Where head `g` sits in operand `x`'s block `ref`: a folded group's slab or lanes, else all of it."""
                 if G == 1 or x["dims"][-1][1] == G:
                     return ...
                 if x["dims"][-1][2]:
@@ -156,8 +127,6 @@ def program(spec):
                 return slice(None), slice(g * width, (g + 1) * width)
 
             def store(x, ref, value, g):
-                """Writes head `g`'s `value` into output `x`'s block `ref`: into its slab or lanes of a folded group's
-                block, or into its lanes when heads share the block."""
                 pack = x.get("pack", 1)
                 if pack == 1 or G > 1:
                     ref[at(x, ref, g)] = value
@@ -166,21 +135,18 @@ def program(spec):
                 for p in range(pack):
 
                     def write(p=p):
-                        """Writes `value` into lanes `p * hv` on."""
                         ref[:, p * hv : (p + 1) * hv] = value
 
                     when(lane == p, write)
 
             @pl.when(BLOCK_ID_N == 0)
             def _():
-                """Resets the running max, sum and output at the first key block."""
                 for g in range(G):
                     m_refs[g][...] = lumen.full((BLOCK_SIZE_M, LANES), MASK, "float32")
                     l_refs[g][...] = zeros((BLOCK_SIZE_M, LANES))
                     acc_refs[g][...] = zeros((BLOCK_SIZE_M, hv))
 
             def compute(c, mask, g):
-                """Folds key chunk `c` into head `g`'s online softmax, masking scores when `mask`."""
                 keys = slice(c * bkc, (c + 1) * bkc)
                 m_ref, l_ref, acc_ref = m_refs[g], l_refs[g], acc_refs[g]
                 qk = pl.dot_general(qb[at(q, qb, g)], kb[keys, :], NT, preferred_element_type="float32")
@@ -215,7 +181,6 @@ def program(spec):
 
             @pl.when(BLOCK_ID_N == NUM_BLOCKS_N - 1)
             def _():
-                """Normalizes each head's output and writes it, its epilogue and the log-sum-exp."""
                 for g in range(G):
                     total = l_refs[g][...]
                     value = (acc_refs[g][...] * tile(1.0 / total, hv)).to(spec["o_dtype"])

@@ -53,8 +53,6 @@ pub trait DeviceBackend: Sync {
     fn allocator(&self, index: usize) -> Arc<dyn Allocator>;
     fn transfer(&self) -> &dyn DeviceTransfer;
     fn wait(&self) -> &dyn DeviceWait;
-
-    /// Creates an unrecorded event for this backend's device at `index`.
     fn event(&self, index: usize, timing: bool) -> Result<Box<dyn Event>, String>;
 }
 

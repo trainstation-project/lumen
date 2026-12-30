@@ -12,7 +12,6 @@ __all__ = ["cross_entropy"]
 class _CrossEntropy(Function):
     @staticmethod
     def forward(ctx, x, target, kept=None):
-        """Each row's loss, zero where `kept` (a mask of the rows that count) is false."""
         m = amax(x, -1, keepdim=True)
         lse = m.reshape(*target.shape) + log(sum(exp(x - m), -1))
         ctx.save_for_backward(x, target, lse, kept=kept)
@@ -23,8 +22,6 @@ class _CrossEntropy(Function):
 
     @staticmethod
     def backward(ctx, g):
-        """Gradient `(softmax(x) - one_hot(target)) * g` for `x`, zero in an
-        ignored row as its loss is; none for `target` or the mask."""
         x, target, lse = ctx.saved_tensors
         kept = ctx.saved_named_tensors.get("kept")
         p = exp(x - lse.reshape(*target.shape, 1))

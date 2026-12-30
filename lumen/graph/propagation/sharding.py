@@ -24,7 +24,6 @@ COLLECTIVES = frozenset(
 
 
 def _infer(name, operands, params):
-    """The dtype and global shape of primitive ``name``'s result on the global types of ``operands``."""
     graph = Graph()
     var = graph.apply(name, [graph.input(x.dtype, list(x.shape)) for x in operands], params)
     dtype, shape = graph.type_of(var)
@@ -32,7 +31,6 @@ def _infer(name, operands, params):
 
 
 def mesh_of(values):
-    """The one mesh the sharded ones of traced ``values`` are placed over; a ValueError if they differ."""
     meshes = list(dict.fromkeys(x.placement.mesh for x in values if x.placement is not None))
     if len(meshes) > 1:
         raise ValueError(f"operands are sharded over different meshes: {[m.mesh for m in meshes]}")
@@ -40,7 +38,6 @@ def mesh_of(values):
 
 
 def _encode(p):
-    """Placement ``p`` as ``_C.strategies`` takes it: ``(kind, dim, op)``."""
     if isinstance(p, Shard):
         return ("shard", p.dim, "")
     if isinstance(p, Partial):
@@ -49,7 +46,6 @@ def _encode(p):
 
 
 def _decode(kind, dim, op):
-    """The placement ``_C.strategies`` gives as ``(kind, dim, op)``."""
     return Shard(dim) if kind == "shard" else Partial(op) if kind == "partial" else Replicate()
 
 

@@ -1,11 +1,7 @@
-//! Configs for the simdgroup-matrix tiled matmul.
-
 use std::sync::OnceLock;
 
 use super::super::{Algorithm, GemmConfig, MAX_THREADGROUP_BYTES};
 
-/// Every tiled config autotuning tries, filtered to balanced fragment counts, whole cooperative
-/// loads and tiles that fit in threadgroup memory.
 pub(crate) fn config() -> &'static [GemmConfig] {
     static CONFIGS: OnceLock<Vec<GemmConfig>> = OnceLock::new();
 
@@ -68,7 +64,6 @@ pub(crate) fn config() -> &'static [GemmConfig] {
     })
 }
 
-/// The precompiled default, mid and small tiled configs, with their kernel-name suffixes.
 pub(crate) const DEFAULT_CONFIGS: [(&str, GemmConfig); 3] = [
     (
         "",

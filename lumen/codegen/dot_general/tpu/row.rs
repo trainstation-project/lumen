@@ -1,5 +1,3 @@
-//! TPU GEMMs fused with a row-wise epilogue (such as a norm over each output row) in one kernel.
-
 use std::collections::HashMap;
 
 use crate::DType;
@@ -10,10 +8,8 @@ use crate::device::tpu::layout::Layout;
 use crate::graph::{Graph, Primitive, Var};
 use crate::plan::StepBase;
 
-/// Most output rows one block holds.
 const ROWS: usize = 1024;
 
-/// The fusion's nodes after its leading dot as a graph whose first input is the dot's output.
 fn row_part(body: &Graph) -> Graph {
     let nodes = body.nodes();
     let mut row = Graph::new();
@@ -38,8 +34,6 @@ fn row_part(body: &Graph) -> Graph {
     row
 }
 
-/// The kernel of the dot-then-row fusion `step`: each block of rows computes its full
-/// `n`-wide GEMM output in VMEM and applies the row nodes to it.
 pub(crate) fn kernel(step: &StepBase) -> Result<Kernel, String> {
     let Primitive::Fusion { body, .. } = &step.primitive else {
         unreachable!("a dot_row fusion")

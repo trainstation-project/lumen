@@ -1,5 +1,3 @@
-"""Dumps the generated code of every kernel launch of a compiled program to a directory."""
-
 import importlib.util
 import pathlib
 import re
@@ -10,12 +8,10 @@ from .common import LUMEN, _traced_at, prelude, source_of, type_text
 
 
 def _slug(text):
-    """``text`` reduced to a filename-safe slug of at most 60 characters."""
     return re.sub(r"[^A-Za-z0-9]+", "_", text).strip("_")[:60] or "step"
 
 
 def _snippet(text, anchor):
-    """The ``#define`` macro or function in ``text`` starting at the line beginning with ``anchor``, or all of ``text``."""
     lines = text.splitlines()
     start = next((k for k, line in enumerate(lines) if line.startswith(anchor)), None)
     if start is None:
@@ -29,7 +25,6 @@ def _snippet(text, anchor):
 
 
 def _launch_code(step, kernel, code):
-    """Source and file extension of a launch's kernel: captured code, a generated kernel, a fusion or a primitive's snippet."""
     from lumen.graph_compiler._C import _kernel_source
 
     if code is not None:
@@ -48,7 +43,6 @@ def _launch_code(step, kernel, code):
 
 
 def _header(step, at, ext):
-    """Comment header for a dumped kernel: the step, where it was traced and its graph."""
     fusion = step["fusion"]
     graph = fusion["body"] if fusion else step["text"]
     mark = "#" if ext in ("txt", "py") else "//"
@@ -57,7 +51,6 @@ def _header(step, at, ext):
 
 
 def _literal(value):
-    """Python literal for ``value``, spelling non-finite floats as ``float(...)``."""
     if isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))):
         return f'float("{value}")'
     return repr(value)
@@ -112,7 +105,6 @@ def dump_code(graph, plan, run, device, directory):
     steps = plan.steps()
     index, written = [], []
     templates = set()
-    # Drop launches outside this plan's steps.
     launches = [launch for launch in launches if launch[0] < len(steps)]
     for n, (at, label, kernel, code, template) in enumerate(launches):
         text, ext = _launch_code(steps[at], kernel, code)

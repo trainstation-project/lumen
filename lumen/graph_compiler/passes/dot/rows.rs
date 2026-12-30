@@ -1,38 +1,10 @@
-//! Passes that join a matmul with the normalization `row` fusion that reads its whole output rows, so the
-//! product isn't written and read back (TPU) or is read once less (Triton). Each device has its own pass
-//! type and its own slot in the pass list.
-//!
-//! ## `dot_rows` (shared, used by TPU)
-//!
-//! - Matches a `row` fusion whose operand at slot `at` is read whole by the row body (`joins(body, at)`)
-//!   and comes from a plain dot: unbatched, a rank-2+ lhs contracted on its last axis, a 2-D rhs with one
-//!   contracting axis. The dot's result must be read only by that row and not be a graph output.
-//! - With `through`, one elementwise op may sit between the dot and the row (e.g. a residual add), as long
-//!   as it has the dot's shape and its other readers come after the row. Its value becomes an extra output
-//!   of the fusion (read back with `FusionOutput`) when something else reads it.
-//! - Each dot joins at most one row; the joined body must pass the backend's `fits`.
-//! - The result is one `dot_row` fusion whose inputs are the dot's operands, the linking op's other
-//!   operands, then the row's other operands; its label joins the members' labels.
-//!
-//! ## TPU: `DotRows`
-//!
-//! Slot after `fused_diamonds` (which makes the `row` fusions). Enabled with `normalization_diamonds`, and
-//! it only rewrites when `contraction_epilogues` is also on. It calls `dot_rows` with a rule that accepts
-//! inputs the TPU row kernel reads as `Kind::Full` rows, `fits` always true and `through` on (a residual add between a
-//! projection and the next norm joins them, its sum an extra output).
-//!
-//! Devices: `dot_rows` runs, with `normalization_diamonds`, on each device implementing `FullRows`
-//! (which row-body inputs its row kernel reads as whole rows): TPU. MPS and Triton handle wide GEMM-fed
-//! rows inside `fusion` and `codegen::row::wide`.
 use crate::graph::{FUSION_SEPARATOR, Graph, Node, Primitive, Var, intern};
 use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::elementwise;
 use crate::graph_compiler::passes::CompilerPass;
 
-/// Whether a row fusion's body reads its input `at` as whole rows, so a matmul can feed it.
 pub(crate) type Joins = fn(&Graph, usize) -> bool;
 
-/// Whether `dot` is an unbatched matmul of a rank-2+ lhs contracted on its last axis with a 2-D rhs.
 fn plain(graph: &Graph, dot: &Node) -> bool {
     let Primitive::DotGeneral {
         lhs_contracting,
@@ -53,10 +25,7 @@ fn plain(graph: &Graph, dot: &Node) -> bool {
         && rhs_contracting.len() == 1
 }
 
-/// `graph` with each plain dot read only by a reshape that prepends size-1 dims to its result made in that shape
-/// itself, its lhs given the same size-1 dims (which move no data; a reshaped lhs reshaped once, from its operand): a
-/// projection's `[1, n]` reshaped to `[1, 1, n]` before its residual add becomes a dot of `[1, 1, n]`, which `dot_rows`
-/// then joins through the add.
+/// Prepends size-1 dims directly onto plain dots read only by a unit-prepending reshape (so `dot_rows` can join through a residual add).
 pub(crate) fn unit_results(graph: &Graph) -> Graph {
     let nodes = graph.nodes();
     let mut readers: Vec<Vec<usize>> = vec![Vec::new(); graph.types.len()];
@@ -65,7 +34,6 @@ pub(crate) fn unit_results(graph: &Graph) -> Graph {
         node.inputs.iter().for_each(|&v| readers[v].push(i));
     }
 
-    // The size-1 dims to prepend to each dot's result, by its node.
     let prepended = |d: &Node| -> Option<usize> {
         let [r] = readers[d.output][..] else {
             return None;
@@ -100,7 +68,6 @@ pub(crate) fn unit_results(graph: &Graph) -> Graph {
         out.set_origin(node);
         let inputs: Vec<Var> = node.inputs.iter().map(|&v| map[v]).collect();
 
-        // The reshape of such a dot's result is that result now.
         if matches!(node.primitive, Primitive::Reshape { .. })
             && made(node.inputs[0]).is_some_and(|d| prepended(d).is_some())
         {
@@ -157,12 +124,8 @@ pub(crate) fn unit_results(graph: &Graph) -> Graph {
     out
 }
 
-/// A matched matmul and row: the dot's node, the elementwise node between them if any, and the row's
-/// operand slot the result feeds.
 type Joined = (usize, Option<usize>, usize);
 
-/// Finds the plain dot feeding `row` (node `r`) as an operand the backend `joins`, directly or, with
-/// `through`, through one elementwise node whose other readers all come after the row.
 fn joined(
     graph: &Graph,
     producer: &[Option<usize>],
@@ -187,7 +150,6 @@ fn joined(
             .filter(move |(_, n)| n.inputs.contains(&v))
     };
 
-    // The dot's result must be read whole by the row kernel, by nothing else, and not escape the graph.
     let only =
         |v: Var, by: usize| readers(v).all(|(k, _)| k == by) && !graph.outputs().contains(&v);
 
@@ -213,7 +175,6 @@ fn joined(
     })
 }
 
-/// The values a matched pair reads: the dot's operands, the linking op's others, the row's others.
 fn reads(graph: &Graph, (d, link, at): Joined, row: &Node) -> Vec<Var> {
     let nodes = graph.nodes();
     let dot = &nodes[d];
@@ -235,7 +196,6 @@ fn reads(graph: &Graph, (d, link, at): Joined, row: &Node) -> Vec<Var> {
         .collect()
 }
 
-/// Whether the linking op's value is read outside the pair, so the fusion writes it too.
 fn kept(graph: &Graph, link: Option<usize>, row: &Node) -> Option<Var> {
     let v = graph.nodes()[link?].output;
 
@@ -247,8 +207,6 @@ fn kept(graph: &Graph, link: Option<usize>, row: &Node) -> Option<Var> {
     (outside || graph.outputs().contains(&v)).then_some(v)
 }
 
-/// Applies a matched pair's dot (and linking op) in `out` to its read `inputs`; returns the value the
-/// row reads and the index of the first input left for the row.
 fn product(out: &mut Graph, graph: &Graph, (d, link, _): Joined, inputs: &[Var]) -> (Var, usize) {
     let nodes = graph.nodes();
     let dot = &nodes[d];
@@ -280,8 +238,6 @@ fn product(out: &mut Graph, graph: &Graph, (d, link, _): Joined, inputs: &[Var])
     (product, next)
 }
 
-/// Builds the `dot_row` body: the pair's reads in, the row's values out, then the linking op's value
-/// when it is `kept`.
 fn body(graph: &Graph, (d, link, at): Joined, row: &Node) -> Graph {
     let Primitive::Fusion { body: rows, .. } = &row.primitive else {
         unreachable!("a row fusion")
@@ -301,7 +257,6 @@ fn body(graph: &Graph, (d, link, at): Joined, row: &Node) -> Graph {
     let mut map: Vec<Var> = vec![usize::MAX; rows.types.len()];
     let mut others = others.into_iter();
 
-    // Slot `at` of the row now reads the in-body product; the rest map to the new inputs in order.
     for (k, &v) in rows.inputs().iter().enumerate() {
         map[v] = match k == at {
             true => product,
@@ -328,8 +283,6 @@ fn body(graph: &Graph, (d, link, at): Joined, row: &Node) -> Graph {
     out
 }
 
-/// Replaces each matched row fusion and its feeding dot (and, with `through`, the elementwise op between
-/// them) with one `dot_row` fusion whose body the backend `fits`.
 pub(crate) fn dot_rows(
     graph: &Graph,
     joins: Joins,
@@ -370,7 +323,6 @@ pub(crate) fn dot_rows(
     }
 
     for (i, node) in nodes.iter().enumerate() {
-        // Taken dots are emitted inside the `dot_row` fusion of their row.
         if taken[i] {
             continue;
         }
@@ -426,23 +378,17 @@ pub(crate) fn dot_rows(
     out
 }
 
-/// A backend whose row kernel reads some of a row body's inputs as whole rows (TPU's): the `dot_rows`
-/// pass fuses the matmuls making them into the row.
 pub(crate) trait FullRows {
-    /// Whether the row kernel reads input `at` of row body `body` as whole rows.
     fn full(body: &crate::graph::Graph, at: usize) -> bool;
 }
 
-/// Fuses dots into the row fusions that read them when contraction epilogues are enabled.
 pub(crate) struct DotRows;
 
 impl<D: FullRows> CompilerPass<DeviceModule<'_, D>> for DotRows {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "dot_rows"
     }
 
-    /// Fuses the module's dots into the row fusions reading their whole rows.
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
         if m.options.config.contraction_epilogues {
             m.graph = dot_rows(&unit_results(&m.graph), D::full, |_| true, true);

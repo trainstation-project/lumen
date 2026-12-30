@@ -1,10 +1,7 @@
 use super::{FUSION_SEPARATOR, Graph, Node, Primitive, Var};
 
 impl Graph {
-    /// Finds accumulations (dots, sums) whose wide accumulator is rounded to a narrow output (a sum's own,
-    /// a narrowing cast of a dot's) and then cast back up downstream; returns `(rounded value, cast,
-    /// message)` for each, at its nearest such cast (a residual stream's later ones would repeat it once
-    /// per layer).
+    /// Flags wide accumulations rounded narrow then cast back up (nearest cast only).
     pub fn precision_warnings(&self) -> Vec<(Var, Var, String)> {
         use Primitive::*;
         let mut readers: Vec<Vec<usize>> = vec![Vec::new(); self.types.len()];
@@ -21,8 +18,7 @@ impl Graph {
         let mut warnings = Vec::new();
 
         for node in &self.nodes {
-            // A dot's result is its accumulator: a cast that is its sole reader is where it is rounded (a
-            // dot also read wide keeps its accumulator, the cast a later choice).
+            // A dot's sole-reader cast is where its accumulator is rounded.
             let accumulation = match node.primitive {
                 ReduceSum { .. } => node,
                 Cast { .. } => match producer[node.inputs[0]].map(|p| &self.nodes[p]) {
@@ -51,8 +47,6 @@ impl Graph {
                 continue;
             }
 
-            // Follow same-dtype readers from the narrow output, breadth first, until a widening cast; another
-            // reduction stops the search.
             let mut queue = std::collections::VecDeque::from([(node.output, Vec::new())]);
             let mut seen = vec![false; self.types.len()];
 

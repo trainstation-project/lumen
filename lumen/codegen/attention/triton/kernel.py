@@ -1,11 +1,3 @@
-"""Triton flash attention (FlashAttention-2): a forward kernel writing each query row's log-sum-exp, and
-backward kernels for dK with dV and for dQ that recompute the probabilities from it. Each program takes one
-block of queries (keys for dK and dV) of head ``BLOCK_ID_H`` of the outer batch ``BLOCK_ID_B``. Operands are
-read and written through generated helpers that know their layouts
-(``LOAD_Q(ptr, BLOCK_ID_B, BLOCK_ID_H, rows, cols, mask)``,
-``STORE_O(ptr, EXTRA, BLOCK_ID_B, BLOCK_ID_H, rows, cols, value, mask)``, applying the fused epilogue to the
-tensors in ``EXTRA``), and ``SCORE`` applies the traced score ops (casts, scales)."""
-
 import triton
 import triton.language as tl
 
@@ -14,8 +6,6 @@ from lumen.codegen.devices.triton import compiled_launch, functions
 
 @triton.jit
 def _seen(rows, keys, SQ, SK, shift, CAUSAL: tl.constexpr):
-    """Which `(query, key)` pairs of the tile count: both in range and, when causal, the key on or before
-    the query's diagonal `query + shift`."""
     seen = (rows < SQ)[:, None] & (keys < SK)[None, :]
     if CAUSAL:
         seen = seen & (keys[None, :] <= rows[:, None] + shift)
@@ -24,7 +14,6 @@ def _seen(rows, keys, SQ, SK, shift, CAUSAL: tl.constexpr):
 
 @triton.jit
 def _keys_end(start, SQ, SK, shift, BLOCK_SIZE_M: tl.constexpr, CAUSAL: tl.constexpr):
-    """One past the last key the queries of the block at `start` see."""
     end = SK
     if CAUSAL:
         end = tl.minimum(tl.maximum(tl.minimum(start + BLOCK_SIZE_M, SQ) + shift, 0), SK)
@@ -59,10 +48,6 @@ def forward_kernel(
     BLOCK_SIZE_M: tl.constexpr,
     BLOCK_SIZE_N: tl.constexpr,
 ):
-    """``BLOCK_SIZE_M`` queries of head ``BLOCK_ID_H`` of batch ``BLOCK_ID_B``: the keys in blocks of
-    ``BLOCK_SIZE_N``, an online softmax of their scores (running max ``m`` and sum ``l``) and its
-    probabilities, rounded to V's dtype, times V; normalized after the last block. A causal block stops at
-    the last key its last query sees (``SHIFT`` plus ``OFFSET[0]`` past the diagonal)."""
     BLOCK_ID_M = tl.program_id(axis=0)
     BLOCK_ID_H = tl.program_id(axis=1).to(tl.int64)
     BLOCK_ID_B = tl.program_id(axis=2).to(tl.int64)
@@ -137,11 +122,6 @@ def dkdv_kernel(
     BLOCK_SIZE_N: tl.constexpr,
     ADD_DQ: tl.constexpr = None,
 ):
-    """dK and dV of ``BLOCK_SIZE_N`` keys of head ``BLOCK_ID_H`` of batch ``BLOCK_ID_B``, summed over the
-    blocks of ``BLOCK_SIZE_M`` queries that see them, on transposed scores ``S^T = K Q^T``:
-    ``P^T = exp(S^T - lse)``, ``dV += P^T dO``, ``dS^T = P^T (V dO^T - delta) SCALE`` and ``dK += dS^T Q``.
-    With ``ADD_DQ``, also adds each block's ``dS K`` to the zeroed float32 ``DQ`` atomically (summed in no
-    fixed order)."""
     BLOCK_ID_N = tl.program_id(axis=0)
     BLOCK_ID_H = tl.program_id(axis=1).to(tl.int64)
     BLOCK_ID_B = tl.program_id(axis=2).to(tl.int64)
@@ -161,7 +141,6 @@ def dkdv_kernel(
     v = LOAD_V(V, BLOCK_ID_B, BLOCK_ID_H, BLOCK_N[:, None], BLOCK_HV[None, :], v_mask)
     dk_acc = tl.zeros([BLOCK_SIZE_N, BLOCK_SIZE_H], tl.float32)
     dv_acc = tl.zeros([BLOCK_SIZE_N, BLOCK_SIZE_HV], tl.float32)
-    # A causal key block starts at the first query block that sees its first key.
     first = 0
     if CAUSAL:
         first = tl.maximum(start - SHIFT, 0) // BLOCK_SIZE_M * BLOCK_SIZE_M
@@ -221,9 +200,6 @@ def dq_kernel(
     BLOCK_SIZE_M: tl.constexpr,
     BLOCK_SIZE_N: tl.constexpr,
 ):
-    """dQ of ``BLOCK_SIZE_M`` queries of head ``BLOCK_ID_H`` of batch ``BLOCK_ID_B``, summed over the blocks
-    of ``BLOCK_SIZE_N`` keys they see: ``P = exp(S - lse)``, ``dS = P (dO V^T - delta) SCALE`` and
-    ``dQ += dS K``."""
     BLOCK_ID_M = tl.program_id(axis=0)
     BLOCK_ID_H = tl.program_id(axis=1).to(tl.int64)
     BLOCK_ID_B = tl.program_id(axis=2).to(tl.int64)
@@ -260,17 +236,10 @@ KERNELS = {"forward": forward_kernel, "dkdv": dkdv_kernel, "dq": dq_kernel}
 
 
 def _width(n):
-    """Tile width for a head dim of `n`: a power of two, at least 16 (``tl.dot``'s smallest)."""
     return max(16, triton.next_power_of_2(n))
 
 
 def attention(kernel, tensors, specs, sizes, causal, scale, config, compile=False):
-    """Launches flash-attention ``kernel`` (``forward``, ``dkdv`` or ``dq``) on ``tensors`` (in its parameter
-    order; ``None`` for an optional one it doesn't read; the forward kernel's past the sixth are its
-    ``EXTRA``) with ``sizes`` (the outer batch, heads, queries, keys, head dims of Q/K and V), the ``causal``
-    diagonal (or ``None``), dS's ``scale`` and ``config`` (blocks, stages, warps) on a grid of query (key)
-    blocks by heads by outer batch; ``specs`` are the generated helpers. With ``compile``, returns its
-    ``compiled_launch`` instead of launching it."""
     batch, heads, sq, sk, h, hv = sizes
     block_m, block_n, stages, warps = config
     if batch == 0 or heads == 0 or sq == 0 or sk == 0:

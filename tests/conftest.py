@@ -1,5 +1,3 @@
-"""Pytest hooks: skip tests for missing devices, skip known TPU gaps and pin each xdist worker to one chip."""
-
 import json
 import os
 import re
@@ -12,9 +10,6 @@ import lumen
 
 
 def pytest_collection_modifyitems(config, items):
-    """Tests marked with a device (``mps``, ``cuda``, ``tpu``) skipped where it
-    is not available: those that plan for it without placing a tensor there
-    would fail, not skip."""
     for device in ("mps", "cuda", "tpu"):
         if available(config, device):
             continue
@@ -48,8 +43,6 @@ CUTE_GAPS = re.compile(r"the CUDA \(CuTe DSL\) backend has no kernel for it yet"
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
-    """Turns a TPU-parametrized test's failure into a skip when it hits a known `TPU_GAPS` message, and a
-    CuTe CUDA one's (``CUDA``, not ``TRITON_CUDA``) when it hits `CUTE_GAPS`."""
     report = (yield).get_result()
     device = getattr(item, "callspec", None) and item.callspec.params.get("device")
     gaps = TPU_GAPS if device == "tpu" else CUTE_GAPS if device == "cuda" else None
@@ -73,7 +66,6 @@ PINNED = {
 
 
 def device_counts(config):
-    """Device count per kind in `PINNED`, probed once in a subprocess so this process isn't pinned to a chip."""
     if not hasattr(config, "device_counts"):
         probe = "import json, lumen; print(json.dumps({d: getattr(lumen, d).device_count() for d in %r}))"
         run = [sys.executable, "-c", probe % list(PINNED)]
@@ -83,7 +75,6 @@ def device_counts(config):
 
 
 def available(config, device):
-    """Whether `device` can hold tensors, using the controller's counts on xdist workers."""
     if device not in PINNED:
         return getattr(lumen, device).is_available()
     worker = getattr(config, "workerinput", None)
@@ -93,19 +84,16 @@ def available(config, device):
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_xdist_auto_num_workers(config):
-    """Defaults `-n auto` to one worker per chip of the first present device kind, else per CPU."""
     counts = [n for n in device_counts(config).values() if n]
     return counts[0] if counts else os.cpu_count()
 
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_configure_node(node):
-    """Hands the controller's device counts to each new xdist worker."""
     node.workerinput["device_counts"] = device_counts(node.config)
 
 
 def pytest_configure(config):
-    """Pins an xdist worker to chip `worker id % count` of each device kind before lumen initialises it."""
     worker = getattr(config, "workerinput", None)
     if worker is None:
         return

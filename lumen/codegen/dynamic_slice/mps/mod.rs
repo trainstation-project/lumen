@@ -1,6 +1,3 @@
-//! Metal dynamic slices: the dynamic-slice and dynamic-update-slice kernels and their launches, the copy
-//! an out-of-place update starts from, and the source of a fused chain of dynamic-update-slices.
-
 use crate::codegen::devices::mps::Mps;
 use crate::graph::Primitive;
 use crate::runtime::kernel::Launch as _;
@@ -19,7 +16,6 @@ use crate::graph_compiler::passes::updates::{overlaps, starts};
 use crate::runtime::kernel::mps::{elementwise_grid, u32_arg};
 use crate::tensor::contiguous_strides;
 
-/// Copies the `ty`-shaped tensor at `src` to `dst` on the GPU.
 pub(crate) fn copy(
     src: *const u8,
     dst: *mut u8,
@@ -41,18 +37,12 @@ pub(crate) fn copy(
     })
 }
 
-/// Highest operand rank the Metal kernels take.
 pub(crate) const MAX_RANK: usize = 8;
 
-/// Metal dynamic slices: a generated kernel for a chain of updates; one update runs Metal's fixed kernel.
 impl DynamicSliceCodegen for Mps {
-    /// The kernel's name and source.
     type Code = (String, String);
     type Options = ();
 
-    /// The kernel of `updates` fusion `body`: every update (inputs `1..`, one shape) written into `out`
-    /// (already holding operand `in0`) at its constant start indices, clamped so it stays in bounds; thread
-    /// `t` writes element `t` of every update. Its name is `UPDATES`-prefixed.
     fn updates(body: &Graph, _: &()) -> Result<(String, String), String> {
         let x = body.type_of(body.inputs()[0]);
         let update = body.type_of(body.inputs()[1]);
@@ -156,7 +146,6 @@ impl DynamicSliceCodegen for Mps {
         Ok((renamed, source))
     }
 
-    /// None: one update runs the fixed `dynamic_update_slice` kernel.
     fn update(
         operand: &TensorType,
         _: &TensorType,
@@ -169,7 +158,6 @@ impl DynamicSliceCodegen for Mps {
     }
 }
 
-/// The copy the plan writes an output aliasing another buffer with (a reshape): the input's bytes copied whole.
 pub(crate) struct Copy;
 
 impl crate::codegen::kernel::Kernel for Copy {
@@ -177,7 +165,6 @@ impl crate::codegen::kernel::Kernel for Copy {
     type Buffers = crate::plan::step::mps::Encoding;
     type Config = ();
 
-    /// Copies the input's bytes into the output.
     fn run(
         &self,
         step: &crate::plan::MpsStep,
@@ -198,7 +185,6 @@ impl crate::codegen::kernel::Kernel for Copy {
     }
 }
 
-/// The Metal dynamic-slice and dynamic-update-slice kernels; an out-of-place update first copies its operand.
 pub(crate) struct DynamicSlice;
 
 impl crate::codegen::kernel::Kernel for DynamicSlice {
@@ -206,7 +192,6 @@ impl crate::codegen::kernel::Kernel for DynamicSlice {
     type Buffers = crate::plan::step::mps::Encoding;
     type Config = ();
 
-    /// Launches the slice or update.
     fn run(
         &self,
         step: &crate::plan::MpsStep,
@@ -258,7 +243,6 @@ impl crate::codegen::kernel::Kernel for DynamicSlice {
             u64_arg(count),
         ];
 
-        // Use 32-bit offsets when the operand fits, 64-bit otherwise.
         let width = match x.numel() <= u32::MAX as usize {
             true => 32,
             false => 64,

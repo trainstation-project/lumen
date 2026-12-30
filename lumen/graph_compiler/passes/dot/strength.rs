@@ -1,33 +1,8 @@
-//! `DotStrength` (pass name `dot_strength`) rewrites dots between vectors (batched inner products, such as
-//! attention backward's delta read through transposes) as an elementwise multiply and a reduce-sum, so they
-//! run as elementwise/reduction fusions instead of a matmul kernel. It runs right after the matched
-//! `Simplify` and before TPU merges its dots.
-//!
-//! ## Rewrite
-//!
-//! It matches a `DotGeneral` whose accumulation dtype is a float and where both operands have only size-1
-//! free dimensions (every non-batch, non-contracting dim multiplies to 1).
-//!
-//! It emits, in order:
-//!
-//! 1. the first operand reshaped to drop its size-1 free dims and transposed into the second operand's
-//!    dimension order;
-//! 2. casts of both operands to the accumulation dtype, when they differ from it;
-//! 3. a `BroadcastInDim` of the first operand onto the second's shape, when the shapes differ;
-//! 4. `Mul`, then `ReduceSum` over the second operand's contracting axes in the accumulation dtype;
-//! 5. a transpose to dot output order (batch dims, then free dims) when needed, a reshape to the dot's output
-//!    shape, and a cast to the output dtype when it differs from the accumulator.
-//!
-//! Integer dots and dots with any non-trivial free dimension are copied unchanged.
-//!
-//! Devices: MPS, Triton and TPU run it, always (their elementwise and reduction fusions take the products).
 use crate::DType;
 use crate::graph::{Graph, Primitive, Var};
 use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
-/// `reduce_sum(v * m)` over `m`'s contracting dims, with `v` laid out and broadcast onto `m`'s shape;
-/// the result is in dot output order (batch dims, then free dims).
 fn product(
     out: &mut Graph,
     (v, v_batch, v_contracting): (Var, &Vec<usize>, &Vec<usize>),
@@ -36,7 +11,6 @@ fn product(
 ) -> Var {
     let (v_ty, m_ty) = (out.type_of(v).clone(), out.type_of(m).clone());
 
-    // Pairs of matching (v dim, m dim) for batch and contracting dims, in m's dim order.
     let mut kept: Vec<(usize, usize)> = v_batch
         .iter()
         .zip(m_batch)
@@ -45,7 +19,6 @@ fn product(
         .collect();
 
     kept.sort_by_key(|&(_, d)| d);
-    // Drop v's size-1 free dims, then permute its kept dims into m's order.
     let mut by_vector = kept.clone();
     by_vector.sort_unstable();
     let new_sizes: Vec<usize> = by_vector.iter().map(|&(d, _)| v_ty.shape[d]).collect();
@@ -105,7 +78,6 @@ fn product(
     }
 }
 
-/// `v` cast from `from` to `to`, unchanged when they match.
 fn cast_with(
     apply: &mut impl FnMut(Primitive, &[Var]) -> Var,
     v: Var,
@@ -118,7 +90,6 @@ fn cast_with(
     }
 }
 
-/// `v` reshaped to `shape`, unchanged when it already has it.
 fn reshaped(out: &mut Graph, v: Var, shape: &[usize]) -> Var {
     match out.type_of(v).shape == shape {
         true => v,
@@ -133,17 +104,13 @@ fn reshaped(out: &mut Graph, v: Var, shape: &[usize]) -> Var {
     }
 }
 
-/// Compiler pass running [`reduce_vector_dots`].
 pub(crate) struct DotStrength;
 
 impl<D> CompilerPass<DeviceModule<'_, D>> for DotStrength {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "dot_strength"
     }
 
-    /// Rewrites float dots whose operands both have only size-1 free dims (batched inner products)
-    /// as `reduce_sum(x * y)`, cast to the output dtype when it differs from the accumulator.
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
         let graph = m.graph();
 

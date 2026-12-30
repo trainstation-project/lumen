@@ -1,7 +1,3 @@
-//! TPU row fusions: elementwise work around reductions over each row's last axis (norms, softmax),
-//! with every value classified by how it lines up with the rows, generated as a spec for the Pallas row
-//! program and launched.
-
 #[cfg(lumen_tpu_linked)]
 use std::collections::HashMap;
 
@@ -19,18 +15,10 @@ use crate::graph::{Graph, Node, Primitive, TensorType, Var};
 #[cfg(lumen_tpu_linked)]
 use crate::plan::StepBase;
 
-/// Most bytes a minimal float32 block of rows (16 rows of `n`) may take.
 pub(crate) const ROW_BYTES: usize = 1 << 21;
-
-/// Most bytes of table tiles a block of gathered rows fetches (one tile a row).
 const GATHER_BYTES: usize = 4 << 20;
-
-/// Most indices a gathered row fusion reads into scalar memory.
 const GATHER_IDS: usize = 8192;
 
-/// A row body opening with a row gather (`passes::gather_rows`): `body` reads the gathered rows as its first input in
-/// place of the table and ids (inputs 0 and 1 of the whole body), `table` and `count` (the indices) the gather's, `flat`
-/// whether the ids are one dimension (stored flat; else a tiled `[1, s]` row).
 pub(crate) struct Gathered {
     pub(crate) body: Graph,
     pub(crate) table: TensorType,
@@ -39,26 +27,20 @@ pub(crate) struct Gathered {
 }
 
 impl Gathered {
-    /// Table rows one TPU tile holds (8 for 32-bit, 16 for 16-bit).
     fn tile(&self) -> Option<usize> {
         Layout::new(self.table.dtype, &[1, 1]).ok().map(|l| l.rows)
     }
 
-    /// Bytes of table tiles one gathered row fetches.
     fn row_bytes(&self) -> usize {
         self.tile().unwrap_or(8) * self.table.shape[1] * self.table.dtype.size_of()
     }
 }
 
-/// `body` split into its opening row gather and the rest, when it opens with one: a `Gather { axis: 0 }` of inputs 0
-/// (a `[vocab, n]` table) and 1 (int32 indices, all dims 1 but the last), then a reshape keeping its rows when only
-/// that reads it, and no other gather.
 pub(crate) fn gathered(body: &Graph) -> Option<Gathered> {
     let nodes = body.nodes();
     let first = nodes.first()?;
     let inputs = body.inputs();
 
-    // A reshape of the rows alone, keeping each one whole, is what the rest reads.
     let reshaped = nodes.get(1).is_some_and(|n| {
         matches!(n.primitive, Primitive::Reshape { .. })
             && n.inputs == [first.output]
@@ -118,21 +100,15 @@ pub(crate) fn gathered(body: &Graph) -> Option<Gathered> {
     })
 }
 
-/// How a row fusion value lines up with its `rows x n` operand.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Kind {
-    /// Every element: `rows x n`.
     Full,
-    /// One value per row, such as a reduction's result.
     PerRow,
-    /// One value per column, shared by every row.
     Lanes,
-    /// A single value.
     Scalar,
 }
 
 impl Kind {
-    /// The kind's name in the kernel spec.
     #[cfg(lumen_tpu_linked)]
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -144,8 +120,6 @@ impl Kind {
     }
 }
 
-/// Whether `node` can join a TPU row fusion: 32-bit-or-narrower dtypes and an elementwise, reshape,
-/// broadcast or reduction primitive, or an iota along the rows' last axis (an argmax's column index).
 pub(crate) fn fusible(graph: &Graph, node: &Node) -> bool {
     use Primitive::*;
 
@@ -167,7 +141,6 @@ pub(crate) fn fusible(graph: &Graph, node: &Node) -> bool {
     narrow && row_op
 }
 
-/// The axes `p` reduces, or `None` when it is not a sum or max reduction.
 fn reduction(p: &Primitive) -> Option<&[usize]> {
     match p {
         Primitive::ReduceSum { axes, .. } | Primitive::ReduceMax { axes } => Some(axes),
@@ -175,7 +148,6 @@ fn reduction(p: &Primitive) -> Option<&[usize]> {
     }
 }
 
-/// The `(rows, n)` of the fusion's first reduction operand, viewed as rows of its last axis.
 pub(crate) fn rows(body: &Graph) -> Option<(usize, usize)> {
     let node = body
         .nodes()
@@ -187,8 +159,6 @@ pub(crate) fn rows(body: &Graph) -> Option<(usize, usize)> {
     Some((x.numel() / n.max(1), n))
 }
 
-/// Each value's kind in the row fusion `body`, or `None` when some value doesn't line up with
-/// whole rows or a node mixes kinds it can't.
 pub(crate) fn kinds(body: &Graph) -> Option<Vec<Kind>> {
     let (rows, n) = rows(body)?;
     let nodes = body.nodes();
@@ -202,7 +172,6 @@ pub(crate) fn kinds(body: &Graph) -> Option<Vec<Kind>> {
         _ => None,
     };
 
-    // Backward pass: a value takes the kind its readers need.
     let mut kind: Vec<Option<Kind>> = vec![None; body.types.len()];
 
     for node in nodes.iter().rev() {
@@ -214,7 +183,6 @@ pub(crate) fn kinds(body: &Graph) -> Option<Vec<Kind>> {
             } => {
                 let (x, out) = (node.inputs[0], body.type_of(node.output));
                 let xt = body.type_of(x);
-                // A broadcast whose last output dim comes from an `n`-wide operand dim spreads lanes; otherwise it spreads rows.
                 let last = out.shape.len().saturating_sub(1);
 
                 let onto_last = broadcast_dimensions
@@ -241,7 +209,6 @@ pub(crate) fn kinds(body: &Graph) -> Option<Vec<Kind>> {
         }
     }
 
-    // Elements of a value of each kind.
     let sized = |k: Kind| match k {
         Kind::Full => rows * n,
         Kind::PerRow => rows,
@@ -249,7 +216,6 @@ pub(crate) fn kinds(body: &Graph) -> Option<Vec<Kind>> {
         Kind::Scalar => 1,
     };
 
-    // Forward pass: settle each node output's kind from its operands.
     for node in nodes {
         let out = body.type_of(node.output);
 
@@ -262,7 +228,6 @@ pub(crate) fn kinds(body: &Graph) -> Option<Vec<Kind>> {
                 Some(k) => k,
             },
             Primitive::Reshape { .. } => kind[node.inputs[0]].or(by_size(out))?,
-            // The widest operand kind of the output's size: one row's per-row value is no scalar.
             _ => {
                 let from = node
                     .inputs
@@ -291,7 +256,6 @@ pub(crate) fn kinds(body: &Graph) -> Option<Vec<Kind>> {
 
     let size = sized;
 
-    // Every used value's size must match its kind; unused slots default to scalar.
     let mut known = Vec::with_capacity(kind.len());
 
     for (v, k) in kind.iter().enumerate() {
@@ -304,7 +268,6 @@ pub(crate) fn kinds(body: &Graph) -> Option<Vec<Kind>> {
         }
     }
 
-    // Check each node combines its operands' kinds in a way the kernel supports.
     for node in nodes {
         let out = known[node.output];
         let operands: Vec<Kind> = node.inputs.iter().map(|&v| known[v]).collect();
@@ -331,7 +294,6 @@ pub(crate) fn kinds(body: &Graph) -> Option<Vec<Kind>> {
     Some(known)
 }
 
-/// Whether `t` can be streamed as `kind`: rows of whole tiles, a lane vector or a scalar.
 pub(crate) fn readable(t: &TensorType, kind: Kind) -> bool {
     let Ok(layout) = Layout::new(t.dtype, &t.shape) else {
         return false;
@@ -352,19 +314,14 @@ pub(crate) fn readable(t: &TensorType, kind: Kind) -> bool {
     }
 }
 
-/// Whether `t` is a per-row value stored flat (`[rows]`, a reduction's result): read and written in blocks of whole
-/// 128-lane rows of its buffer.
 fn flat(t: &TensorType, kind: Kind) -> bool {
     kind == Kind::PerRow && t.shape.len() == 1 && t.numel() > 1
 }
 
-/// Rows of a block of a flat per-row value of `dtype`: its 1-D tile.
 fn flat_rows(dtype: DType) -> usize {
     Layout::new(dtype, &[1]).map_or(128, |l| 128 * l.pack)
 }
 
-/// Whether no operand or output of the row fusion `body` is a per-row value stored flat: the row kernels sharing its
-/// classes but not its flat operands (`dot_general/tpu/row.rs`) take it.
 pub(crate) fn unflattened(body: &Graph) -> bool {
     kinds(body).is_some_and(|kinds| {
         body.inputs()
@@ -374,13 +331,10 @@ pub(crate) fn unflattened(body: &Graph) -> bool {
     })
 }
 
-/// Whether `t` can be streamed as `kind` by the row kernel: as `readable`, or a per-row value stored flat.
 fn stored(t: &TensorType, kind: Kind) -> bool {
     readable(t, kind) || flat(t, kind)
 }
 
-/// Whether the row fusion `body` runs on TPU: whole-row operands, row-shaped outputs and a
-/// minimal block within `ROW_BYTES`; with per-row values stored flat, blocks of whole tiles of them.
 pub(crate) fn fits(body: &Graph) -> bool {
     if body
         .nodes()
@@ -400,7 +354,6 @@ pub(crate) fn fits(body: &Graph) -> bool {
 
     let outer = body.inputs().iter().chain(body.outputs());
 
-    // Flat per-row values step in blocks of their 1-D tiles: whole tiles of rows, or all of them.
     let tile = outer
         .clone()
         .filter(|&&v| flat(body.type_of(v), kinds[v]))
@@ -418,9 +371,6 @@ pub(crate) fn fits(body: &Graph) -> bool {
         && unit * n * 4 <= ROW_BYTES
 }
 
-/// Whether the row kernel fetches `g`'s rows itself: a float32, bfloat16 or int32 table of whole lanes, the indices
-/// within `GATHER_IDS`, its rows the row fusion's (the gathered value a `Full` operand) and one row's tiles within
-/// `GATHER_BYTES`.
 fn gather_fits(g: &Gathered) -> bool {
     let n = g.table.shape[1];
 
@@ -434,7 +384,6 @@ fn gather_fits(g: &Gathered) -> bool {
         && g.row_bytes() <= GATHER_BYTES
 }
 
-/// The JSON node for `node` in a row kernel, tagged with its value's `kind`.
 #[cfg(lumen_tpu_linked)]
 pub(crate) fn row_node(node: &Node, args: &[usize], kind: Kind) -> String {
     let named = |params: String| {
@@ -466,16 +415,11 @@ pub(crate) fn row_node(node: &Node, args: &[usize], kind: Kind) -> String {
     }
 }
 
-/// TPU row fusions: the fixed Pallas row program, specialized by a spec of the rows, their block and the
-/// body's nodes, each classified by how it lines up with the rows.
 #[cfg(lumen_tpu_linked)]
 impl RowCodegen for Tpu {
-    /// The kernel's name and spec.
     type Code = (String, String);
     type Options = ();
 
-    /// The spec of the row fusion `body`. Inputs are read as their buffers; a body opening with a row gather fetches
-    /// its first operand's rows from the table at the ids (`gather`), the rest following them.
     fn row(body: &Graph, _: &[bool], _: &()) -> Result<(String, String), String> {
         let failed = |why: &str| format!("a row fusion on TPU: {why}");
         let gather = gathered(body);
@@ -498,7 +442,6 @@ impl RowCodegen for Tpu {
             value.insert(node.output, body.inputs().len() + nodes.len() - 1);
         }
 
-        // A per-row value stored flat is a `flat` operand or output.
         let named = |v: &Var| match flat(body.type_of(*v), kinds[*v]) {
             true => "flat",
             false => kinds[*v].name(),
@@ -543,7 +486,6 @@ impl RowCodegen for Tpu {
             .max()
             .unwrap_or(8);
 
-        // A block's gathered rows fetch a table tile each.
         let most = gather
             .as_ref()
             .map_or(usize::MAX, |g| (GATHER_BYTES / g.row_bytes()).max(1));
@@ -576,9 +518,6 @@ impl RowCodegen for Tpu {
     }
 }
 
-/// Picks how many of `rows` rows of `n` elements a step holds: a multiple of `unit` dividing `rows` within the
-/// ROW_BYTES budget (counted at 4 bytes an element) and `most` rows, or all rows when there are fewer than `unit` or
-/// no such multiple divides them and they fit twice both.
 #[cfg(lumen_tpu_linked)]
 pub(crate) fn block_rows(rows: usize, n: usize, unit: usize, most: usize) -> Result<usize, String> {
     if rows < unit {
@@ -592,7 +531,6 @@ pub(crate) fn block_rows(rows: usize, n: usize, unit: usize, most: usize) -> Res
         .ok_or_else(|| "its rows have no block of whole tiles".into())
 }
 
-/// The kernel of the row fusion `step`.
 #[cfg(lumen_tpu_linked)]
 pub(crate) fn kernel(step: &StepBase) -> Result<Kernel, String> {
     let Primitive::Fusion { body, .. } = &step.primitive else {

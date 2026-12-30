@@ -1,49 +1,17 @@
-"""Pallas program for a TPU dot with a fused elementwise epilogue."""
-
 import lumen
 import lumen.functional as F
 from lumen.codegen.devices.tpu import computed, pallas
 from lumen.kernels import pallas as pl
 
 
-# Length of the SMEM row holding a cache update's fetched start row.
 SCALARS = pallas.LANES
 
 
 def _bits(dtype):
-    """Bits of one element of ``dtype``."""
     return {"bfloat16": 16, "float16": 16, "int16": 16, "uint16": 16, "int8": 8, "uint8": 8, "bool": 32}.get(dtype, 32)
 
 
 def program(spec):
-    """The dot of ``spec``: ``batch``, ``lead``, ``m``, ``n``, ``k``,
-    ``transposed`` (a ``[n, k]`` rhs), ``lhs_transposed`` (a ``[k, m]``
-    lhs), ``lhs`` (the sizes of the lhs's parts, buffers of their own side
-    by side along k if ``lhs_k``, else m; none: one buffer), the
-    ``operands`` and ``value`` (its result's) dtypes, ``stored`` (each
-    operand's dtype in memory: a wider one is cast block by block, a
-    prologue cast), ``blocks`` (bm, bn,
-    bk), ``widths`` (its members: ranges of its rows if ``split_rows``, else of
-    its columns, in order), ``inputs`` (its epilogue's other operands,
-    each ``[dtype, 0-d, member, raw]``: ``raw`` ones, a cache update's
-    cache and row, read whole), ``nodes`` (its epilogue, as the
-    elementwise kernel's, its values the result, the inputs, then the
-    nodes), ``outputs`` (each ``[value, member, dtype, n, start, output]``:
-    written at columns ``start`` on of a buffer ``n`` wide, or, ``n`` 0, a
-    buffer of its own) and ``updates`` (each ``[output, value, member,
-    dtype, cache, pos, [b, heads, rows, w]]``: the member's value split into
-    heads ``w`` wide, written into rows ``pos`` on of input ``cache`` of that
-    shape, which the output is, after copying it there when it isn't
-    in place; or, ``cache`` and ``pos`` null, into the output's own rows
-    from 0, heads-major; or, with the last flag, of one row, as the rows
-    of one ``[heads, w]`` matrix a batch index). With ``together``, members of one width, each step
-    computes every member's block at its columns, from a stream of the rhs's
-    blocks each, so the epilogue reads them all. ``views`` (the lhs's, the
-    rhs's): each ``null`` or ``[rows, columns, row, column]``, the operand
-    a slice from ``row`` and ``column`` of a value whose buffer it reads,
-    viewed with slabs of ``rows`` rows and ``columns`` columns. Its scalars
-    are the rows of the lhs's parts, the rhs, the inputs and the
-    outputs."""
     batch, lead, m, n, k = spec["batch"], spec["lead"], spec["m"], spec["n"], spec["k"]
     bm, bn, bk = spec["blocks"]
     t, tl = spec["transposed"], spec["lhs_transposed"]
@@ -71,29 +39,24 @@ def program(spec):
         nb = widths[0] // bn
 
     def rhs_batch(b):
-        """The rhs batch of grid batch ``b``: lhs batches are ``lead`` times as many."""
         if lead == 1:
             return b
         return b // lead
 
     def clamp(x, start, count):
-        """``x`` shifted by ``start`` and clamped to ``[0, count)``, so a block index stays in a member's range."""
         if isinstance(x, int):
             return min(max(x - start, 0), count - 1)
         return F.minimum(F.maximum(x - start, 0), count - 1)
 
     def between(x, lo, hi):
-        """``x`` clamped to ``[lo, hi]``."""
         if isinstance(x, int) and isinstance(lo, int) and isinstance(hi, int):
             return min(max(x, lo), hi)
         return F.minimum(F.maximum(x, lo), hi)
 
     def within(x, start, count):
-        """Whether block index ``x`` falls in ``[start, start + count)``."""
         return (x >= start) & (x < start + count)
 
     def product(xb, yb):
-        """The float32 product of an lhs and rhs block, honouring both transposes."""
         x, y = xb[...], yb[...]
         x = x if stored[0] == dtype else x.to(dtype)
         y = y if stored[1] == dtype else y.to(dtype)
@@ -103,32 +66,22 @@ def program(spec):
         return pl.dot_general(x, y, numbers, preferred_element_type="float32")
 
     def shifted(k, index, block):
-        """Block index map ``index`` of operand ``k`` (blocks ``block`` of
-        its rows and columns), stepping from its slice's start when it
-        reads a view."""
         if views[k] is None:
             return index
         _, _, row, column = views[k]
 
         def at(*grid):
-            """The block of grid step ``grid`` in the viewed value."""
             b, i, j = index(*grid)
             return b, i + row // block[0], j + column // block[1]
 
         return at
 
     def viewed(k, memory, row, shape):
-        """Operand ``k`` of ``shape``, at ``row`` of ``memory``, as stored:
-        its buffer's value with the view's rows and columns when it reads
-        one."""
         if views[k] is not None:
             shape = (shape[0], *views[k][:2])
         return pallas.view(memory, row, shape, stored[k])
 
     def cache_writes(rows, memory, result, first, base):
-        """The writer of each block written by heads, its targets set up: a cache read in place, or copied into
-        its output first, its rows' start read; a heads-major output written from row 0. ``first`` is the row of
-        the first epilogue input, ``base`` the first output's."""
         caches, outs, at = [], [], []
         for o, _, _, d, cache, pos, (b, heads, height, w), matrix in updates:
             shape = (b, heads, w) if matrix else (b * heads, height, w)
@@ -141,7 +94,6 @@ def program(spec):
             source = pallas.view(memory, source_row, (b * heads, height, w), d)
 
             def copied(source=source, target=target):
-                """Copies the cache into the output, which isn't it."""
                 pl.async_copy(source, target, pl.scratch(pl.SemaphoreType.DMA)).wait()
 
             # A cache in another buffer is never the output; in the output's, it is unless at another row.
@@ -159,10 +111,6 @@ def program(spec):
             at.append(held[0, 0])
 
         def write(u, p, block):
-            """Writes ``block`` (member ``p``'s, at this grid step) into update ``u``'s cache: each head's rows by a
-            read, merge and write of the tile-aligned window holding them, the rows rolled into place, or, when they
-            fill whole tiles of a heads-major output, written as they are. Every head's window is read at once, then
-            every head's written at once."""
             _, _, _, d, cache, _, (b, heads, height, w), matrix = updates[u]
             if matrix:
                 return heads_rows(u, p, block)
@@ -211,9 +159,6 @@ def program(spec):
                 c.wait()
 
         def heads_rows(u, p, block):
-            """Writes row 0 of ``block`` (member ``p``'s, at this grid step, of one row) as rows of update ``u``'s
-            matrix, one a head: its heads gathered into rows, then read, merged and written as the tile-aligned
-            window of the matrix holding them."""
             _, _, _, d, _, _, (b, heads, height, w), _ = updates[u]
             tile = 8 * (32 // _bits(d))
             count = bn // w
@@ -241,7 +186,6 @@ def program(spec):
         return write
 
     def needed(indices):
-        """The values ``indices`` are computed from, and they."""
         first = results + len(inputs)
         stack, seen = list(indices), set()
         while stack:
@@ -253,16 +197,13 @@ def program(spec):
         return seen
 
     def kernel(rows, memory, result, *scratch):
-        """Reads the operands from ``memory`` and pipelines the blocked dot and epilogue into ``result``."""
 
         def copy(src, dst):
-            """Blocking DMA of ``src`` into ``dst``."""
             c = pl.make_async_copy(src, dst, pl.scratch(pl.SemaphoreType.DMA))
             c.start()
             c.wait()
 
         def lhs_shape(size):
-            """Shape of an lhs part ``size`` long along its split axis."""
             free, contracting = (m, size) if lhs_k else (size, k)
             return (batch * lead, contracting, free) if tl else (batch * lead, free, contracting)
 
@@ -278,7 +219,6 @@ def program(spec):
         read = {i: s[...] for i, s in scalars.items()}
 
         def member_shape(p):
-            """Shape of member ``p``'s slab of rows or columns."""
             return (batch * lead, widths[p], n) if rows_split else (batch * lead, m, widths[p])
 
         extra = [pallas.view(memory, rows[r + 1 + i], member_shape(inputs[i][2]), inputs[i][0]) for i in blocked]
@@ -290,11 +230,9 @@ def program(spec):
         writes = cache_writes(rows, memory, result, r + 1, base)
 
         def lhs_spec(p):
-            """Block spec of lhs part ``p``, its block index clamped into the part."""
             start, count = part_starts[p], part_counts[p]
 
             def index(b, i, j, s):
-                """Lhs block of grid step ``(b, i, j, s)``."""
                 if split and lhs_k:
                     s = clamp(s, start, count)
                 elif split:
@@ -307,11 +245,9 @@ def program(spec):
         x_specs = [lhs_spec(p) for p in range(len(parts))]
 
         def rhs_spec(p):
-            """Block spec of rhs stream ``p``, offset to its member's columns when ``together``."""
             at = starts[p] if together else 0
 
             def index(b, i, j, s):
-                """Rhs block of grid step ``(b, i, j, s)``."""
                 if at:
                     j = j + at
                 return (rhs_batch(b), j, s) if t else (rhs_batch(b), s, j)
@@ -322,11 +258,9 @@ def program(spec):
         y_specs = [rhs_spec(p) for p in range(streams)]
 
         def member_spec(p, at=0):
-            """Block spec of member ``p``'s blocks, shifted ``at`` columns into a shared output."""
             start, count = starts[p], counts[p]
 
             def index(b, i, j, s):
-                """Member block of grid step ``(b, i, j, s)``."""
                 if rows_split:
                     # Off its rows, a member stays on its first block (before them) or last (after), so the
                     # pipeline writes no block back it didn't compute: its column steps would each write one.
@@ -346,7 +280,6 @@ def program(spec):
         o_specs = [member_spec(p, at) for _, p, _, _, at, _ in outputs]
 
         def finish(accs, blocks, obs):
-            """Runs the epilogue on the accumulated ``accs`` and writes each output block of the current member."""
             products = [a.to(value) for a in accs] * (results // len(accs))
             members = [0] if together else sorted({o[1] for o in outputs} | {u[2] for u in updates})
             for p in members:
@@ -354,7 +287,6 @@ def program(spec):
                 cached = [u for u, update in enumerate(updates) if update[2] == p]
 
                 def store(written=written, cached=cached, p=p):
-                    """Computes the nodes the member's outputs need and writes them."""
                     wanted = needed([outputs[o][0] for o in written] + [updates[u][1] for u in cached])
                     # A raw input (a cache update's cache or row) is no value of the block.
                     values = products + [
@@ -382,7 +314,6 @@ def program(spec):
                 pl.when(within(at, starts[p], counts[p]))(store)
 
         def body(*refs):
-            """One grid step: accumulate this K block's product, finishing on the last."""
             xbs, ybs = refs[: len(parts)], refs[len(parts) : len(parts) + streams]
             rest = refs[len(parts) + streams :]
             blocks, obs = rest[: len(blocked)], rest[len(blocked) :]
@@ -393,7 +324,6 @@ def program(spec):
 
             @pl.when(step == 0)
             def _():
-                """Zeroes the accumulators on the first K step."""
                 for acc in scratch:
                     acc[...] = 0.0
 
@@ -401,17 +331,14 @@ def program(spec):
                 for acc, yb in zip(scratch, ybs):
                     acc[...] += product(xbs[0], yb)
             for p, xb in enumerate(xbs if split else []):
-                # A split lhs adds only the part whose block range holds this step.
                 at = pl.program_id(3 if lhs_k else 1)
 
                 @pl.when(within(at, part_starts[p], part_counts[p]))
                 def _(xb=xb):
-                    """Accumulates part ``xb``'s product."""
                     scratch[0][...] += product(xb, ybs[0])
 
             @pl.when(step == kb - 1)
             def _():
-                """Runs the epilogue after the last K step."""
                 finish([acc[...] for acc in scratch], blocks, obs)
 
         grid = (batch * lead, mb, nb, kb)

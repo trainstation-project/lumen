@@ -1,6 +1,3 @@
-"""Gradients of sharded values: translating between a value's placement and how its gradient is laid out in the
-local program autograd transposes (``cotangent``, ``gradient``, ``tangent``, ``placed_like``)."""
-
 from __future__ import annotations
 
 import math

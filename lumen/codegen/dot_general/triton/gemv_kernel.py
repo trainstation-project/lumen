@@ -1,6 +1,3 @@
-"""Triton matrix-vector product (GEMV): a few rows times a matrix read along K, with the GEMM's generated operand
-prologues and fused epilogue."""
-
 import triton
 import triton.language as tl
 
@@ -28,10 +25,6 @@ def gemv_kernel(
     BLOCK_SIZE_K: tl.constexpr,
     BLOCK_SIZE_N: tl.constexpr,
 ):
-    """All ``M`` (at most ``BLOCK_SIZE_M``) rows times ``BLOCK_SIZE_N`` columns of batch ``program_id(0)``: each
-    step loads ``BLOCK_SIZE_K`` of K of the rows and of those columns of the matrix (contiguous along K),
-    accumulates their products, and the sum over K goes to ``EPILOGUE`` as ``gemm_kernel``'s accumulator does.
-    With column halves (``GROUP > 1``, not interleaved) it also sums the second half's columns."""
     BLOCK_ID_L = tl.program_id(axis=0).to(tl.int64)
     BLOCK_ID_N = tl.program_id(axis=1)
 
@@ -76,8 +69,6 @@ def gemv_kernel(
 
 
 def dot_general(tensors, sizes, accum_dtype, config, specs, extra, scalars, flags, compile=False):
-    """Launches ``gemv_kernel`` as ``gemm_kernel.dot_general`` launches the GEMM (the same arguments): ``config``'s
-    ``block_m`` covers every row, a program per ``block_n`` columns (of the first half, with halves)."""
     lhs, rhs, out = tensors
     if accum_dtype not in TL_DTYPES or (lhs.dtype, accum_dtype) == ("bfloat16", "bfloat16"):
         raise ValueError(f"dot_general: Triton's dot accumulates in float32 or float16, got {accum_dtype}")

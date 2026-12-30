@@ -1,7 +1,3 @@
-//! Running plan steps on MPS: each step's kernel (`codegen::kernel`), which codegen picked, encoded into the MPS
-//! stream, its launches captured on its first run and replayed with new pointers on later ones; and the runtime
-//! kernels (host waits) beside the generated ones.
-
 use super::unsupported;
 use crate::autotune::{KernelStep, Timer};
 use crate::codegen::elementwise::mps::Tunable;
@@ -15,8 +11,6 @@ use crate::{DType, Device, Tensor, TensorOptions};
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, OnceLock};
 
-/// The raw buffers an MPS step's kernels are encoded on: its inputs (then its further outputs), its output and its
-/// scratch, and the tensors its launches keep alive.
 pub(crate) struct Encoding {
     pub(crate) inputs: Vec<*const u8>,
     pub(crate) output: *mut u8,
@@ -24,22 +18,16 @@ pub(crate) struct Encoding {
     pub(crate) keep: Vec<Tensor>,
 }
 
-/// A step of Metal kernels: the kernel it runs, what an elementwise fusion needs to regenerate its kernel, and its
-/// launches once captured.
 #[derive(Debug, Clone)]
 pub struct MpsStep {
     base: StepBase,
-    /// What an elementwise fusion needs to regenerate its kernel under another tuning.
     pub(crate) code: Option<Tunable>,
-    /// The kernel the step runs.
     pub(crate) kernel: Arc<dyn Runner<MpsStep, Encoding>>,
-    /// The step's launches, prepared for replay once captured (`None` when they can't be replayed); any change
-    /// to the step drops them.
+    /// `None` once capture determines the step cannot be replayed.
     captured: OnceLock<Option<Prepared>>,
 }
 
 impl MpsStep {
-    /// `base`, running `kernel`, with what codegen kept to regenerate its elementwise kernel (`code`).
     pub(crate) fn new(
         base: StepBase,
         code: Option<Tunable>,
@@ -53,8 +41,6 @@ impl MpsStep {
         }
     }
 
-    /// Encodes the step's kernels into the MPS stream on `inputs`, `output` and `scratch`, routing by primitive to
-    /// its kernel family. Errors when the output has more elements than 32-bit kernel indices reach.
     pub(crate) fn run_raw(
         &self,
         inputs: &[*const u8],
@@ -71,8 +57,7 @@ impl MpsStep {
             ));
         }
 
-        // Its tuned config applies to the views it was tuned for, unless an input is a view its kernel would load
-        // element by element.
+        // Tuned config only applies to matching views when the kernel doesn't load views element-by-element.
         let tuned = self
             .tuned
             .as_ref()
@@ -92,22 +77,20 @@ impl MpsStep {
 impl Deref for MpsStep {
     type Target = StepBase;
 
-    /// The step's primitive and buffers.
     fn deref(&self) -> &StepBase {
         &self.base
     }
 }
 
 impl DerefMut for MpsStep {
-    /// The step's primitive and buffers; its captured launches are dropped, as they may no longer match.
+    /// Drops cached launches because they may no longer match.
     fn deref_mut(&mut self) -> &mut StepBase {
         self.captured = OnceLock::new();
         &mut self.base
     }
 }
 
-/// Whether an MPS step's launch can be captured once and replayed with new pointers:
-/// host-side work, custom calls and runtime scalar reads cannot.
+/// Host-side work, custom calls, and runtime scalar reads cannot be replayed.
 fn replayable(step: &StepBase) -> bool {
     use Primitive::*;
 
@@ -124,7 +107,6 @@ fn replayable(step: &StepBase) -> bool {
             .any(|(b, _)| matches!(b, Buffer::Scalar(_)))
 }
 
-/// Bytes from the start of a (possibly strided) operand to one past its last element.
 fn extent(ty: &TensorType, view: Option<&View>) -> usize {
     let size = ty.dtype.size_of();
 
@@ -144,8 +126,6 @@ fn extent(ty: &TensorType, view: Option<&View>) -> usize {
 }
 
 impl Step for MpsStep {
-    /// Encodes the step's kernels, capturing its launches on its first run and replaying them with new pointers
-    /// on later ones.
     fn run(&self, buffers: &Buffers) -> Result<(), String> {
         let step = &self.base;
         let args = buffers.args(step);
@@ -164,7 +144,6 @@ impl Step for MpsStep {
             keep.push(buffers.workspace.holding());
         }
 
-        // Capture the step's launch once and replay it with new pointers on later runs.
         if buffers.viewed || crate::profiler::is_enabled() || !replayable(step) {
             return self.run_raw(&args, out, scratch, keep);
         }
@@ -209,7 +188,6 @@ impl Step for MpsStep {
         }
     }
 
-    /// Whether the step's kernel reads operand `k`, a caller input of `shape`, at `strides`.
     fn reads_strided(&self, k: usize, shape: &[usize], strides: &[usize]) -> bool {
         let view = &self.views[k];
 
@@ -238,7 +216,6 @@ impl Step for MpsStep {
         }
     }
 
-    /// Errors unless `device` is MPS (compiling for it rejected the values Metal has no type for).
     fn check(steps: &[Self], device: Device) -> Result<(), String> {
         match unsupported(steps, device, |d| d == Device::Mps(0), "MPS") {
             Some(e) => Err(e),
@@ -246,23 +223,19 @@ impl Step for MpsStep {
         }
     }
 
-    /// The step without its kernel and captured launches.
     fn into_base(self) -> StepBase {
         self.base
     }
 }
 
-/// A step tunes its kernel's configs.
 impl KernelStep for MpsStep {
     type Buffers = Encoding;
 
-    /// The step's kernel.
     fn kernel(&self) -> &dyn Runner<MpsStep, Encoding> {
         self.kernel.as_ref()
     }
 }
 
-/// A host wait: blocks until the first kept tensor's device is done.
 pub(crate) struct HostWait;
 
 impl crate::codegen::kernel::Kernel for HostWait {
@@ -270,15 +243,12 @@ impl crate::codegen::kernel::Kernel for HostWait {
     type Buffers = Encoding;
     type Config = ();
 
-    /// Waits for the device the first kept tensor is on.
     fn run(&self, _: &MpsStep, _: Option<&()>, e: &Encoding) -> Result<(), String> {
         wait(&e.keep[0]);
         Ok(())
     }
 }
 
-/// A step no Metal kernel runs: a concatenation (which runs fused), a collective (MPS meshes are one process), or a
-/// primitive the plan never makes a step of on MPS.
 pub(crate) struct Unsupported;
 
 impl crate::codegen::kernel::Kernel for Unsupported {
@@ -286,7 +256,6 @@ impl crate::codegen::kernel::Kernel for Unsupported {
     type Buffers = Encoding;
     type Config = ();
 
-    /// Fails with why the step has no Metal kernel.
     fn run(&self, step: &MpsStep, _: Option<&()>, _: &Encoding) -> Result<(), String> {
         Err(match &step.primitive {
             Primitive::Concatenate { .. } => {
@@ -301,10 +270,8 @@ impl crate::codegen::kernel::Kernel for Unsupported {
     }
 }
 
-/// Byte alignment of each buffer carved out of the timing scratch.
 const ALIGNMENT: usize = 256;
 
-/// Timer that runs tuning candidates on the first MPS device.
 pub(crate) struct MpsTimer;
 
 impl Timer for MpsTimer {
@@ -315,33 +282,27 @@ impl Timer for MpsTimer {
         Device::Mps(0)
     }
 
-    /// Allocates the timing buffers for `step`.
     fn buffers(&self, step: &MpsStep) -> Result<Option<TimerBuffers>, String> {
         Ok(Some(TimerBuffers::new(step)))
     }
 
-    /// Encodes one launch, rotating through input copies so repeats read cold memory.
     fn run(&self, buffers: &TimerBuffers, step: &MpsStep, rep: usize) -> Result<(), String> {
         let inputs = &buffers.copies[rep % buffers.copies.len()];
         step.run_raw(inputs, buffers.output, buffers.scratch, Vec::new())
     }
 }
 
-/// Input bytes to spread across copies so repeated runs miss the cache.
+/// Input bytes spread across rotated copies so repeated runs miss cache.
 const COLD_BYTES: usize = 64 << 20;
-/// Most input copies allocated for timing.
 const MOST_COPIES: usize = 256;
 
-/// Zeroed device memory holding rotated input copies, the outputs and scratch for a timed step.
 pub(crate) struct TimerBuffers {
     _memory: Tensor,
-    /// Per copy, the input pointers followed by the extra output pointers.
     copies: Vec<Vec<*const u8>>,
     output: *mut u8,
     scratch: *mut u8,
 }
 
-/// Bytes spanned by a tensor of type `ty` under `view`, including the view's offset when `offset` is set.
 fn bytes_spanned(ty: &TensorType, view: Option<&View>, offset: bool) -> usize {
     let size = ty.dtype.size_of();
 
@@ -361,13 +322,11 @@ fn bytes_spanned(ty: &TensorType, view: Option<&View>, offset: bool) -> usize {
     }
 }
 
-/// Rounds `bytes` up to a nonzero multiple of `ALIGNMENT`.
 fn aligned(bytes: usize) -> usize {
     bytes.div_ceil(ALIGNMENT).max(1) * ALIGNMENT
 }
 
 impl TimerBuffers {
-    /// Lays out zeroed buffers for `step`.
     fn new(step: &MpsStep) -> Self {
         let inputs: Vec<usize> = step
             .inputs

@@ -1,11 +1,3 @@
-//! Triton flash attention: the kernels (`kernel.py` beside this file) and the helpers generated per fusion
-//! by `Triton`'s `AttentionCodegen` for them to call: loads and stores of an operand tile through its matched
-//! layout, and the traced score ops.
-//!
-//! Triton flash-attention autotuning candidates and launch default.
-//!
-//! Autotuning Triton flash attention: its configs for attention steps.
-
 #[cfg_attr(not(lumen_cuda_linked), allow(dead_code))]
 pub(crate) mod launch;
 
@@ -27,9 +19,6 @@ use crate::plan::step::Tensors;
 use crate::tensor::contiguous_strides;
 use crate::{DType, Scalar};
 
-/// The statement setting `at`, the element offset of `acc`'s tile at outer batch index `BLOCK_ID_B`,
-/// head `BLOCK_ID_H`, rows `rows` and columns `cols`, on the grid `grid_batch` gives `batch`. A divisor
-/// maps the heads onto fewer (shared KV heads). Fails when the outer batch dims don't step as one dim.
 fn address(acc: &Access, batch: &[usize]) -> Result<String, String> {
     let mut terms: Vec<String> = acc
         .batch_terms(batch)?
@@ -57,8 +46,6 @@ fn address(acc: &Access, batch: &[usize]) -> Result<String, String> {
     Ok(indented(&format!("at = {}\n", terms.join(" + "))))
 }
 
-/// A jit helper loading the tile at `rows` and `cols` of operand `acc` for batch `BLOCK_ID_B` and head
-/// `BLOCK_ID_H`, zero where masked.
 fn attention_load(acc: &Access, batch: &[usize]) -> Result<(String, String), String> {
     let at = address(acc, batch)?;
 
@@ -74,7 +61,6 @@ fn attention_load(acc: &Access, batch: &[usize]) -> Result<(String, String), Str
     ))
 }
 
-/// A jit helper storing `value`, cast to the operand's dtype, to the tile at `rows` and `cols` of `acc`.
 fn attention_store(acc: &Access, batch: &[usize]) -> Result<(String, String), String> {
     let at = address(acc, batch)?;
 
@@ -90,11 +76,6 @@ fn attention_store(acc: &Access, batch: &[usize]) -> Result<(String, String), St
     ))
 }
 
-/// A jit helper storing a forward attention fusion's output tile: the attention values `value`, cast to
-/// their dtype (also written as they are through `EXTRA`'s last pointer when `raw`), through the body's
-/// elementwise epilogue to its first output, as MPS's kernel does. The epilogue reads the body's inputs
-/// but the offset (`EXTRA` in body-input order, laid out as `strides` gives them: it may read Q, K or V
-/// too) at each element's flat index `j` in that output; without an epilogue, the values themselves.
 fn attention_output(
     body: &Graph,
     a: &Attention,
@@ -156,7 +137,6 @@ fn attention_output(
     ))
 }
 
-/// A jit helper adding float32 `value` atomically to the tile at `rows` and `cols` of `acc`.
 fn attention_atomic_add(acc: &Access, batch: &[usize]) -> Result<(String, String), String> {
     let at = address(acc, batch)?;
 
@@ -172,9 +152,6 @@ fn attention_atomic_add(acc: &Access, batch: &[usize]) -> Result<(String, String
     ))
 }
 
-/// The gradients a backward kernel writes, by the helper writing each, in parameter order: dK and
-/// dV, with dQ added atomically into a zeroed float32 buffer as each key block computes it, or dQ
-/// alone; empty when the backward computes no gradient.
 pub(crate) fn gradients(b: &Backward) -> Vec<(&'static str, &(usize, Access))> {
     match (&b.dk_out, &b.dv_out, &b.dq_out) {
         (Some(dk), Some(dv), dq) => [("STORE_DK", dk), ("STORE_DV", dv)]
@@ -186,23 +163,17 @@ pub(crate) fn gradients(b: &Backward) -> Vec<(&'static str, &(usize, Access))> {
     }
 }
 
-/// The Python Triton flash-attention kernels are fixed; each fusion generates the jit helpers they
-/// call to read and write its operands in their layout, store its epilogue and apply its score ops.
 impl AttentionCodegen for Triton {
-    /// Each jit helper's `(name, source)` by the kernel parameter it is passed as.
     type Code = Vec<(String, (String, String))>;
 
-    /// Loads of Q, K and V, the output store with its epilogue, the log-sum-exp store and the score ops.
     fn forward(body: &Graph, a: &Attention, strides: &Strides) -> Result<Self::Code, String> {
         if let Some(d) = &a.dropout {
             Self::dropout(d, a.dtype, a.sq, a.sk)?;
         }
 
         let root = body.nodes()[a.root].output;
-        // The attention values are also written as they are when the body outputs them too.
         let raw = body.outputs()[1..].contains(&root);
 
-        // Each query row's log-sum-exp, `[batch.., sq]`, is written at its output's strides, or contiguous.
         let lse_strides = a.lse.and_then(|n| {
             let v = body.nodes()[n].output;
             let k = body.outputs().iter().position(|&u| u == v)?;
@@ -238,7 +209,6 @@ impl AttentionCodegen for Triton {
         ])
     }
 
-    /// Loads of the operands, a store (or atomic add) of each gradient, and the score ops.
     fn backward(_: &Graph, b: &Backward, _: &Strides) -> Result<Self::Code, String> {
         if let Some(d) = &b.dropout {
             Self::dropout(d, DType::F32, b.sq, b.sk)?;
@@ -275,13 +245,10 @@ impl AttentionCodegen for Triton {
         Ok(code)
     }
 
-    /// The Triton attention kernels have no dropout yet.
     fn dropout(_: &Dropout, _: DType, _: usize, _: usize) -> Result<String, String> {
         Err("dropout in attention has no Triton kernel (random_bits)".into())
     }
 
-    /// A jit helper applying the traced score ops (rounding casts and scalings) to float32 `Q K^T`
-    /// products, returning float32: the jit helper's source.
     fn score(scores: &[Score]) -> String {
         let mut lines = String::new();
 
@@ -308,20 +275,14 @@ impl AttentionCodegen for Triton {
     }
 }
 
-/// Tile shape and launch parameters for one Triton flash-attention candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttentionConfig {
-    /// Query rows per tile.
     pub block_m: usize,
-    /// Key rows per tile.
     pub block_n: usize,
-    /// Software pipelining depth (`num_stages`).
     pub stages: usize,
-    /// Warps per program (`num_warps`).
     pub warps: usize,
 }
 
-/// Flash-attention candidates the autotuner benchmarks, largest tiles first.
 pub(crate) const ATTENTION_CONFIGS: [AttentionConfig; 9] = [
     AttentionConfig {
         block_m: 128,
@@ -379,8 +340,7 @@ pub(crate) const ATTENTION_CONFIGS: [AttentionConfig; 9] = [
     },
 ];
 
-/// The config used when autotuning is off: 64x64 tiles, or 32x32 when a head row is over 256 bytes, so
-/// its tiles fit in shared memory.
+/// Shrinks tiles to 32x32 past 256-byte head rows so they fit in shared memory.
 pub(crate) fn untuned_attention(head_bytes: usize) -> AttentionConfig {
     match head_bytes <= 256 {
         true => ATTENTION_CONFIGS[5],
@@ -389,7 +349,6 @@ pub(crate) fn untuned_attention(head_bytes: usize) -> AttentionConfig {
 }
 
 crate::autotune::python::config_class! {
-    /// `lumen.autotune.TritonAttentionConfig`: a tile of the Triton backend's flash attention.
     PyTritonAttentionConfig(AttentionConfig) = "TritonAttentionConfig" {
         block_m: usize,
         block_n: usize,
@@ -397,14 +356,12 @@ crate::autotune::python::config_class! {
         warps: usize,
     }
 
-    /// Every config the autotuner times, in its order.
     #[staticmethod]
     fn candidates() -> Vec<Self> {
         ATTENTION_CONFIGS.iter().copied().map(PyTritonAttentionConfig).collect()
     }
 }
 
-/// Triton flash attention, running an attention forward or backward step.
 pub(crate) struct FlashAttention;
 
 impl crate::codegen::kernel::Kernel for FlashAttention {
@@ -412,7 +369,6 @@ impl crate::codegen::kernel::Kernel for FlashAttention {
     type Buffers = Tensors;
     type Config = AttentionConfig;
 
-    /// Every attention config for an attention step.
     fn configs(&self, step: &TritonStep) -> Vec<AttentionConfig> {
         match launch::is_attention(&step.primitive) {
             true => ATTENTION_CONFIGS.to_vec(),
@@ -420,7 +376,6 @@ impl crate::codegen::kernel::Kernel for FlashAttention {
         }
     }
 
-    /// Launches the attention with `config`, its untuned one when `None`.
     fn run(
         &self,
         step: &TritonStep,

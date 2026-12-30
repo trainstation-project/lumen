@@ -1,8 +1,3 @@
-//! Backward counterpart of merge_dots: a sum of dots `g_i . a_i` over weights `a_i` that share a forward
-//! input becomes one dot of the concatenated cotangents and weights, and the weight gradients reading
-//! those cotangents become one dot sliced per weight. A dot with its rounding cast merges as the rounded
-//! product, the merged dot rounded by one cast.
-
 use crate::DType;
 use crate::graph::ir::primitive::free_dims;
 use crate::graph::{FUSION_SEPARATOR, Graph, Node, Primitive, Var, intern};
@@ -12,35 +7,22 @@ use crate::graph_compiler::passes::merge_dots::forward::{Layout, used_dims};
 use crate::graph_compiler::passes::simplify::roundings;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
-/// A sum of dots to merge.
 struct Group {
-    /// The final add of the sum.
     sum: usize,
-    /// The other adds of the sum.
     adds: Vec<usize>,
-    /// The summed dots, in the order of their forward dots.
+    /// Ordered to match their forward dots.
     dots: Vec<usize>,
-    /// Transposes applied to each dot before the sum (all the same, or none).
     transposes: Vec<usize>,
-    /// The dtype the dots' rounding casts narrow them to, if they have one each.
     rounding: Option<DType>,
-    /// Cotangent operand of each dot.
     g: Vec<Var>,
-    /// Weight operand of each dot.
     a: Vec<Var>,
-    /// Whether the cotangent is the lhs of the dots.
     g_first: bool,
-    /// Contracting dim of the cotangents, which they are concatenated along.
     g_dim: usize,
-    /// Contracting dim of the weights, which they are concatenated along.
     a_dim: usize,
-    /// The weight-gradient dots reading each cotangent, their common primitive (as if reading the
-    /// untransposed cotangent), whether the cotangent is their lhs and their rounding casts' dtype.
+    /// `(dots, common primitive, g is lhs, rounding dtype)`.
     weights: Option<(Vec<usize>, Primitive, bool, Option<DType>)>,
 }
 
-/// Rebuilds `graph` with each group's sum as one dot of concatenations and its weight gradients as
-/// slices of one dot, emitting nodes once their operands exist.
 fn rewrite(graph: &Graph, groups: &[Group]) -> Graph {
     let nodes = graph.nodes();
     let mut out = Graph::new();
@@ -96,7 +78,6 @@ fn rewrite(graph: &Graph, groups: &[Group]) -> Graph {
                         return true;
                     };
 
-                    // The dots' rounding casts are merged too.
                     let rounded = |ds: &[usize]| -> Vec<usize> {
                         ds.iter()
                             .flat_map(|&d| std::iter::once(d).chain(roundings[d]))
@@ -261,7 +242,6 @@ fn rewrite(graph: &Graph, groups: &[Group]) -> Graph {
     out
 }
 
-/// `dot` rewritten to read the untransposed operand of `transpose(permutation)` on side `lhs`;
 /// `None` when the transpose reorders free dims.
 fn through(dot: &Primitive, lhs: bool, permutation: &[usize]) -> Option<Primitive> {
     let Primitive::DotGeneral {
@@ -304,17 +284,13 @@ fn through(dot: &Primitive, lhs: bool, permutation: &[usize]) -> Option<Primitiv
     })
 }
 
-/// Compiler pass running [`merge_dots_backward`].
 pub(crate) struct MergeDotsBackward;
 
 impl<D> CompilerPass<DeviceModule<'_, D>> for MergeDotsBackward {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "merge_dots_backward"
     }
 
-    /// Finds sums of same-shaped dots against weights used by one forward input and merges each into a
-    /// single dot over concatenations.
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
         let graph = m.graph();
 
@@ -348,14 +324,12 @@ impl<D> CompilerPass<DeviceModule<'_, D>> for MergeDotsBackward {
         let rounding = |d: usize| roundings[d].map(|c| graph.type_of(nodes[c].output).dtype);
         let same = |a: usize, b: usize| nodes[a].primitive == nodes[b].primitive;
 
-        // The dot `e` is, or rounds with its cast: a term of a sum.
         let term = |e: usize| match dot(e) {
             Some(_) => Some(e),
             None => producer[*nodes[e].inputs.first()?]
                 .filter(|&d| roundings[d] == Some(e) && dot(d).is_some()),
         };
 
-        // Whether `v` is a graph input up to single-operand elementwise ops (a weight).
         let weight = |mut v: Var| loop {
             match producer[v] {
                 None => break graph.inputs().contains(&v),
@@ -366,7 +340,6 @@ impl<D> CompilerPass<DeviceModule<'_, D>> for MergeDotsBackward {
             }
         };
 
-        // Dots reading `a` exactly once, with their other operand.
         let dots_of = |a: Var| -> Vec<(usize, Var)> {
             users[a]
                 .iter()
@@ -383,7 +356,6 @@ impl<D> CompilerPass<DeviceModule<'_, D>> for MergeDotsBackward {
                 .collect()
         };
 
-        // Dots reading `g` directly or through a transpose, as primitives on `g` itself.
         let reads_of = |g: Var| -> Vec<(usize, Var, Primitive, bool)> {
             let transposes = users[g].iter().filter_map(|&t| match &nodes[t].primitive {
                 Primitive::Transpose { permutation } => Some((nodes[t].output, Some(permutation))),
@@ -409,7 +381,6 @@ impl<D> CompilerPass<DeviceModule<'_, D>> for MergeDotsBackward {
         let mut groups: Vec<Group> = Vec::new();
         let mut taken = vec![false; nodes.len()];
 
-        // Walk sums from the last add, collecting single-use dot terms (maybe transposed) under its adds.
         for s in (0..nodes.len()).rev() {
             if taken[s] || !matches!(nodes[s].primitive, Primitive::Add) {
                 continue;
@@ -501,7 +472,6 @@ impl<D> CompilerPass<DeviceModule<'_, D>> for MergeDotsBackward {
                 let g: Vec<Var> = order.iter().map(|&j| g[j]).collect();
                 let a: Vec<Var> = order.iter().map(|&j| a[j]).collect();
 
-                // Weight-gradient dots: each cotangent against `x` with the same primitive.
                 let weights = reads_of(g[0]).into_iter().find_map(|(f1, x1, dot, lhs)| {
                     let mut fs = vec![f1];
 
@@ -561,18 +531,13 @@ impl<D> CompilerPass<DeviceModule<'_, D>> for MergeDotsBackward {
     }
 }
 
-/// Graph rewrites an interleaved layout needs in the backward pass.
 #[derive(Default)]
 pub(super) struct Interleaving {
-    /// Concatenate nodes of per-member gradients to rearrange into the layout.
     pub(super) cotangents: Vec<usize>,
-    /// `(slice node, member, axis)` for slices taking a member out of a product with the block.
+    /// `(slice node, member, axis)`.
     pub(super) slices: Vec<(usize, usize, usize)>,
 }
 
-/// For the forward merge's interleaved `layout`: checks every dot reading a concatenation of the `weights` or
-/// `operands` contracts it against a concatenation of per-member gradients, and finds those and the slices of their
-/// products (rounded by their casts, per `roundings`), the backward graph's rewrites to follow the layout.
 pub(super) fn interleaved_gradients(
     graph: &Graph,
     roundings: &[Option<usize>],
@@ -643,7 +608,6 @@ pub(super) fn interleaved_gradients(
         }
     }
 
-    // Start of each member along the dim, in the plain concatenated order.
     let offsets: Vec<usize> = layout
         .sizes
         .iter()
@@ -732,7 +696,6 @@ pub(super) fn interleaved_gradients(
     Some(found)
 }
 
-/// Contracting dims of a dot's operand `side`.
 fn contracting(p: &Primitive, side: usize) -> Vec<usize> {
     let Primitive::DotGeneral {
         lhs_contracting,
@@ -749,8 +712,6 @@ fn contracting(p: &Primitive, side: usize) -> Vec<usize> {
     }
 }
 
-/// Builds a value laid out by `layout` along `axis` from per-member `parts`: a gradient concatenation of an
-/// interleaved group's members, rearranged into the forward merge's layout.
 pub(super) fn arrange(out: &mut Graph, parts: &[Var], axis: usize, layout: &Layout) -> Var {
     let mut regions = Vec::new();
     let mut member = 0;

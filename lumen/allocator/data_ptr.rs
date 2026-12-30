@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use super::Allocator;
 
-/// a device address or a TPU runtime buffer
 enum Memory {
     Ptr(NonNull<u8>),
     #[cfg(lumen_tpu_linked)]

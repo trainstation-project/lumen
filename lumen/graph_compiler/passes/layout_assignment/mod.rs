@@ -1,21 +1,3 @@
-//! Layout assignment: for each group of values joined by steps that only move elements (reshapes and transposes, the
-//! "links"), which one is stored. On a TPU a value's layout is its logical shape (rows of 128-lane tiles over its last
-//! two dims), so a link is a copy; the pass picks a stored form whose producer kernel writes it (through the chain from
-//! its own form, appended to its body) and whose every reader kernel reads it (through the chain to the form it read,
-//! put before its first reader in its body), so the group's links go and nothing copies. As XLA's layout assignment
-//! picks layouts around kernels whose operand layouts are fixed, but here the kernels absorb the chains.
-//!
-//! - Runs after `fusion`, when every reader and writer is a kernel: a `Fusion` (named, with a body) or a bare step.
-//! - A group: a root value (a non-link's, or a graph input) and the values links make from it, a tree; its uses are
-//!   the non-link readers of its members and the graph outputs among them. `FusionOutput{index}` is output `index` of
-//!   its fusion, not a reader.
-//! - Candidate forms: the members. A form is taken when the root's producer (a fusion) writes it as `takes`, every use
-//!   reads it directly or as `takes` through the chain, and a graph output among the members is the form itself. The
-//!   cheapest form (`bytes`) wins, ties keeping the root. Otherwise the group stays as it is.
-//! - Chains are simplified: reshapes merge, transposes compose, identities drop (a round trip reads its root as is).
-//!
-//! Devices: TPU (`tpu.rs`), with `Forms` answered by its kernels' own checks.
-
 mod tpu;
 
 use std::collections::HashMap;
@@ -24,17 +6,11 @@ use crate::graph::{Graph, Primitive, TensorType, Var};
 use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
-/// A device's kernels' answers: which bodies they take, and what storing a value costs.
 pub(crate) trait Forms {
-    /// Whether the kernel running fusion `name` takes `body` (built by `read_through` or `written_through`).
     fn takes(name: &str, body: &Graph) -> bool;
-
-    /// Bytes a value of `t` takes stored.
     fn bytes(t: &TensorType) -> usize;
 }
 
-/// The primitives a link node applies, in order, when node `i` only moves elements: a bare reshape or transpose, or
-/// an `elementwise` fusion of one input and output whose body is a chain of them.
 fn link(graph: &Graph, i: usize) -> Option<Vec<Primitive>> {
     let node = &graph.nodes()[i];
     let moves =
@@ -66,14 +42,12 @@ fn link(graph: &Graph, i: usize) -> Option<Vec<Primitive>> {
     }
 }
 
-/// The type `chain` makes of `t`.
 fn through(t: &TensorType, chain: &[Primitive]) -> TensorType {
     chain
         .iter()
         .fold(t.clone(), |t, p| p.infer(&[&t]).expect("a layout step"))
 }
 
-/// The chain undoing `chain` applied to `t`.
 fn inverse(t: &TensorType, chain: &[Primitive]) -> Vec<Primitive> {
     let mut types = vec![t.clone()];
 
@@ -102,7 +76,6 @@ fn inverse(t: &TensorType, chain: &[Primitive]) -> Vec<Primitive> {
         .collect()
 }
 
-/// `chain` applied to `t` with adjacent reshapes merged, adjacent transposes composed and identities dropped.
 fn simplified(t: &TensorType, chain: &[Primitive]) -> Vec<Primitive> {
     let mut out: Vec<Primitive> = Vec::new();
 
@@ -125,7 +98,6 @@ fn simplified(t: &TensorType, chain: &[Primitive]) -> Vec<Primitive> {
             out.push(p.clone());
         }
 
-        // Drop the last step when it changes nothing.
         let before = through(t, &out[..out.len() - 1]);
 
         let identity = match out.last().expect("a step") {
@@ -144,8 +116,6 @@ fn simplified(t: &TensorType, chain: &[Primitive]) -> Vec<Primitive> {
     out
 }
 
-/// `body` with input `k` of type `from`, turned into its old type by `chain` right before the first node reading it,
-/// every input keeping its position.
 pub(crate) fn read_through(
     body: &Graph,
     k: usize,
@@ -200,7 +170,6 @@ pub(crate) fn read_through(
     out
 }
 
-/// `body` with output `j` turned by `chain`.
 pub(crate) fn written_through(body: &Graph, j: usize, chain: &[Primitive]) -> Graph {
     let mut out = Graph::new();
     let mut map: Vec<Var> = vec![usize::MAX; body.types.len()];
@@ -226,8 +195,6 @@ pub(crate) fn written_through(body: &Graph, j: usize, chain: &[Primitive]) -> Gr
     out
 }
 
-/// A group: its members (`members[0]` the root) with each one's chain from the root, its link nodes, and its uses as
-/// (reading node, input position, member).
 struct Group {
     members: Vec<Var>,
     from_root: Vec<Vec<Primitive>>,
@@ -235,7 +202,6 @@ struct Group {
     uses: Vec<(usize, usize, usize)>,
 }
 
-/// The groups of `graph`: one per value not made by a link that a link reads.
 fn groups(graph: &Graph) -> Vec<Group> {
     let nodes = graph.nodes();
     let chains: Vec<Option<Vec<Primitive>>> = (0..nodes.len()).map(|i| link(graph, i)).collect();
@@ -301,7 +267,6 @@ fn groups(graph: &Graph) -> Vec<Group> {
     out
 }
 
-/// `graph` with each group stored in its cheapest form its kernels write and read through (`Forms`).
 pub(crate) fn assign<D: Forms>(graph: &Graph) -> Graph {
     let nodes = graph.nodes();
     let mut producer: Vec<Option<usize>> = vec![None; graph.types.len()];
@@ -310,7 +275,6 @@ pub(crate) fn assign<D: Forms>(graph: &Graph) -> Graph {
         producer[node.output] = Some(i);
     }
 
-    // The fusion writing value `v` and the output it is: the fusion's own value, or a `FusionOutput`'s.
     let writer = |v: Var| -> Option<(usize, usize)> {
         let p = producer[v]?;
 
@@ -321,7 +285,6 @@ pub(crate) fn assign<D: Forms>(graph: &Graph) -> Graph {
         }
     };
 
-    // Bodies rewritten so far, by node, and the members each rewritten group stores as its root.
     let mut bodies: HashMap<usize, Graph> = HashMap::new();
     let mut stored: HashMap<Var, Var> = HashMap::new();
     let mut dropped = vec![false; nodes.len()];
@@ -341,13 +304,11 @@ pub(crate) fn assign<D: Forms>(graph: &Graph) -> Graph {
         let root_ty = graph.type_of(root);
         let ty = |m: usize| graph.type_of(group.members[m]);
 
-        // The chain from member `a` to member `b`, through the root.
         let chain = |a: usize, b: usize| {
             let up = inverse(root_ty, &group.from_root[a]);
             simplified(ty(a), &[up, group.from_root[b].clone()].concat())
         };
 
-        // The rewritten bodies storing form `p`, or `None` when some kernel doesn't take it.
         let plan = |p: usize| -> Option<Vec<(usize, Graph)>> {
             let mut changed: HashMap<usize, Graph> = HashMap::new();
             let current = |changed: &HashMap<usize, Graph>, i: usize| match changed.get(&i) {
@@ -468,13 +429,11 @@ pub(crate) fn assign<D: Forms>(graph: &Graph) -> Graph {
     out.prune().0
 }
 
-/// Stores each group of values joined by reshapes and transposes in one form its kernels write and read through.
 pub(crate) struct LayoutAssignment {
     pub(crate) assign: fn(&Graph) -> Graph,
 }
 
 impl LayoutAssignment {
-    /// The pass, asking device `D`'s kernels.
     pub(crate) fn of<D: Forms>() -> Self {
         LayoutAssignment {
             assign: assign::<D>,
@@ -483,12 +442,10 @@ impl LayoutAssignment {
 }
 
 impl<D> CompilerPass<DeviceModule<'_, D>> for LayoutAssignment {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "layout_assignment"
     }
 
-    /// Stores each group of the module's graph in its chosen form.
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
         *m.graph_mut() = (self.assign)(m.graph());
         Ok(())

@@ -1,17 +1,9 @@
-"""Triton linear cross entropy: a GEMM of the hidden states and the vocabulary's weight whose epilogue reduces
-each output tile to its rows' max and sum of exponentials (and picks a row's label's logit in the tile holding
-it), then a kernel combining a row's tiles into its ``logsumexp`` and loss. The logits never reach memory."""
-
 import triton
 import triton.language as tl
 
 
 @triton.jit
 def cross_entropy_epilogue(ptr, EXTRA, l, m, n, value, mask):
-    """The GEMM epilogue: a tile of ``value.shape[1]`` classes writes, per row ``m``, its max to ``ptr`` and its
-    sum of ``exp(logit - max)`` to ``sums`` at ``m * tiles + tile``, and the label's logit to ``picked`` from the
-    tile holding it (a store masked to the label's column, no reduction). ``EXTRA`` holds ``sums``, ``picked``,
-    the labels, then the rows, the classes and the labels' stride."""
     sums, picked, labels = EXTRA[0], EXTRA[1], EXTRA[2]
     rows, classes, stride = EXTRA[3], EXTRA[4], EXTRA[5]
 
@@ -32,10 +24,6 @@ def cross_entropy_epilogue(ptr, EXTRA, l, m, n, value, mask):
 
 @triton.jit
 def cross_entropy_combine_kernel(EXTRA, N: tl.constexpr, TILES: tl.constexpr, BLOCK_SIZE: tl.constexpr):
-    """Combines row ``program_id(0)``'s ``TILES`` partials (the tiles' maxes and sums of exponentials, and the
-    label's logit) into its loss and ``logsumexp``, ``BLOCK_SIZE`` tiles at a time, written to the ``[2, N]``
-    ``out``: the losses, then the ``logsumexp``s. ``EXTRA`` holds the maxes, the sums, the label logits and
-    ``out``, all contiguous."""
     peaks, sums, picked, out = EXTRA[0], EXTRA[1], EXTRA[2], EXTRA[3]
     o = tl.program_id(0).to(tl.int64)
 

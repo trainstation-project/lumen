@@ -1,4 +1,3 @@
-//! Code generators for each backend, plus GEMM epilogue region detection shared between them.
 pub(crate) mod attention;
 pub(crate) mod devices;
 pub(crate) mod dot_general;

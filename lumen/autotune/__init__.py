@@ -1,5 +1,3 @@
-"""Kernel autotuning: the kernel configs a ``use`` block forces in place of the autotuner's pick."""
-
 from __future__ import annotations
 
 import contextlib
@@ -17,7 +15,6 @@ from lumen.autotune._C import (
 )
 
 
-# The Metal kernels' configs, in a build with Metal (None in one without).
 MpsAttentionConfig = getattr(_C, "MpsAttentionConfig", None)
 MpsElementwiseConfig = getattr(_C, "MpsElementwiseConfig", None)
 MpsGemmConfig = getattr(_C, "MpsGemmConfig", None)

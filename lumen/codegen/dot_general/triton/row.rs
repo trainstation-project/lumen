@@ -1,6 +1,3 @@
-//! Triton GEMMs fused with the row reductions reading their product: the epilogue of a tile holding whole
-//! rows, and the column partials of wider rows.
-
 use std::fmt::Write;
 
 use indoc::formatdoc;
@@ -17,9 +14,6 @@ use crate::codegen::store::triton::{load, stored_at};
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::elementwise;
 
-/// The shared start of a GEMM row epilogue: the input loads it defines, then its statements binding
-/// the inputs and output pointers packed in `EXTRA`, the product's flat index `j`, the rows' mask and
-/// the product `value` in the dot's dtype; with the output pointers' names.
 fn preamble(
     body: &Graph,
     by_value: &[bool],
@@ -63,10 +57,6 @@ fn preamble(
     (loads, code, pointers)
 }
 
-/// Generates the GEMM epilogue of a `dot_row` fusion: its program's tile holds whole output rows, so
-/// the row's reductions run over the accumulator `value` and its outputs are written from registers,
-/// the product never reaching memory. `inputs` and `outputs` are the fusion's layouts; `rows` and
-/// `cols` the product's.
 pub(crate) fn row_epilogue(
     body: &Graph,
     by_value: &[bool],
@@ -121,8 +111,6 @@ pub(crate) fn row_epilogue(
     )
 }
 
-/// The GEMM feeding a row fusion's rows: one unbatched float matmul over the body's inputs whose
-/// product is the rows, whatever their width.
 fn gemm_fed_row(body: &Graph) -> Option<&Node> {
     let dot = gemm_dot(body)?;
 
@@ -156,8 +144,6 @@ fn gemm_fed_row(body: &Graph) -> Option<&Node> {
     fed.then_some(dot)
 }
 
-/// The single unbatched float matmul in a body whose row reductions can run over its output rows,
-/// either in one tile (`<= ROW_TILE`) or split into a partials pass and a combine (`> ROW_TILE`).
 pub(crate) fn row_dot(body: &Graph) -> Option<&Node> {
     let dot = gemm_fed_row(body)?;
 
@@ -173,15 +159,10 @@ pub(crate) fn row_dot(body: &Graph) -> Option<&Node> {
     fits.then_some(dot)
 }
 
-/// Whether one tile of a GEMM-fed row holds its rows whole, so the row runs in the GEMM's epilogue.
 pub(crate) fn dot_row_fits(body: &Graph) -> bool {
     row_dot(body).is_some() && width(body) <= ROW_TILE
 }
 
-/// Whether every value of `body` computed from `product` is read at its own element (elementwise ops),
-/// reduced along its rows, or (when `gather` is true, in a single-tile whole-row epilogue) flattened and
-/// picked once a row by a gather: the epilogue sees each product element once, in its tile, so any
-/// other layout op reading it cannot run there.
 fn at_own_index(body: &Graph, product: Var, gather: bool) -> bool {
     let rows = row_count(body);
     let mut derived = vec![false; body.types.len()];
@@ -221,10 +202,6 @@ fn at_own_index(body: &Graph, product: Var, gather: bool) -> bool {
     true
 }
 
-/// Generates the GEMM epilogue of a wide `dot_row` fusion's first pass (partials): computes each
-/// leading tile reduction's partials over `PARTIAL_WIDTH`-column blocks (`tiles{k}`), writes outputs
-/// that read no row reduction ([`early_outputs`]), and writes the dot's value (`dotv`) or a cheaper
-/// cut value (`cutv`) to scratch when [`cut`] picks it.
 pub(crate) fn partials_epilogue(
     body: &Graph,
     by_value: &[bool],
@@ -340,18 +317,14 @@ pub(crate) fn partials_epilogue(
     )
 }
 
-/// Triton reduces a row wider than `ROW_TILE` over `PARTIAL_WIDTH`-column blocks (which divide every
-/// candidate GEMM tile width).
 impl crate::codegen::row::wide::WideTiles for Triton {
     const ROW_TILE: usize = ROW_TILE;
     const PARTIAL_TILE: usize = PARTIAL_WIDTH;
 
-    /// What `tl.reduce` takes across a block.
     fn reducible(dtype: DType) -> bool {
         matches!(dtype, DType::F32 | DType::F16 | DType::BF16 | DType::I32)
     }
 
-    /// [`row_dot`].
     fn row_dot(body: &Graph) -> Option<&Node> {
         row_dot(body)
     }
@@ -359,27 +332,22 @@ impl crate::codegen::row::wide::WideTiles for Triton {
 
 pub(crate) use crate::codegen::row::wide::{Cut, TilePasses, TileScratch};
 
-/// [`crate::codegen::row::wide::tile_reductions`] for Triton.
 pub(crate) fn tile_reductions(body: &Graph) -> Option<Vec<usize>> {
     crate::codegen::row::wide::tile_reductions::<Triton>(body)
 }
 
-/// [`crate::codegen::row::wide::early_outputs`] for Triton.
 pub(crate) fn early_outputs(body: &Graph) -> Vec<usize> {
     crate::codegen::row::wide::early_outputs(body)
 }
 
-/// [`crate::codegen::row::wide::cut`] for Triton.
 pub(crate) fn cut(body: &Graph, dot: Var) -> Cut {
     crate::codegen::row::wide::cut::<Triton>(body, dot)
 }
 
-/// [`crate::codegen::row::wide::tile_scratch`] for Triton.
 pub(crate) fn tile_scratch(body: &Graph) -> Option<TileScratch> {
     crate::codegen::row::wide::tile_scratch::<Triton>(body)
 }
 
-/// [`crate::codegen::row::wide::tile_passes`] for Triton.
 pub(crate) fn tile_passes(body: &Graph) -> Option<TilePasses> {
     crate::codegen::row::wide::tile_passes::<Triton>(body)
 }

@@ -1,5 +1,3 @@
-//! Triton emitter: Python statements computing a fused body's values at symbolic flat indices.
-
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
@@ -12,36 +10,24 @@ use crate::graph_compiler::elementwise;
 use crate::tensor::contiguous_strides;
 use crate::{DType, Scalar};
 
-/// Builds the Python statements computing body values at symbolic flat indices, memoising each
-/// `(var, index)` so shared subexpressions are emitted once.
 pub(crate) struct Emitter<'a> {
     pub(crate) body: &'a Graph,
-    /// Per body input, whether it is passed as a scalar argument rather than a tensor.
     by_value: &'a [bool],
-    /// Position in `body.nodes()` of each var's producer.
     producer: HashMap<Var, usize>,
-    /// Emitted statements, each indented for a kernel body.
     pub(crate) lines: String,
-    /// Local name already holding `(var, index expression)`.
     pub(crate) values: HashMap<(Var, String), String>,
-    /// Local name already holding each index expression.
     pub(crate) indices: HashMap<String, String>,
-    /// Counter for fresh local names.
     pub(crate) locals: usize,
-    /// Mask expression guarding loads at the current point.
     pub(crate) mask: String,
-    /// Local holding each row reduction already computed, read at any index (a row kernel's rows).
+    /// Precomputed row reductions, readable at any index.
     pub(crate) reduced: HashMap<Var, String>,
-    /// The product a GEMM row epilogue holds whole rows of, at flat index `j` of its tile: a gather
-    /// picking one element of each row from it is a masked sum along the tile's rows.
+    /// Product held as whole rows in a GEMM row epilogue tile.
     pub(crate) tile: Option<Var>,
-    /// Values held in registers as a tile at the kernel's own flat index (a GEMM epilogue's accumulator): one
-    /// can't be read at another index, so `SwapPairs` of a value computed from one swaps the tile's adjacent lanes.
+    /// Values held in registers at the kernel's index; can't be re-indexed.
     pub(crate) registers: HashSet<Var>,
 }
 
 impl<'a> Emitter<'a> {
-    /// Whether `v` is computed from a value held in registers (`registers`), so it can't be read at another index.
     fn in_registers(&self, v: Var) -> bool {
         self.registers.contains(&v)
             || self.producer.get(&v).is_some_and(|&i| {
@@ -50,20 +36,17 @@ impl<'a> Emitter<'a> {
             })
     }
 
-    /// Fresh local name with `prefix`.
     fn fresh(&mut self, prefix: &str) -> String {
         self.locals += 1;
         format!("{prefix}{}", self.locals - 1)
     }
 
-    /// Emits `expr` into a new local and returns its name.
     pub(crate) fn local(&mut self, expr: String) -> String {
         let name = self.fresh("t");
         writeln!(self.lines, "    {name} = {expr}").unwrap();
         name
     }
 
-    /// `x` widened to the float type math is done in (f32 unless already f32/f64), and that type.
     fn computed(&mut self, x: &str, dtype: DType) -> (String, &'static str) {
         match dtype {
             DType::F64 => (x.to_string(), "tl.float64"),
@@ -72,7 +55,6 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Expression applying `op` to `x`, matching XLA semantics for integer and float operands.
     fn unary(&mut self, op: UnaryOp, x: String, operand: DType, out: DType) -> String {
         use UnaryOp::*;
         let t = triton_type(out).expect("a Triton dtype");
@@ -141,7 +123,6 @@ impl<'a> Emitter<'a> {
         format!("({value}).to({t})")
     }
 
-    /// Expression applying `op` to `x` and `y`; `operand`/`other` are their dtypes.
     fn binary(
         &mut self,
         op: BinaryOp,
@@ -262,10 +243,7 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Inverse error function via Giles' single-precision approximation: two polynomials in
-    /// `w = -log(1 - a^2)`, split at `w = 5`. Each element evaluates only its branch's, as MPS
-    /// does: the branch picks the coefficients and the point, and each step is one explicit FMA
-    /// (the approximation's own arithmetic, not traced multiplies and adds).
+    /// Giles' single-precision approximation (`w = -log(1 - a^2)`, split at `w = 5`) with explicit FMAs.
     fn erf_inv(&mut self, a: &str, f: &str) -> String {
         const SMALL: [&str; 9] = [
             "2.81022636e-08",
@@ -313,8 +291,6 @@ impl<'a> Emitter<'a> {
         format!("tl.where(tl.abs({a}) == 1.0, {a} * float(\"inf\"), {p} * {a})")
     }
 
-    /// XLA `reduce_precision`: rounds the mantissa to nearest-even at `mantissa_bits` and clamps the
-    /// exponent to `exponent_bits`, overflowing to infinity and flushing underflow to signed zero.
     fn reduce_precision(
         &mut self,
         a: &str,
@@ -364,7 +340,6 @@ impl<'a> Emitter<'a> {
         format!("tl.where({a} != {a}, {a}, {b}.to({f}, bitcast=True))")
     }
 
-    /// Next representable value after `x` toward `y`, stepping the bit pattern by one.
     fn nextafter(&mut self, x: &str, y: &str, dtype: DType) -> String {
         let t = triton_type(dtype).expect("a Triton dtype");
         let bits = dtype.bits();
@@ -393,8 +368,6 @@ impl<'a> Emitter<'a> {
         )
     }
 
-    /// Binds an index expression to a local, reusing the local for repeated expressions; a bare name or
-    /// number is its own.
     fn index(&mut self, expr: String) -> String {
         if expr.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return expr;
@@ -414,8 +387,6 @@ impl<'a> Emitter<'a> {
         name
     }
 
-    /// Whether `v` is the flattened rows of the product a row epilogue holds in its tile: reshaped to
-    /// one dimension from a value computed from it through elementwise ops alone.
     fn tiled(&self, v: Var) -> bool {
         let Some(product) = self.tile else {
             return false;
@@ -433,8 +404,7 @@ impl<'a> Emitter<'a> {
         flat && self.through(node.inputs[0], product) == Some(true)
     }
 
-    /// Whether `v` depends on `product` (`Some(true)`), doesn't (`Some(false)`), or does through a node
-    /// other than an elementwise op (`None`).
+    /// `None` if `v` depends on `product` through a non-elementwise node.
     fn through(&self, v: Var, product: Var) -> Option<bool> {
         if v == product {
             return Some(true);
@@ -457,8 +427,6 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Translates flat output index `idx` of a layout op (reshape, broadcast, transpose, slice) into
-    /// the flat index of its operand.
     fn operand_index(&mut self, node: &Node, idx: String) -> String {
         use Primitive::*;
 
@@ -509,9 +477,7 @@ impl<'a> Emitter<'a> {
     }
 }
 
-/// Triton emitter: Python statements a fused body's values are computed in.
 impl<'a> Emit<'a> for Emitter<'a> {
-    /// Emitter for `body` with no statements yet and the mask named `mask`.
     fn new(body: &'a Graph, by_value: &'a [bool]) -> Self {
         Emitter {
             body,
@@ -533,7 +499,6 @@ impl<'a> Emit<'a> for Emitter<'a> {
         }
     }
 
-    /// Name of a local holding `v` at flat index `idx`, emitting the statements that compute it.
     fn value(&mut self, v: Var, idx: String) -> String {
         let key = (v, idx.clone());
 
@@ -643,8 +608,7 @@ impl<'a> Emit<'a> for Emitter<'a> {
                         let i = self.operand_index(node, idx);
                         return self.value(node.inputs[0], i);
                     }
-                    // Each element's partner: read at `idx ^ distance`, or, for a value computed from a register tile
-                    // (which can't be read elsewhere; only adjacent pairs fuse there), the tile's adjacent lanes swapped.
+                    // Register tiles can't be re-indexed; only adjacent pairs fuse there.
                     SwapPairs { distance } => {
                         let x = node.inputs[0];
 
@@ -716,7 +680,6 @@ impl<'a> Emit<'a> for Emitter<'a> {
 
                         let after: usize = x.shape[axis + 1..].iter().product();
                         let picks = indices.numel();
-                        // Output layout is [outer, picks, after]; read the pick then the source row.
                         let at = self.index(format!("({idx} // {after}) % {picks}"));
                         let k = self.value(node.inputs[1], at);
 
@@ -735,8 +698,7 @@ impl<'a> Emit<'a> for Emitter<'a> {
                         let coord =
                             self.index(format!("({idx} // {}) % {}", spans[d], ty.shape[d]));
 
-                        // Each part reads under its own range mask, with the coordinate clamped so
-                        // out-of-range lanes still form valid addresses.
+                        // Clamp coordinates so masked-off lanes still form valid addresses.
                         let outer = std::mem::take(&mut self.mask);
                         let (mut start, mut parts) = (0, Vec::new());
 
@@ -788,7 +750,6 @@ impl<'a> Emit<'a> for Emitter<'a> {
     }
 }
 
-/// Unsigned Triton type with `bits` bits.
 fn unsigned(bits: usize) -> &'static str {
     match bits {
         8 => "tl.uint8",
@@ -798,8 +759,7 @@ fn unsigned(bits: usize) -> &'static str {
     }
 }
 
-/// Value of a generated index expression built from integer literals alone (`0 + 0`, `(0 // 1) % 1`), so
-/// that a constant position is emitted as a literal rather than a local; `None` if it names anything.
+/// Evaluates constant integer index expressions so they emit as literals rather than locals.
 fn constant_index(expr: &str) -> Option<i64> {
     let c: Vec<char> = expr.chars().filter(|c| !c.is_whitespace()).collect();
 
@@ -816,7 +776,6 @@ fn constant_index(expr: &str) -> Option<i64> {
     (at == c.len()).then_some(v)
 }
 
-/// Sums and differences of [`product`]s.
 fn sum(c: &[char], at: &mut usize) -> Option<i64> {
     let mut v = product(c, at)?;
 
@@ -829,7 +788,6 @@ fn sum(c: &[char], at: &mut usize) -> Option<i64> {
     Some(v)
 }
 
-/// Products, floor divisions and remainders of [`atom`]s, as Python evaluates them.
 fn product(c: &[char], at: &mut usize) -> Option<i64> {
     let mut v = atom(c, at)?;
 
@@ -851,7 +809,6 @@ fn product(c: &[char], at: &mut usize) -> Option<i64> {
     }
 }
 
-/// A literal, a parenthesised [`sum`], or either negated.
 fn atom(c: &[char], at: &mut usize) -> Option<i64> {
     match c.get(*at) {
         Some('-') => {

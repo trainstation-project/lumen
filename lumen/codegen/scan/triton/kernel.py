@@ -1,16 +1,9 @@
-"""Triton scan kernel: inclusive cumulative sums along one axis, a tile of lines a program, each line scanned
-``LANES`` elements at a time with every chunk's total carried into the next.
-
-The input ``in0`` and output ``out`` arrive in ``EXTRA``; ``LOAD0`` and ``STORE`` read and write them at flat
-indices through their layouts."""
-
 import triton
 import triton.language as tl
 
 
 @triton.jit
 def add(a, b):
-    """``a + b`` in ``a``'s dtype: the scan's combine."""
     return (a + b).to(a.dtype)
 
 
@@ -28,14 +21,10 @@ def scan_kernel(
     ACCUM_DTYPE: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
 ):
-    """Scans program ``BLOCK_ID``'s ``BLOCK_SIZE // LANES`` of the ``N`` lines, each ``LENGTH`` long with
-    elements ``INNER`` apart, accumulating in ``ACCUM_DTYPE`` and walking the axis backwards when ``REVERSE``.
-    With ``ROWS`` the tile's lines are its rows (the axis innermost in memory), else its columns."""
     in0, out = EXTRA[0], EXTRA[1]
 
     OUTPUTS: tl.constexpr = BLOCK_SIZE // LANES
     O = tl.program_id(0).to(tl.int64) * OUTPUTS + tl.arange(0, OUTPUTS)
-    # Offset of each line's first element: outer index times the axis span plus the inner index.
     JO = (O // INNER) * (LENGTH * INNER) + O % INNER
     CARRY = tl.zeros([OUTPUTS], ACCUM_DTYPE)
 

@@ -1,5 +1,3 @@
-//! MPS's fusion: the shared fusion with its kernels' limits and names.
-
 use crate::codegen::devices::mps::{Kernel, request};
 use crate::codegen::fusion::mps::fusible;
 use crate::graph::{Graph, Node, Primitive, Var};
@@ -8,11 +6,8 @@ use crate::graph_compiler::device::{DeviceModule, Mps};
 use crate::graph_compiler::passes::diamonds::Row;
 use crate::graph_compiler::passes::fusion::{self as shared, Backend};
 
-/// The shared fusion's view of Metal: its kernels bind at most 29 buffers, a GEMM epilogue
-/// writes at most 4 extra outputs, and the GEMM shapes the Metal kernels take. A GEMM joins a row
-/// wider than one tile only with `linear_reordering`: otherwise the combine reads the rows back,
-/// as a row kernel after the GEMM would, and the split saves nothing.
 fn backend(config: &CompilerConfig) -> Backend {
+    // Without `linear_reordering`, joining a row wider than one tile reads the rows back anyway.
     let row_dot: fn(&Graph) -> bool = match config.linear_reordering {
         true => |body| crate::codegen::dot_general::mps::row_dot(body).is_some(),
         false => |body| {
@@ -41,8 +36,6 @@ fn backend(config: &CompilerConfig) -> Backend {
     }
 }
 
-/// Fuses `graph` for Metal under `config`, given its normalization `rows` and by-value `scalars`;
-/// `kernel` names each fusion body's kernel.
 pub(crate) fn fuse(
     graph: &Graph,
     rows: &[Row],
@@ -53,10 +46,7 @@ pub(crate) fn fuse(
     shared::fuse(graph, rows, scalars, &backend(config), kernel)
 }
 
-/// MPS's fusion (the `fusion` pass): the shared fusion with Metal's limits. MPS fuses only with `fuse`;
-/// it merges kernels in the `horizontal_fusion` pass, as the other backends do.
 impl super::Fuses for Mps {
-    /// Fuses the graph, repeating until every by-value scalar is read only by fusions.
     fn fuse(m: &mut DeviceModule<'_, Mps>) -> Result<(), String> {
         let config = &m.options.config;
 

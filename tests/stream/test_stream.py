@@ -1,5 +1,3 @@
-"""Tests of lumen streams, events and the ``wait`` primitive."""
-
 import pytest
 from helpers import CPU, MPS, TPU, TRITON_CUDA
 
@@ -7,9 +5,6 @@ import lumen
 
 
 def test_every_device_has_a_stream():
-    """``lumen.Stream(device)``: the device's stream, which every device type
-    has (the CPU's and the meta device's have no work to wait for); a
-    device that is not present has none."""
     for spec in ["cpu", "meta:0", "mps", "cuda"]:
         try:
             stream = lumen.Stream(spec)
@@ -24,8 +19,6 @@ def test_every_device_has_a_stream():
 
 
 def test_the_stream_is_the_only_api():
-    """``lumen.Stream`` and ``lumen.Event`` are the stream API (no
-    per-device stream functions)."""
     assert lumen.runtime.stream.__all__ == ["Event", "Stream"]
     cpu = lumen.Stream("cpu")
     assert cpu == lumen.Stream("cpu:0") and hash(cpu) == hash(lumen.Stream()) and cpu != lumen.Stream("meta")
@@ -41,11 +34,6 @@ def test_the_stream_is_the_only_api():
     indirect=True,
 )
 def test_events_time_the_work_between_them(device):
-    """Two events with ``enable_timing`` around a compiled program:
-    ``elapsed_time`` is the device time between them in milliseconds,
-    longer for more work, and ``query`` holds once the later is done. The
-    first calls compile the program and, on CUDA, capture it as a graph,
-    so they run before the timing."""
     try:
         x = lumen.ones([1024, 4096], device=device)
     except RuntimeError as e:
@@ -56,7 +44,6 @@ def test_events_time_the_work_between_them(device):
     lumen.Stream(device).synchronize()
 
     def timed(reps):
-        """Device milliseconds between events around ``reps`` calls."""
         start, end = lumen.Event(device, enable_timing=True), lumen.Event(device, enable_timing=True)
         start.record()
         for _ in range(reps):
@@ -71,8 +58,6 @@ def test_events_time_the_work_between_them(device):
 
 
 def test_events_need_timing_and_a_record():
-    """``elapsed_time`` needs both events recorded and timed; the meta
-    device runs nothing to record an event after."""
     plain, timed = lumen.Event("cpu"), lumen.Event("cpu", enable_timing=True)
     assert plain.query() and not plain.enable_timing and timed.enable_timing
     assert repr(plain) == "lumen.Event(device='cpu:0', enable_timing=False)"
@@ -87,7 +72,6 @@ def test_events_need_timing_and_a_record():
 
 
 def test_a_stream_of_an_absent_device_raises():
-    """A stream of a device index that isn't present raises."""
     try:
         lumen.zeros([1], device="cuda:7")
     except RuntimeError:
@@ -99,7 +83,6 @@ def test_a_stream_of_an_absent_device_raises():
 
 @pytest.mark.mps
 def test_mps_synchronize_waits_for_queued_work():
-    """``lumen.mps.synchronize`` returns only after every queued fill has run."""
     try:
         t = lumen.zeros([1 << 20], device="mps")
     except RuntimeError as e:
@@ -113,7 +96,6 @@ def test_mps_synchronize_waits_for_queued_work():
 @pytest.mark.cuda
 @pytest.mark.parametrize("device", ["cuda", "cuda:0", lumen.device("cuda", 0)], indirect=True)
 def test_cuda_stream_forms(device):
-    """A CUDA stream can be named by type, by ``type:index`` or by a device."""
     try:
         t = lumen.zeros([1 << 20], device="cuda")
     except RuntimeError as e:
@@ -124,21 +106,16 @@ def test_cuda_stream_forms(device):
 
 
 def _mps_heavy():
-    """A compiled function of a lot of MPS work (tens of ms), its weight
-    placed: queued calls of it keep the GPU busy."""
     import numpy as np
 
     import lumen.functional as F
 
     class Weight(lumen.nn.Module):
-        """A module holding one weight."""
-
         w: lumen.Tensor
 
     model = Weight(lumen.empty([1024, 1024], device="meta"))
 
     def heavy(m, x):
-        """Sixteen ReLU matmul layers, summed."""
         for _ in range(16):
             x = F.relu(F.matmul(x, m.w, "float32", "float32")) * 0.03
         return F.sum(x)
@@ -156,9 +133,6 @@ def _mps_heavy():
 
 @pytest.mark.mps
 def test_mps_inputs_copy_in_without_waiting():
-    """A compiled MPS function's tensor inputs are copied in stream order:
-    queuing calls returns long before the GPU has run them (the host never
-    waits for the previous call's kernels)."""
     import time
 
     call = _mps_heavy()
@@ -175,21 +149,14 @@ def test_mps_inputs_copy_in_without_waiting():
 
 @pytest.mark.mps
 def test_mps_input_copies_run_in_order():
-    """Inputs copied in without waiting still run in stream order: calls
-    queued behind GPU work each read their own input (host or MPS), the
-    copy into the workspace waiting in the stream for the kernels before it,
-    and a host input changed after the call returns is not what it reads."""
     import numpy as np
 
     import lumen.functional as F
 
     class Total(lumen.nn.Module):
-        """A module holding a running total."""
-
         acc: lumen.Tensor
 
     def add(m, x):
-        """Adds ``sum(x)`` into ``m.acc`` in place and returns it."""
         m.acc.copy_(m.acc + F.sum(x))
         return m.acc
 
@@ -214,9 +181,6 @@ def test_mps_input_copies_run_in_order():
 
 @pytest.mark.mps
 def test_wait_is_an_in_place_op():
-    """``Tensor.wait_``: the same tensor back, its value final (the device
-    work done: the read after it does not wait), profiled as an in-place op
-    on it (``lumen::wait``, its type in and out)."""
     import time
 
     from lumen.profiler import ProfilerActivity, profile
@@ -236,16 +200,12 @@ def test_wait_is_an_in_place_op():
 
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA], indirect=True)
 def test_wait_primitive(device):
-    """``prims.host_wait``: its operand's value, in place (the plan's step reads
-    and writes one buffer: no memory of its own), a step of its own (the
-    host waits there: no fusion across it), its cotangent passed through."""
     import numpy as np
 
     import lumen.functional as F
     from lumen import prims
 
     def f(x):
-        """``sum(wait(2 exp x) * 3)``."""
         return F.sum(prims.host_wait(F.exp(x) * 2.0) * 3.0)
 
     graph = lumen.make_graph(f)(lumen.empty([4], device="meta"))

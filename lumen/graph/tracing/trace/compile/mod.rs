@@ -34,8 +34,6 @@ use scalars::*;
 use trace::*;
 use walk::*;
 
-/// The kinds of plan inputs that are runtime scalars: an int or float argument, a value the host computes from them,
-/// and the random state.
 const SCALARS: [&str; 3] = ["scalar", "hoisted", "rng"];
 
 fn module<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyModule>> {

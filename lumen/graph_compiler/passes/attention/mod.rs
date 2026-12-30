@@ -1,8 +1,3 @@
-//! Flash attention: pattern matching of attention (forward and backward) in traced graphs and the rewrites
-//! replacing each match with a fusion kernel. The matcher and operand layouts both directions share live
-//! here; each direction's matching, rewrite and pass live in `forward` and `backward` (each backend's answers to
-//! them in its codegen), and `layouts` adapts the fusions to kernels reading whole tiles (TPU's).
-
 use crate::DType;
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::constant;
@@ -24,23 +19,16 @@ pub(crate) use forward::{
     Attention, Attentions, FORWARD, FlashAttention, of_body, of_body_strided, traced,
 };
 
-/// How a kernel reads (or writes) a `[batch.., row, col]` operand as a strided view of `base`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Access {
-    /// Graph value whose buffer holds the data.
     pub base: Var,
-    /// Element offset of the view in `base`.
     pub offset: usize,
     /// `(stride, divisor)` per batch dim: index `i` addresses `i / divisor * stride`.
     pub batch: Vec<(usize, usize)>,
-    /// Element stride of the row dim.
     pub row: usize,
-    /// Element stride of the column dim.
     pub col: usize,
 }
 
-/// The batch extents as the attention kernels' grid launches them: the dims before the last merged into
-/// one, and the last (the heads); 1 for an absent one.
 pub(crate) fn grid_batch(batch: &[usize]) -> (usize, usize) {
     match batch.split_last() {
         Some((&heads, outer)) => (outer.iter().product(), heads),
@@ -48,21 +36,14 @@ pub(crate) fn grid_batch(batch: &[usize]) -> (usize, usize) {
     }
 }
 
-/// A term of an operand's element offset on the attention grid, each kernel writing it in its own syntax.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Term {
-    /// The view's first element.
     Offset(usize),
-    /// The outer batch index times this stride.
     Outer(usize),
-    /// The head index, divided by `divisor` (heads sharing a KV head), times `stride`.
     Heads { stride: usize, divisor: usize },
 }
 
 impl Access {
-    /// The non-zero batch terms of the access's element offset on the grid `grid_batch` gives `batch`: its
-    /// offset, the merged outer dims' stride and the heads' stride with its divisor. Fails when the outer
-    /// dims don't step as one dim (each over the whole of the one inside it) or carry a divisor.
     pub(crate) fn batch_terms(&self, batch: &[usize]) -> Result<Vec<Term>, String> {
         let mut terms = Vec::new();
 
@@ -74,7 +55,6 @@ impl Access {
             return Ok(terms);
         };
 
-        // The outer dims of more than one element, outermost first.
         let dims: Vec<(usize, (usize, usize))> = batch
             .iter()
             .copied()
@@ -102,35 +82,23 @@ impl Access {
     }
 }
 
-/// Dropout on the attention probabilities, from `random_bits` compared against a threshold.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Dropout {
-    /// Seed operand of `random_bits`.
     pub seed: Var,
-    /// Counter start operand of `random_bits`.
     pub start: Var,
-    /// Static counter offset of `random_bits`.
     pub offset: u64,
-    /// Probabilities whose random bits are below this are dropped.
     pub threshold: u32,
-    /// Scale applied to the kept probabilities.
     pub scale: f64,
-    /// The boolean drop mask value in the graph.
     pub mask: Var,
 }
 
-/// One op applied to the attention scores.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Score {
-    /// Rounds to the dtype (a cast).
     Round(DType),
-    /// Multiplies by a constant, computing in the dtype.
     Mul(f64, DType),
 }
 
-/// Where a fusion body's operands live: element strides of its inputs read through views and
-/// `(offset, strides)` of its outputs written into views, by input and output index; others are
-/// contiguous in their own buffers.
+/// Non-contiguous operand strides (and output `(offset, strides)`) by input/output index.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Strides {
     pub(crate) inputs: HashMap<usize, Vec<usize>>,
@@ -138,8 +106,6 @@ pub(crate) struct Strides {
 }
 
 impl Strides {
-    /// The layouts of `body`'s inputs and outputs as `inputs` and `outputs` strides give them: an
-    /// input or output with contiguous strides (and no offset) is left out.
     pub(crate) fn of(body: &Graph, inputs: &[Vec<usize>], outputs: &[(usize, Vec<usize>)]) -> Self {
         let contiguous =
             |v: Var, strides: &[usize]| contiguous_strides(&body.type_of(v).shape) == strides;
@@ -165,7 +131,6 @@ impl Strides {
     }
 }
 
-/// Extracts the subgraph computing `outputs` from `bases` as a standalone body with `bases` as inputs.
 pub(crate) fn body_of(
     graph: &Graph,
     producer: &[Option<usize>],
@@ -214,34 +179,24 @@ pub(crate) fn body_of(
     body
 }
 
-/// Whether every element offset of a `rows x cols` view fits in 32 bits.
 fn fits32(acc: &Access, rows: usize, cols: usize) -> bool {
     (acc.row * (rows - 1) + acc.col * (cols - 1)) < (1 << 32)
 }
 
-/// Graph indices used to match attention patterns.
 struct Matcher<'a> {
     graph: &'a Graph,
-    /// Node producing each value.
     producer: Vec<Option<usize>>,
-    /// Live nodes reading each value, in order.
     readers: Vec<Vec<usize>>,
-    /// Whether each value is a graph output.
     output: Vec<bool>,
-    /// Whether each node feeds a graph output (all nodes while still tracing).
     live: Vec<bool>,
-    /// Match dQ only as the dot or a single transpose of it (for a kernel writing all three gradients).
+    /// Match dQ only as the dot or a single transpose (for a kernel writing all three gradients).
     plain_dq: bool,
-    /// Allow a causal offset from a rank-0 integer input.
     runtime_offsets: bool,
-    /// Body outputs written into a view: `(offset, strides)` of their buffer.
     views: HashMap<Var, (usize, Vec<usize>)>,
-    /// Body inputs read through a view: their element strides.
     strided: HashMap<Var, Vec<usize>>,
 }
 
 impl<'a> Matcher<'a> {
-    /// Matcher over `graph` with producers, readers and liveness computed.
     fn new(graph: &'a Graph) -> Self {
         let nodes = graph.nodes();
         let n = graph.types.len();
@@ -287,7 +242,6 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    /// The matcher with the body's inputs and outputs laid out as `strides` gives them.
     fn laid_out(mut self, strides: &Strides) -> Self {
         let graph = self.graph;
 
@@ -306,17 +260,14 @@ impl<'a> Matcher<'a> {
         self
     }
 
-    /// Node producing `v`, if any.
     fn node(&self, v: Var) -> Option<&'a Node> {
         self.producer[v].map(|i| &self.graph.nodes()[i])
     }
 
-    /// Whether `v` has exactly one reader and isn't a graph output.
     fn single(&self, v: Var) -> bool {
         !self.output[v] && self.readers[v].len() == 1
     }
 
-    /// The constant `v` holds when it is a broadcast, reshape or cast of a `full`.
     fn scalar(&self, v: Var) -> Option<f64> {
         if !constant(self.graph, &self.producer, v) {
             return None;
@@ -337,8 +288,6 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    /// Matches `select(mask, 0, x * scale)` dropout on a `shape`d tensor. Returns `x`, the dropout,
-    /// and the dtype the scaling computes in.
     fn dropout(&self, v: Var, shape: &[usize], transposed: bool) -> Option<(Var, Dropout, DType)> {
         use Primitive::*;
 
@@ -368,8 +317,6 @@ impl<'a> Matcher<'a> {
         Some((x, dropout, self.graph.type_of(m).dtype))
     }
 
-    /// Matches a drop mask `random_bits < threshold` of `shape`, transposed in its last two dims when
-    /// `transposed`.
     fn mask(&self, v: Var, shape: &[usize], transposed: bool) -> Option<Dropout> {
         use Primitive::*;
         let rank = shape.len();
@@ -408,9 +355,6 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    /// Follows dot `i` through transposes (and with `chain`, reshapes and one float cast) to where it
-    /// is written; returns that node and the write as an [`Access`] over the dot's dims. With `shared`,
-    /// the dot's one transpose is followed though others read the dot too.
     fn written(&self, i: usize, nb: usize, chain: bool, shared: bool) -> Option<(usize, Access)> {
         use Primitive::*;
         let nodes = self.graph.nodes();
@@ -450,7 +394,6 @@ impl<'a> Matcher<'a> {
             None => (0, contiguous_strides(&self.graph.type_of(value).shape)),
         };
 
-        // Map the written buffer's (stride, divisor) dims back through the path to the dot's dims.
         let mut dims: Vec<(usize, usize)> = strides.into_iter().map(|s| (s, 1)).collect();
 
         for &k in path[1..].iter().rev() {
@@ -491,8 +434,6 @@ impl<'a> Matcher<'a> {
         Some((root, out))
     }
 
-    /// Walks back from scores `x` through casts, one constant scale and one causal mask to the
-    /// `Q K^T` dot. Returns the dot, the score ops in application order and the causal mask.
     fn scores(
         &self,
         x: Var,
@@ -558,7 +499,6 @@ impl<'a> Matcher<'a> {
         Some((s, scores, causal))
     }
 
-    /// Access of `v` with batch dims `b` and the given row/col dims, which must be undivided.
     fn access(&self, v: Var, b: &[usize], row: usize, col: usize) -> Option<Access> {
         let (base, offset, dims) = self.view(v);
         let one = |d: usize| (dims[d].1 == 1).then_some(dims[d].0);
@@ -572,8 +512,6 @@ impl<'a> Matcher<'a> {
         })
     }
 
-    /// Matches a causal mask `key < query + c` (or `<=` built as `lt | eq`) on iota coordinates.
-    /// Returns the diagonal offset and an optional runtime offset; `transposed` swaps query and key dims.
     fn causal(&self, v: Var, nb: usize, transposed: bool) -> Option<Causal> {
         use Primitive::*;
         let shape = self.graph.type_of(v).shape.clone();
@@ -643,7 +581,6 @@ impl<'a> Matcher<'a> {
         Some((if inclusive { -c0 } else { -c0 - 1 }, offset))
     }
 
-    /// `v` with broadcasts and unit reshapes removed, and for each of its dims the outer dim it maps to.
     fn broadcast_dims(&self, mut v: Var) -> (Var, Vec<Option<usize>>) {
         let mut dims: Vec<Option<usize>> =
             (0..self.graph.type_of(v).shape.len()).map(Some).collect();
@@ -675,7 +612,6 @@ impl<'a> Matcher<'a> {
         (v, dims)
     }
 
-    /// `v` as an affine function of its coordinates plus a constant and an optional runtime scalar.
     fn affine(&self, v: Var) -> Option<Affine> {
         use Primitive::*;
         let ty = self.graph.type_of(v);
@@ -761,7 +697,6 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    /// `v` as a view of a base value: the base, element offset and `(stride, divisor)` per dim.
     fn view(&self, v: Var) -> (Var, usize, Vec<(usize, usize)>) {
         use Primitive::*;
 
@@ -832,17 +767,14 @@ impl<'a> Matcher<'a> {
     }
 }
 
-/// Causal diagonal offset and optional runtime offset value.
 type Causal = (i64, Option<Var>);
 
-/// An integer tensor as `coefficients . coords + constant + coefficient * var`.
 struct Affine {
     coefficients: Vec<i64>,
     constant: i64,
     term: Option<(Var, i64)>,
 }
 
-/// Sum of two runtime terms; `None` when they cancel or name different values.
 fn sum_terms(a: Option<(Var, i64)>, b: Option<(Var, i64)>) -> Option<(Var, i64)> {
     match (a, b) {
         (Some((v, x)), Some((w, y))) if v == w => (x + y != 0).then_some((v, x + y)),
@@ -851,7 +783,6 @@ fn sum_terms(a: Option<(Var, i64)>, b: Option<(Var, i64)>) -> Option<(Var, i64)>
     }
 }
 
-/// For a reshape that only adds or drops size-1 dims, the outer dim each inner dim maps to.
 fn unit_reshape(inner: &[usize], outer: &[usize]) -> Option<Vec<Option<usize>>> {
     let kept =
         |shape: &[usize]| -> Vec<usize> { (0..shape.len()).filter(|&d| shape[d] != 1).collect() };
@@ -871,8 +802,7 @@ fn unit_reshape(inner: &[usize], outer: &[usize]) -> Option<Vec<Option<usize>>> 
     Some(map)
 }
 
-/// Re-expresses per-dim `(stride, divisor)` of a view of shape `from` after reshaping it to `shape`,
-/// or `None` when the result isn't a strided view.
+/// Re-expresses per-dim `(stride, divisor)` after reshaping from `from` to `shape`, if strided.
 pub(crate) fn reshaped(
     from: &[usize],
     dims: &[(usize, usize)],
@@ -889,7 +819,6 @@ pub(crate) fn reshaped(
     let mut out = vec![(0, 1); shape.len()];
     let (mut a, mut b) = (0, 0);
 
-    // Pair up runs of input and output dims with equal products.
     while a < ins.len() || b < outs.len() {
         let (mut pa, mut pb) = (ins.get(a)?.0, shape[*outs.get(b)?]);
         let (a0, b0) = (a, b);

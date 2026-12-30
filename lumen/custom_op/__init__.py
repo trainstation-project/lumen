@@ -1,6 +1,3 @@
-"""User-defined custom ops: Python functions that mutate tensor arguments, called from compiled code, and Python
-kernels registered for ops that accept them, keyed by op name and device."""
-
 import functools
 import inspect
 
@@ -21,17 +18,13 @@ def custom_op(name, fn=None, /, *, mutates_args, overlappable=None):
     (see the module). A decorator without ``fn``."""
 
     def wrap(fn):
-        """Wraps `fn` as a `CustomOp`."""
         return CustomOp(name, fn, mutates_args, overlappable)
 
     return wrap if fn is None else wrap(fn)
 
 
 class CustomOp:
-    """A custom op: call it inside a function ``lumen.compile`` compiles."""
-
     def __init__(self, name, fn, mutates_args, overlappable=None):
-        """Validates `mutates_args` and `overlappable` against `fn`'s signature."""
         mutates = (mutates_args,) if isinstance(mutates_args, str) else tuple(mutates_args)
         overlaps = {
             out: (inputs,) if isinstance(inputs, str) else tuple(inputs)
@@ -81,13 +74,11 @@ class CustomOp:
         arguments, fn, signature = dict(bound.arguments), self._fn, self._signature
 
         def run(tensors):
-            """Calls `fn` with the traced tensor arguments replaced by runtime `tensors`."""
             call = inspect.BoundArguments(signature, {**arguments, **dict(zip(names, tensors))})
             if fn(*call.args, **call.kwargs) is not None:
                 raise TypeError("a custom op returns nothing: its results are the arguments it mutates")
 
         mutated = [names.index(name) for name in self.mutates_args]
-        # Overlap pairs as (mutated operand, read operand) positions among the tensor operands.
         overlappable = [
             (names.index(out), names.index(i))
             for out, inputs in self.overlappable.items()
@@ -99,7 +90,6 @@ class CustomOp:
             operands[m].copy_(value)
 
     def __repr__(self):
-        """Names the op and the arguments it mutates."""
         return f"<custom op {self.name} mutating {', '.join(self.mutates_args)}>"
 
 

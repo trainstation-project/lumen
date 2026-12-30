@@ -1,6 +1,3 @@
-//! TPU scatter-add: rows of updates added into a `[vocab, n]` table at int32 indices along axis 0 (an embedding's
-//! gradient), in update order (deterministic), by the fixed Pallas program in `kernel.py`.
-
 use crate::DType;
 #[cfg(lumen_tpu_linked)]
 use crate::codegen::devices::tpu::{Kernel, Rows};
@@ -14,15 +11,11 @@ use crate::graph::{Primitive, TensorType};
 #[cfg(lumen_tpu_linked)]
 use crate::plan::StepBase;
 
-/// Most indices the kernel reads into scalar memory.
 const INDICES: usize = 8192;
 
-/// Most bytes of the table's block, and of the updates' chunk, in VMEM.
 #[cfg(lumen_tpu_linked)]
 const BLOCK_BYTES: usize = 4 << 20;
 
-/// Why the TPU scatter-add kernel can't run a `scatter_add` of `operand` at `indices` with `updates` (along `axis`),
-/// if it can't: it takes a 2-D float32 or int32 table at int32 indices of rank 1 or 2 (at most `INDICES`) along axis 0.
 pub(crate) fn unsupported(primitive: &Primitive, types: [&TensorType; 3]) -> Option<String> {
     let [operand, indices, updates] = types;
 
@@ -42,8 +35,6 @@ pub(crate) fn unsupported(primitive: &Primitive, types: [&TensorType; 3]) -> Opt
     ))
 }
 
-/// The kernel of the `scatter_add` step `step`: the table and the updates seen as their tiles (rows padded to whole
-/// 8-row tiles, columns to whole lanes, as a TPU stores them), a block of the table's columns and rows at a time.
 #[cfg(lumen_tpu_linked)]
 pub(crate) fn kernel(step: &StepBase) -> Result<Kernel, String> {
     let (operand, indices, updates) = (&step.inputs[0].1, &step.inputs[1].1, &step.inputs[2].1);
@@ -56,7 +47,6 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Kernel, String> {
     let width = operand.shape[1].div_ceil(lanes()) * lanes();
     let tiles = vocab.div_ceil(sublanes());
 
-    // Indices `[lead, picks]` (one row of them when rank 1); each row's updates padded to whole tiles.
     let (lead, picks) = match indices.shape[..] {
         [picks] => (1, picks),
         [lead, picks] => (lead, picks),
@@ -66,8 +56,6 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Kernel, String> {
     let groups = picks.div_ceil(sublanes());
     let failed = |what: &str| format!("scatter_add on TPU: {what}");
 
-    // Columns a pass takes: as many whole lanes as the table's and the updates' blocks hold, so updates are read fewest
-    // times; then the table's tiles and the updates' groups each block of them takes.
     let tile_bytes = |columns: usize| sublanes() * columns * 4;
     let fits = |columns: usize| tiles.min(groups) * tile_bytes(columns) <= BLOCK_BYTES;
 

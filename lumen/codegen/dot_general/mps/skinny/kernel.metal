@@ -1,6 +1,4 @@
-/// Matmul for few output rows: each threadgroup covers `R` rows and a `BLOCK`-column block;
-/// threads own `V` columns each and split K into `THREADS / (BLOCK / V)` strided parts, whose
-/// partial sums are reduced through threadgroup `partials` (rows padded to `BLOCK + 1`).
+/// `partials` rows are padded to `BLOCK + 1`.
 template <typename T,
           typename A,
           typename O,
@@ -28,12 +26,8 @@ inline void matmul_skinny(device const T *lhs,
                           uint lane = 0) {
     constexpr bool STAGED = GROUP > 1 || EXPANDED;
     constexpr bool HALF_ROWS = GROUP > 1 && !INTERLEAVED && ROWS, HALF_COLUMNS = GROUP > 1 && !INTERLEAVED && !ROWS;
-    // This kernel handles matrices with few rows by splitting each output
-    // column block across threads and reducing the K dimension in threadgroup memory.
     constexpr uint GROUPS = BLOCK / V, SPLIT = THREADS / GROUPS, STRIDE = BLOCK + 1;
     const ulong M = p[0], N = p[1], K = p[2], sm = p[4], sk = p[5], rk = p[7];
-
-    // Threads are arranged into column groups and K-split partial reducers.
     const uint column = t % GROUPS, part = t / GROUPS;
     const ulong m0 = ulong(group.y) * R, c0 = ulong(group.x) * BLOCK, n0 = c0 + column * V;
     device const T *a = lhs + group.z * p[3];
@@ -54,7 +48,6 @@ inline void matmul_skinny(device const T *lhs,
     constexpr uint HALVES = HALF_COLUMNS ? 2 : 1, HV = V / HALVES, HW = HV < 4 ? HV : 4;
     const ulong second = HALF_COLUMNS ? N / 2 : 0;
     if (n0 + V <= N && rk % HW == 0 && second % HW == 0 && ulong(b) % (HW * sizeof(T)) == 0) {
-        // Aligned contiguous columns can use vectorized rhs loads.
         device const T *bk = b + part * rk + n0 / HALVES;
         device const T *ak = a + part * sk;
         const ulong bstep = SPLIT * rk, astep = SPLIT * sk;
@@ -76,7 +69,6 @@ inline void matmul_skinny(device const T *lhs,
             ak += astep;
         }
     } else {
-        // The general path supports arbitrary strides and partial N tiles.
         for (ulong k = part; k < K; k += SPLIT) {
             UNROLL for (uint r = 0; r < R; ++r) {
                 const A x = A(a[rows[r] + k * sk]);
@@ -92,7 +84,6 @@ inline void matmul_skinny(device const T *lhs,
     const ulong base = group.z * M * N;
     device Out *o = out + base;
     UNROLL for (uint r = 0; r < R; ++r) {
-        // Publish this K-split partial, then reduce all partials for each output column.
         UNROLL for (uint i = 0; i < V; ++i) { partials[part * STRIDE + column * V + i] = acc[r][i]; }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint c = t; c < BLOCK; c += THREADS) {

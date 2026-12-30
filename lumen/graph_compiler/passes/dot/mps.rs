@@ -1,11 +1,7 @@
-//! MPS's answers to the dot passes.
-
 use crate::codegen::devices::mps::Mps;
 use crate::graph::Primitive;
 
-/// Metal's GEMMs read operands laid out with each batch, free and contracting group merging into one stride.
 impl super::canonicalize::DotLayouts for Mps {
-    /// What `dot_general::mps::reads_strided` accepts at the operand's contiguous strides.
     fn readable(dot: &Primitive, operands: [&crate::graph::TensorType; 2], k: usize) -> bool {
         let strides = crate::tensor::contiguous_strides(&operands[k].shape);
         crate::codegen::dot_general::mps::reads_strided(dot, operands, k, &strides)
@@ -32,17 +28,13 @@ fn chunks(m: usize, n: usize, k: usize) -> Option<usize> {
     Some((k / 16 / tiles).next_power_of_two().clamp(2, 32))
 }
 
-/// MPS splits with its GEMM's tiles (`float_groups`), aiming at 256 threadgroups, keeping GEMV and skinny products of
-/// at most `WHOLE_ROWS` rows whole, and preferring MLX's chunk counts (`chunks`).
 impl super::split_k::SplitsK for Mps {
     const TARGET: usize = 256;
 
-    /// Threadgroups of the GEMM's float tiles.
     fn tiles(m: usize, n: usize) -> usize {
         crate::codegen::dot_general::mps::float_groups(1, m, n)
     }
 
-    /// GEMV and skinny products of at most `WHOLE_ROWS` rows.
     fn unsplit(
         dot: &Primitive,
         lhs: &crate::graph::TensorType,
@@ -54,7 +46,6 @@ impl super::split_k::SplitsK for Mps {
             || skinny_rows(dot, lhs, rhs, out).is_some_and(|m| m <= WHOLE_ROWS)
     }
 
-    /// MLX's chunk count.
     fn chunks(m: usize, n: usize, k: usize) -> Option<usize> {
         chunks(m, n, k)
     }

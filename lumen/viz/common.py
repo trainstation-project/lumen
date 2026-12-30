@@ -1,5 +1,3 @@
-"""Helpers shared by the visualization tools: dtype names and kernel source lookup."""
-
 import pathlib
 import re
 
@@ -10,13 +8,11 @@ LUMEN = pathlib.Path(lumen.__file__).parent
 
 
 def prelude():
-    """The Metal prelude every generated kernel is compiled with: the shared one, then Philox."""
     return (LUMEN / "codegen/devices/mps/prelude.metal").read_text() + (
         LUMEN / "codegen/random/mps/philox.metal"
     ).read_text()
 
 
-# Short dtype names used in visualizations, mapped to lumen dtype names.
 DTYPES = {
     "f32": "float32",
     "f16": "float16",
@@ -89,7 +85,6 @@ def source_of(kernel):
 
 
 def _traced_at(sources):
-    """``file:line  code`` lines for each traced source location in ``sources``."""
     lines = []
     for file, line in sources:
         try:

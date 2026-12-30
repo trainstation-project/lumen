@@ -1,24 +1,15 @@
-//! Finds elementwise epilogues that can run inside the kernel of the reduction feeding them.
-
 use super::analysis::Analysis;
 use super::dot_epilogues::DotEpilogues;
 use super::{Backend, constant, elementwise};
 use crate::graph::Primitive;
 use crate::graph_compiler::passes::diamonds::Row;
 
-/// Reduction epilogue assignment, indexed by node.
 pub(super) struct ReductionEpilogues {
-    /// For the last node of an epilogue, the reduction it belongs to.
     pub(super) epilogue: Vec<Option<usize>>,
-    /// For a reduction, the last node of its epilogue.
     pub(super) ends: Vec<Option<usize>>,
-    /// Whether a node sits strictly inside some reduction's epilogue.
     pub(super) inside: Vec<bool>,
 }
 
-/// For each fusible reduction outside normalization rows and not hosting a GEMM's epilogue (a split-K combine
-/// in `dots`), takes the longest following chain of elementwise ops and reshapes over its result and
-/// constants whose intermediates nobody else reads.
 pub(super) fn reduction_epilogues(
     a: &Analysis,
     rows: &[Row],

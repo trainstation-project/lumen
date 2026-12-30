@@ -1,39 +1,13 @@
-//! Pass computing a matmul product's elementwise readers before the reshape splitting its last axis, so they run in
-//! the GEMM's epilogue: a rotary embedding of a projection's heads (`q * cos + swap(q) * sign * sin` of
-//! `reshape(q_proj, [.., heads, head_dim])`) becomes the same ops on the product's flat `[.., heads * head_dim]` axis,
-//! reshaped to heads after. On a device whose split is a copy (TPU's tiled layout moves the heads into rows), the
-//! reshape between the GEMM and its readers otherwise stops the epilogue: its readers then run as kernels of their own.
-//!
-//! The rewrite, for a `Reshape` of a `DotGeneral`'s product `q` of shape `[.., n]` to `p` of shape `[.., h, w]` (its last
-//! axis split, `h * w = n`):
-//! - Its chain: the nodes after it reading `p` or the chain, each elementwise or a pair swap within `w`
-//!   (`2 * distance` dividing `w`), of `p`'s shape.
-//! - Each chain node is rebuilt on `q`'s shape. A constant of `p`'s shape is rebuilt at `q`'s, a scalar broadcast is
-//!   broadcast to `q`'s, a row of one head broadcast over the heads (a rotary's table) becomes that row's copies side by
-//!   side (a lane concatenation, no relayout), and any other operand is reshaped to `q`'s.
-//! - A chain value read outside the chain (or a graph output) is reshaped back to `p`'s shape; `p` itself stays only
-//!   when something else reads it.
-//! - Operands reshaped to `q`'s shape that no matmul computes (a rotary's tables, its sign), with what computes them,
-//!   move to the start of the graph, so they are computed before the dot (`dot::fuse` reads only such values in an
-//!   epilogue). Equal ones (a rotary's tables in every layer) are then computed once (`cse`).
-//!
-//! Devices: TPU runs it, always: there splitting a last axis is a copy (its tiled layout). Elsewhere the split is a
-//! view the epilogue reads through.
-
 use crate::graph::{Graph, Node, Primitive, TensorType, Var};
 use crate::graph_compiler::elementwise;
 use crate::graph_compiler::passes::cse::Cse;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
-/// A split reshape and the chain computed before it instead.
 struct Chain {
-    /// The reshape's node.
     reshape: usize,
-    /// The chain's nodes, in graph order.
     nodes: Vec<usize>,
 }
 
-/// The `(product, w)` a reshape node `r` splits: its operand `q` when a dot makes it, and its last axis's new width.
 fn split(graph: &Graph, producer: &[Option<usize>], r: &Node) -> Option<(Var, usize)> {
     let Primitive::Reshape { .. } = r.primitive else {
         return None;
@@ -53,7 +27,6 @@ fn split(graph: &Graph, producer: &[Option<usize>], r: &Node) -> Option<(Var, us
     (splits && made).then(|| (q, to[b - 1]))
 }
 
-/// The chain after reshape node `r` making `p` of width `w` (see the module docs), in graph order.
 fn chain(graph: &Graph, r: usize, w: usize) -> Vec<usize> {
     let nodes = graph.nodes();
     let p = nodes[r].output;
@@ -85,8 +58,6 @@ fn chain(graph: &Graph, r: usize, w: usize) -> Vec<usize> {
     chain
 }
 
-/// `graph` with each matmul product's chain computed before its split reshape (see the module docs), or `None` when
-/// it has none.
 pub(crate) fn sunk(graph: &Graph) -> Option<Graph> {
     let nodes = graph.nodes();
     let mut producer: Vec<Option<usize>> = vec![None; graph.types.len()];
@@ -124,10 +95,7 @@ pub(crate) fn sunk(graph: &Graph) -> Option<Graph> {
 
     let mut out = Graph::new();
     let mut map: Vec<Var> = vec![usize::MAX; graph.types.len()];
-
-    // Each chain value's flat form, by the original value.
     let mut flat: Vec<Option<Var>> = vec![None; graph.types.len()];
-    // The flattened operands no matmul computes, to hoist.
     let mut hoist: Vec<Var> = Vec::new();
 
     for &v in graph.inputs() {
@@ -146,7 +114,6 @@ pub(crate) fn sunk(graph: &Graph) -> Option<Graph> {
                 .expect("a node of the graph");
             out.set_label(map[node.output], node.label);
 
-            // A split reshape starts its chain from the flat product.
             if chains.iter().any(|ch| ch.reshape == i) {
                 flat[node.output] = Some(map[node.inputs[0]]);
             }
@@ -172,7 +139,6 @@ pub(crate) fn sunk(graph: &Graph) -> Option<Graph> {
         out.set_label(f, node.label);
         flat[node.output] = Some(f);
 
-        // Read past the chain: back to the heads' shape.
         map[node.output] = out
             .apply(
                 Primitive::Reshape {
@@ -189,8 +155,6 @@ pub(crate) fn sunk(graph: &Graph) -> Option<Graph> {
     Some(hoisted(&out, &hoist))
 }
 
-/// Operand `v` of a chain node on the flat shape `wide`: a constant rebuilt at it, a scalar broadcast broadcast to it,
-/// else `v` reshaped to it (recorded in `hoist`).
 fn flattened(
     out: &mut Graph,
     graph: &Graph,
@@ -226,7 +190,7 @@ fn flattened(
                 )
                 .expect("the scalar broadcast flat");
         }
-        // A row of one head broadcast over the heads: that row's copies side by side (no relayout).
+        // Tile one head's row side by side to avoid a relayout.
         Some(Primitive::BroadcastInDim {
             broadcast_dimensions,
             ..
@@ -288,8 +252,6 @@ fn flattened(
     out.apply(primitive, &[]).expect("the constant flat")
 }
 
-/// Whether broadcast `node` (of `dims`) spreads one head's row over the heads: its operand of the result's rank, of size
-/// 1 along the heads axis and the head's width along the last, which flattened to `wide` is that row repeated.
 fn heads_row(graph: &Graph, node: &Node, dims: &[usize], wide: &TensorType) -> bool {
     let (x, out) = (graph.type_of(node.inputs[0]), graph.type_of(node.output));
     let rank = out.shape.len();
@@ -302,8 +264,6 @@ fn heads_row(graph: &Graph, node: &Node, dims: &[usize], wide: &TensorType) -> b
         && wide.shape.last() == Some(&(out.shape[rank - 2] * out.shape[rank - 1]))
 }
 
-/// `graph`, pruned, with the values `hoist` names and what computes them moved to its start, each whose computation
-/// reads no matmul's product.
 fn hoisted(graph: &Graph, hoist: &[Var]) -> Graph {
     let nodes = graph.nodes();
     let mut producer: Vec<Option<usize>> = vec![None; graph.types.len()];
@@ -312,7 +272,6 @@ fn hoisted(graph: &Graph, hoist: &[Var]) -> Graph {
         producer[node.output] = Some(i);
     }
 
-    // Each hoisted value's computation, unless it reads a matmul.
     let mut moved = vec![false; nodes.len()];
 
     for &v in hoist {
@@ -368,21 +327,17 @@ fn hoisted(graph: &Graph, hoist: &[Var]) -> Graph {
     out.prune().0
 }
 
-/// Compiler pass computing each matmul product's elementwise readers (with a pair swap among them) before the reshape
-/// splitting its last axis.
 pub(crate) struct SinkReshapes;
 
 impl<M: Module> CompilerPass<M> for SinkReshapes {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "sink_reshapes"
     }
 
-    /// Computes every such chain on its flat product.
     fn apply(&mut self, m: &mut M) -> Result<(), String> {
         if let Some(graph) = sunk(m.graph()) {
             *m.graph_mut() = graph;
-            // Every chain rebuilds its tables and sign; equal ones (each layer's) are computed once.
+            // Deduplicate tables/signs rebuilt per chain.
             Cse.apply(m)?;
         }
 

@@ -1,5 +1,3 @@
-"""Builds the data of the graph visualization page (traced graph, fused plan, kernel timings) and writes the HTML."""
-
 import datetime
 import html
 import json
@@ -35,7 +33,6 @@ def profile_steps(plan, run, runs, device):
     by_id = {e["id"]: e for e in events}
 
     def in_op(e):
-        """Whether event ``e`` is nested inside an op-level profiler range."""
         p = by_id.get(e["parent"])
         while p is not None:
             if p["kind"] == "op":
@@ -67,7 +64,6 @@ def profile_steps(plan, run, runs, device):
 
 
 def _kernel_entries(kernels):
-    """``(name, us)`` kernels as dicts with the source file and anchor of each primitive kernel."""
     out = []
     for name, us in kernels:
         src = source_of(name)
@@ -81,7 +77,6 @@ def plan_view(plan, kernels):
     nodes, edges, writer = [], [], {}
 
     def node_for(buffer, dtype, shape):
-        """Node id of the latest writer of ``buffer``, adding an input or buffer node on first use."""
         if buffer not in writer:
             nodes.append(
                 {
@@ -180,8 +175,6 @@ def graph_view(graph, unfused, kernels):
 
 
 def code_of(views):
-    """The text of each file of the traced program the nodes of ``views``
-    were traced at (their ``sources``), those it can read."""
     files = {f for nodes in views for n in nodes for f, _ in n.get("sources", [])}
     code = {}
     for f in sorted(files):
@@ -247,5 +240,4 @@ def write(data, path, json_path=None, fragment=False):
         pathlib.Path(json_path).write_text(json.dumps(data, indent=1))
 
 
-# The page's HTML template, with __TITLE__ and __DATA__ placeholders.
 TEMPLATE = (pathlib.Path(__file__).parent / "page.html").read_text()

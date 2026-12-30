@@ -1,6 +1,3 @@
-"""Pallas attention decode kernel for TPU: one query a head against a heads-major key/value cache, modeled on JAX's
-paged attention."""
-
 import lumen
 import lumen.functional as F
 from lumen.codegen.attention.tpu.utils import (
@@ -20,36 +17,21 @@ from lumen.codegen.devices.tpu import pallas
 from lumen.kernels import pallas as pl
 
 
-# Length of the SMEM row holding the fetched causal offset.
 SCALARS = pallas.LANES
 
 
 def program(spec):
-    """Attention of each batch index's ``n`` queries (one a head, the rows
-    of one ``[n, h]`` block) against its ``n / group`` kv heads' ``sk``
-    keys and values (``[batch * kv heads, sk, h]`` slabs), ``bk`` keys a
-    grid step: each step reads every kv head's block once and folds it
-    into an online softmax of the rows of its query heads (head ``i`` reads
-    kv head ``i / group``; the other rows' scores are masked). Key ``j`` is
-    seen when ``j <= causal + offset`` (``offset`` a runtime int32 input,
-    when given; none masked without ``causal``). Blocks no query sees are
-    skipped (their copies too). The result, rounded to ``o_dtype``, is each
-    batch index's ``[n, hv]`` matrix, or with ``flat`` its ``[1, n * hv]``
-    row, each head's row stored into its lanes. Its scalars are the inputs'
-    rows, then the output's."""
     b, n, group, sk, h, hv, bk = (spec[k] for k in ("b", "n", "group", "sk", "h", "hv", "bk"))
     causal, offset, dtype = spec["causal"], spec["offset"], spec["dtype"]
     kv, blocks = n // group, sk // bk
 
     def kernel(rows, memory, result, m_ref, l_ref, acc_ref):
-        """Pipelines the key blocks of each batch index, reading `rows` of `memory` and writing into `result`."""
         q = pallas.view(memory, rows[spec["q"]], (b, n, h), dtype)
         k = pallas.view(memory, rows[spec["k"]], (b * kv, sk, h), dtype)
         v = pallas.view(memory, rows[spec["v"]], (b * kv, sk, hv), dtype)
         flat = spec["flat"]
         o = pallas.view(result, rows[spec["o"]], (b, 1, n * hv) if flat else (b, n, hv), spec["o_dtype"])
 
-        # The last key seen: the causal diagonal plus the runtime offset (all keys without a causal mask).
         if causal is None:
             limit = sk - 1
         elif offset is None:
@@ -72,19 +54,16 @@ def program(spec):
         o_spec = pl.BlockSpec((None, 1, n * hv) if flat else (None, n, hv), lambda i, j: (i, 0, 0))
 
         def body(qb, kb, vb, ob):
-            """Folds key block `j` of every kv head into the running softmax, writing the output after the last."""
             j = pl.program_id(1)
 
             @pl.when(j == 0)
             def _():
-                """Resets the running max, sum and output."""
                 m_ref[...] = lumen.full((n, LANES), MASK, "float32")
                 l_ref[...] = zeros((n, LANES))
                 acc_ref[...] = zeros((n, hv))
 
             @pl.when(j <= last)
             def _():
-                """Folds each kv head's keys into the rows of its query heads."""
                 keys = pl.broadcasted_iota("int32", (n, bk), 1) + j * bk
                 heads = pl.broadcasted_iota("int32", (n, bk), 0) // group
                 seen = keys <= broadcast(limit, (n, bk))
@@ -102,7 +81,6 @@ def program(spec):
 
             @pl.when(j == blocks - 1)
             def _():
-                """Normalizes and writes the output: its rows, or each head's row into its lanes of one row."""
                 value = (acc_ref[...] * tile(1.0 / l_ref[...], hv)).to(ob.dtype)
                 if not flat:
                     ob[...] = value

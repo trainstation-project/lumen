@@ -10,7 +10,6 @@ __all__ = ["dot", "contract"]
 
 
 def _named(x: Any, op: str) -> TracedTensor:
-    """``x`` as a traced tensor with names, or a TypeError naming ``op``."""
     x = _lift(x)
     if not isinstance(x, TracedTensor) or x.names is None:
         raise TypeError(f"{op} contracts by name: it takes named tensors, got {x!r}: name its axes first (rename)")
@@ -18,7 +17,6 @@ def _named(x: Any, op: str) -> TracedTensor:
 
 
 def _given(names: Any, op: str) -> tuple[str, ...]:
-    """``names`` (a name or a sequence of them, each once) as a tuple."""
     names = (names,) if isinstance(names, str) else tuple(names)
     return _names.check(names, len(names), op)
 

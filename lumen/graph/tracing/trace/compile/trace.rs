@@ -1,6 +1,5 @@
 use super::*;
 
-/// The weights of `args`' modules (`lumen.nn.Module`), each tensor once, in order: whole meta tensors.
 pub(super) fn weights<'py>(args: &[Any<'py>]) -> PyResult<Vec<Any<'py>>> {
     let py = args.first().map(|a| a.py());
 
@@ -35,8 +34,6 @@ pub(super) fn weights<'py>(args: &[Any<'py>]) -> PyResult<Vec<Any<'py>>> {
     params.values().iter().map(Ok).collect()
 }
 
-/// A new input of `graph` on `device` for tensor `t`: of its type (a sharded tensor's local shard's), and named and
-/// placed as it is.
 pub(super) fn input<'py>(graph: &Any<'py>, t: &Any<'py>, device: &Any<'py>) -> PyResult<T<'py>> {
     let placement = t.getattr("placement")?;
 
@@ -62,13 +59,11 @@ pub(super) fn input<'py>(graph: &Any<'py>, t: &Any<'py>, device: &Any<'py>) -> P
     Ok(x)
 }
 
-/// Precision warnings shown so far, so one at the same source line with the same text shows once.
 pub(super) fn warned(py: Python<'_>) -> &Bound<'_, PyDict> {
     static WARNED: PyOnceLock<Py<PyDict>> = PyOnceLock::new();
     WARNED.get_or_init(py, || PyDict::new(py).unbind()).bind(py)
 }
 
-/// Runs `f` inside a trace of `graph` (`tracing`), closing it whatever `f` returns.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn traced<'py, R>(
     graph: &Any<'py>,
@@ -96,8 +91,6 @@ pub(super) fn traced<'py, R>(
     out
 }
 
-/// `fn_` traced on `args`: the graph, what `fn_` returned, what it wrote back, the numbers it draws, the static scalars
-/// it assigned, and each graph input's kind and index in its kind (see `_C.pyi`).
 pub(super) fn trace<'py>(
     fn_: &Any<'py>,
     args: &[Any<'py>],
@@ -171,7 +164,7 @@ pub(super) fn trace<'py>(
         weights_by_id.set_item(t.getattr("storage_id")?, w)?;
     }
 
-    // The graph input of weight `t`, named as `t` (a weight in two fields may be named otherwise in each).
+    // A weight in two fields may have different names in each.
     let by_id = weights_by_id.clone().unbind();
     let weight = pyo3::types::PyCFunction::new_closure(
         py,
@@ -203,7 +196,6 @@ pub(super) fn trace<'py>(
             continue;
         }
 
-        // Argument `i`'s runtime scalars swapped for their graph inputs.
         let scalars = inputs.clone().unbind();
         let scalar = pyo3::types::PyCFunction::new_closure(
             py,
@@ -288,7 +280,7 @@ pub(super) fn trace<'py>(
 
                 match positions.get_item(&slot)? {
                     None => {
-                        // A changed static scalar is reported so `_settled` retraces with it runtime, or pins it.
+                        // Report changed static scalars so `_settled` retraces runtime or pins them.
                         let differs = now.cast::<TracedTensor>().is_ok()
                             || !type_of(&now).is(type_of(&value))
                             || now.ne(&value)?;
@@ -355,7 +347,6 @@ pub(super) fn trace<'py>(
         }
     }
 
-    // Each graph input's kind and index, in the graph's input order.
     let layout = PyList::empty(py);
 
     for v in graph.call_method0("inputs")?.try_iter()? {
@@ -383,7 +374,6 @@ pub(super) fn trace<'py>(
         )));
     }
 
-    // Values reassigned during the trace become extra outputs after the returned ones, then the kept effects.
     let weight_values: Vec<T<'py>> = weights_by_id
         .values()
         .iter()
@@ -604,8 +594,6 @@ pub(super) fn trace<'py>(
     )
 }
 
-/// The body of `trace` inside its trace: what `body` returns, the static scalars it changed, the kept effects' vars
-/// and the trace's random state.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn traced_graph_body<'py>(
     py: Python<'py>,
@@ -654,8 +642,6 @@ pub(super) fn trace_py<'py>(
     trace(&fn_, &args, &device, &runtime, portable, split)
 }
 
-/// `fn_` traced on `args` (`_trace`) with the ints and bools at the slots in `dynamic` runtime, traced again until it
-/// settles (see `_C.pyi`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn settled<'py>(
     fn_: &Any<'py>,

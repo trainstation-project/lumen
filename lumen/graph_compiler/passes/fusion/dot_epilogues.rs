@@ -1,28 +1,17 @@
-//! Finds elementwise epilogues fused into GEMM kernels, including split-column regions and auxiliary outputs.
-
 use super::analysis::Analysis;
 use super::{Backend, elementwise};
 use crate::DType;
 use crate::graph::{Node, Primitive, Var};
 use crate::graph_compiler::passes::diamonds::Row;
 
-/// GEMM epilogue assignment, indexed by node.
 pub(super) struct DotEpilogues {
-    /// For a dot, the last node of its epilogue.
     pub(super) end: Vec<Option<usize>>,
-    /// For the last node of an epilogue, its dot.
     pub(super) of: Vec<Option<usize>>,
-    /// Whether a node sits strictly inside some dot's epilogue.
     pub(super) inside: Vec<bool>,
-    /// For an extra value the epilogue writes, the epilogue end hosting it.
     pub(super) aux: Vec<Option<usize>>,
-    /// Updates (`dynamic_update_slice`s) an epilogue writes its region's values through, into the slot of the
-    /// operand they update: fusible only as an epilogue's.
     pub(super) updates: Vec<usize>,
 }
 
-/// Assigns each float GEMM the longest elementwise chain after it that can run in its epilogue; with
-/// `combine_epilogues`, a split-K combine (`combine`) too, as its dot's GEMM would unsplit.
 pub(super) fn dot_epilogues(a: &Analysis, rows: &[Row], backend: &Backend) -> DotEpilogues {
     let (graph, nodes, n) = (a.graph, a.nodes, a.n);
 
@@ -36,8 +25,6 @@ pub(super) fn dot_epilogues(a: &Analysis, rows: &[Row], backend: &Backend) -> Do
     let mut claimed = vec![false; nodes.len()];
     let mut updates = Vec::new();
 
-    // Whether `un` writes `v` (an epilogue's value) into the slot of an operand computed apart from it: an
-    // update the epilogue stores straight into that operand, with `update_epilogues`.
     let update = |un: &Node, v: Var| {
         backend.update_epilogues
             && matches!(un.primitive, Primitive::DynamicUpdateSlice)
@@ -77,8 +64,6 @@ pub(super) fn dot_epilogues(a: &Analysis, rows: &[Row], backend: &Backend) -> Do
             continue;
         }
 
-        // The value the epilogue starts from and the host's own nodes: a dot's product, or a combine's sum
-        // through the cast rounding it (its dot's output dtype, unsplit).
         let (value, own) = match combine {
             true => {
                 let value = crate::codegen::regions::combine_value(graph, node);
@@ -105,12 +90,9 @@ pub(super) fn dot_epilogues(a: &Analysis, rows: &[Row], backend: &Backend) -> Do
             false => crate::codegen::regions::gemm_regions(graph, node).filter(|_| pair.is_none()),
         };
 
-        // When readers split the output into column regions, grow each region separately and
-        // keep the largest assignment whose region outputs all fit.
         if let Some(regions) = regions {
             let index_of = |v: Var| producer[v].expect("a node's value");
 
-            // Seed each region with its slicing nodes back to the dot.
             let mut sets: Vec<Vec<usize>> = regions
                 .iter()
                 .map(|c| {
@@ -144,7 +126,6 @@ pub(super) fn dot_epilogues(a: &Analysis, rows: &[Row], backend: &Backend) -> Do
                 }
             }
 
-            // Ends of every region and the main (last) one, when each region writes values of its own size.
             let fused = |sets: &[Vec<usize>]| -> Option<(Vec<usize>, usize)> {
                 let mut ends = Vec::new();
 
@@ -160,7 +141,6 @@ pub(super) fn dot_epilogues(a: &Analysis, rows: &[Row], backend: &Backend) -> Do
                     let before = ends.len();
 
                     for k in outside {
-                        // An update writes the region's values into its operand's slot.
                         let written = match nodes[k].primitive {
                             Primitive::DynamicUpdateSlice => nodes[k].inputs[1],
                             _ => nodes[k].output,
@@ -178,8 +158,7 @@ pub(super) fn dot_epilogues(a: &Analysis, rows: &[Row], backend: &Backend) -> Do
                     }
                 }
 
-                // A combine's value read whole besides its regions (prefill attention reading a merged
-                // projection's values as a view) is stored too, by its own node (the rounding cast).
+                // A combine's value read whole besides its regions is stored too, by its rounding cast.
                 let whole = is_output[value]
                     || users[value]
                         .iter()
@@ -280,7 +259,6 @@ pub(super) fn dot_epilogues(a: &Analysis, rows: &[Row], backend: &Backend) -> Do
             }
         }
 
-        // Otherwise grow a single chain, recording the longest prefix that fits as the epilogue.
         let pair: Option<[usize; 2]> = pair
             .map(|(a, b)| [a.output, b.output].map(|v| producer[v].expect("a slice of the dot")));
 
@@ -323,7 +301,6 @@ pub(super) fn dot_epilogues(a: &Analysis, rows: &[Row], backend: &Backend) -> Do
 
             taken.push(u);
             after[un.output] = true;
-            // Keep only taken nodes the current end needs.
             let mut kept = vec![u];
             let mut stack = vec![u];
 
@@ -449,8 +426,6 @@ pub(super) fn dot_epilogues(a: &Analysis, rows: &[Row], backend: &Backend) -> Do
     }
 }
 
-/// Whether node `i` is a split-K combine: a float sum over axis 0 (the K chunks, the dot's leading batch dim) of
-/// a batched dot's products that only it reads.
 fn combine(a: &Analysis, i: usize) -> bool {
     let (graph, node) = (a.graph, &a.nodes[i]);
 

@@ -5,11 +5,10 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::device::cuda::CUDA;
 
-/// CUDA graphs capturing or alive, which hold blocks; while none is, freeing skips `GraphMemory::all`.
+/// Active or capturing CUDA graphs; skips `GraphMemory::all` when zero.
 static GRAPHS: AtomicUsize = AtomicUsize::new(0);
 
-/// A device's blocks taken or freed while a CUDA graph captured, each with its size and alignment once freed: the graph
-/// launches into them, so a freed one is freed only when its graph is dropped.
+/// Blocks taken or freed during capture; freed ones wait until the graph drops.
 #[derive(Default)]
 pub(crate) struct GraphMemory {
     capturing: bool,
@@ -18,7 +17,6 @@ pub(crate) struct GraphMemory {
 }
 
 impl GraphMemory {
-    /// Each device's held blocks.
     fn all() -> std::sync::MutexGuard<'static, HashMap<usize, GraphMemory>> {
         static HOLDS: OnceLock<Mutex<HashMap<usize, GraphMemory>>> = OnceLock::new();
 
@@ -27,7 +25,6 @@ impl GraphMemory {
         holds.unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Holds `ptr`, just taken on device `index`, if a CUDA graph is capturing there.
     pub(crate) fn track(index: usize, ptr: NonNull<u8>) {
         if GRAPHS.load(Ordering::Acquire) > 0
             && let Some(held) = Self::all().get_mut(&index)
@@ -38,8 +35,7 @@ impl GraphMemory {
         }
     }
 
-    /// Records `ptr` of device `index` as freed if a CUDA graph holds it, or one is capturing there (a `cudaFree` would
-    /// end the capture, and the graph may launch into it); returns whether it does.
+    /// Defers freeing `ptr` while held or capturing (`cudaFree` would end capture).
     pub(crate) fn defer(index: usize, ptr: NonNull<u8>, nbytes: usize, alignment: usize) -> bool {
         let addr = ptr.as_ptr() as usize;
 
@@ -61,13 +57,11 @@ impl GraphMemory {
         false
     }
 
-    /// Starts holding the blocks device `index` hands out, for a CUDA graph capturing.
     pub(crate) fn begin(index: usize) {
         GRAPHS.fetch_add(1, Ordering::AcqRel);
         Self::all().entry(index).or_default().capturing = true;
     }
 
-    /// Stops holding new blocks on device `index`; returns those taken since `begin`, which stay held.
     pub(crate) fn end(index: usize) -> Vec<usize> {
         let mut holds = Self::all();
         let held = holds.entry(index).or_default();
@@ -76,8 +70,6 @@ impl GraphMemory {
         std::mem::take(&mut held.taken)
     }
 
-    /// Lets go of `blocks` of device `index`: those already freed are freed now, the others
-    /// when freed.
     pub(crate) fn release(index: usize, blocks: &[usize]) {
         let freed: Vec<(usize, (usize, usize))> = {
             let mut holds = Self::all();

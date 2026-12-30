@@ -1,5 +1,3 @@
-//! Matrix-vector matmul selection for Metal.
-
 mod config;
 
 pub(crate) use config::*;
@@ -8,8 +6,6 @@ use super::plan_matmul;
 use crate::graph::{Primitive, TensorType};
 use crate::tensor::contiguous_strides;
 
-/// Picks the GEMV orientation for `dot`: `Some(true)` when the lhs is the (few) vectors,
-/// `Some(false)` when the rhs is, `None` when neither is narrow enough or K is strided on the vector side.
 pub(crate) fn gemv(
     dot: &Primitive,
     lhs: &TensorType,

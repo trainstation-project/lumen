@@ -3,14 +3,11 @@ use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
-/// Rewrites the cross entropy `f` on dot node `dot` to run on the chunked logits: the softmax region
-/// is replayed per chunk on that chunk's rows and the per-row lse and loss are concatenated.
-/// `None` when the chunks don't tile the rows or the rewrite would change the order of reads.
+/// Returns `None` if chunks don't tile rows or read order would change.
 fn chunked(graph: &Graph, producer: &[Option<usize>], dot: usize, f: &Found) -> Option<Graph> {
     let nodes = graph.nodes();
     let (b, d) = (graph.type_of(f.h).shape[0], graph.type_of(f.h).shape[1]);
 
-    // Other dots with the same weight on row slices `[start, end)` of `h` covering every column.
     let mut chunks: Vec<(usize, usize, usize)> = (0..nodes.len())
         .filter(|&k| {
             k != dot
@@ -35,7 +32,6 @@ fn chunked(graph: &Graph, producer: &[Option<usize>], dot: usize, f: &Found) -> 
 
     chunks.sort_by_key(|c| c.1);
 
-    // The chunks must tile rows `0..b` without gaps or overlap.
     let covered = chunks
         .iter()
         .try_fold(0, |row, c| (c.1 == row).then_some(c.2));
@@ -44,7 +40,7 @@ fn chunked(graph: &Graph, producer: &[Option<usize>], dot: usize, f: &Found) -> 
         return None;
     }
 
-    // Nodes replayed per chunk: the softmax region plus the gather-index computation above the target.
+    // Softmax region plus gather-index ops above target.
     let mut region: Vec<usize> = f.members.iter().copied().filter(|&k| k != dot).collect();
     let mut stack = vec![nodes[f.pick].inputs[1]];
 
@@ -70,9 +66,7 @@ fn chunked(graph: &Graph, producer: &[Option<usize>], dot: usize, f: &Found) -> 
         map[v] = out.input(graph.type_of(v).clone());
     }
 
-    // Values that depend on the joined lse/loss and must wait for every chunk.
     let mut waiting = vec![false; graph.types.len()];
-    // Values derived from chunk logits.
     let mut logits = vec![false; graph.types.len()];
     let mut deferred = Vec::new();
     let mut rows: Vec<(usize, usize, Var, Var)> = Vec::new();
@@ -142,7 +136,6 @@ fn chunked(graph: &Graph, producer: &[Option<usize>], dot: usize, f: &Found) -> 
             continue;
         }
 
-        // A slice of the lse or loss matching a chunk's rows is that chunk's value.
         if let Primitive::Slice {
             start_indices,
             limit_indices,
@@ -197,7 +190,7 @@ fn chunked(graph: &Graph, producer: &[Option<usize>], dot: usize, f: &Found) -> 
     Some(out.prune().0)
 }
 
-/// Concatenates `values` along dim 0, at most 16 operands per concatenate.
+/// Chunks into concatenates of at most 16 operands.
 fn joined(out: &mut Graph, mut values: Vec<Var>) -> Option<Var> {
     while values.len() > 1 {
         values = values
@@ -220,8 +213,6 @@ fn joined(out: &mut Graph, mut values: Vec<Var>) -> Option<Var> {
     values.pop()
 }
 
-/// `p` restated for a chunk of `c` of the `b` rows, scaling a leading dim of `n` to `n / b * c`;
-/// `None` for primitives that can't be.
 fn of_rows(p: &Primitive, b: usize, c: usize) -> Option<Primitive> {
     use Primitive::*;
 

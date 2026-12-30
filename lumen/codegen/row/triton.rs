@@ -1,9 +1,3 @@
-//! Triton row kernels for normalization diamonds (softmax, RMSNorm, LayerNorm): each row's last-axis
-//! reductions, then the rest of the row computed from those per-row values, in one kernel. Rows up to
-//! `MOST_WHOLE_ROW` are held whole in registers and read once; wider rows are walked in chunks of
-//! `BLOCK_SIZE`, a pass a reduction (a max and the sum of `exp(x - max)` sharing one, online) and a last
-//! pass writing the outputs.
-
 use std::fmt::Write;
 
 use indoc::{formatdoc, writedoc};
@@ -21,20 +15,15 @@ use crate::graph_compiler::elementwise;
 use crate::graph_compiler::passes::diamonds::Partials;
 use crate::graph_compiler::passes::diamonds::softmax_pair;
 
-/// Widest row a normalization row kernel holds whole in registers (XMA's `MAX_TRITON_BLOCK_SIZE`);
-/// wider rows are walked in chunks of `BLOCK_SIZE`, a pass a reduction.
+/// XMA's `MAX_TRITON_BLOCK_SIZE`; wider rows loop in `BLOCK_SIZE` chunks.
 const MOST_WHOLE_ROW: usize = 65536;
 
-/// How column sums (a norm weight's gradient) ride along row kernels: rows up to 8192 wide, each
-/// program holding a partial per column, split into 32 to 256 row groups.
 pub(crate) const ROW_PARTIALS: Partials = Partials {
     columns: 8192,
     groups: 256,
     fewest_groups: 32,
 };
 
-/// The rows a row fusion's `body` reduces: the operand of its first last-axis reduction, or its root
-/// when it has none. A row's results may be its rows' shape or one a row (a cross entropy's loss).
 pub(crate) fn rows_type(body: &Graph) -> &TensorType {
     body.nodes()
         .iter()
@@ -48,12 +37,10 @@ pub(crate) fn rows_type(body: &Graph) -> &TensorType {
         .unwrap_or_else(|| body.type_of(body.outputs()[0]))
 }
 
-/// The row count of a row fusion's `body`.
 pub(crate) fn row_count(body: &Graph) -> usize {
     rows_type(body).numel() / width(body).max(1)
 }
 
-/// The body's last-axis reductions of its rows, in order.
 pub(crate) fn reductions(body: &Graph) -> Vec<&Node> {
     let root = &rows_type(body).shape;
 
@@ -68,8 +55,6 @@ pub(crate) fn reductions(body: &Graph) -> Vec<&Node> {
         .collect()
 }
 
-/// The body's column partials: sums over each group of rows (a `[groups, rows / groups, n]` reshape of
-/// the rows reduced along its middle axis), written per group.
 pub(crate) fn column_partials(body: &Graph) -> Vec<&Node> {
     let root = &rows_type(body).shape;
 
@@ -82,21 +67,15 @@ pub(crate) fn column_partials(body: &Graph) -> Vec<&Node> {
         .collect()
 }
 
-/// The row groups of a row fusion's `body` whose column partials each program sums, one group a
-/// program; `None` without partials.
 pub(crate) fn row_groups(body: &Graph) -> Option<usize> {
     let partial = column_partials(body).into_iter().next()?;
     Some(body.type_of(partial.output).shape[0])
 }
 
-/// Row width of a row fusion's `body`: its rows' last dimension.
 pub(crate) fn width(body: &Graph) -> usize {
     rows_type(body).shape.last().copied().unwrap_or(1)
 }
 
-/// Whether a row fusion's `body` runs as one Triton row kernel: rows reduced along their last axis,
-/// and per-row values (the reductions and what is computed from them alone) only reshaped, combined
-/// with each other, or broadcast back across their rows; its outputs of its rows' shape or one a row.
 pub(crate) fn row_fits(body: &Graph) -> bool {
     let root = rows_type(body);
 
@@ -172,12 +151,10 @@ pub(crate) fn row_fits(body: &Graph) -> bool {
     n > 1 && body.outputs().iter().all(written)
 }
 
-/// Whether a row fusion's `body` is too wide to hold a row whole, so its kernel walks rows in chunks.
 pub(crate) fn row_looped(body: &Graph) -> bool {
     width(body) > MOST_WHOLE_ROW
 }
 
-/// Value of reduction `node`'s operand at `j`, in its accumulation dtype; the dtype and its Triton type.
 pub(crate) fn operand(emitter: &mut Emitter, node: &Node) -> (String, DType, &'static str) {
     let a = emitter.body.type_of(node.output).dtype;
     let acc = triton_type(a).expect("a Triton dtype");
@@ -189,7 +166,6 @@ pub(crate) fn operand(emitter: &mut Emitter, node: &Node) -> (String, DType, &'s
     }
 }
 
-/// Identity of reduction `node` (0 or the lowest value) as a Triton literal.
 pub(crate) fn identity(node: &Node, dtype: DType) -> String {
     match node.primitive {
         Primitive::ReduceSum { .. } => "0".into(),
@@ -197,7 +173,6 @@ pub(crate) fn identity(node: &Node, dtype: DType) -> String {
     }
 }
 
-/// Appends `NAME_combine{k}`, the elementwise combine of reduction `node` accumulating in `dtype`.
 pub(crate) fn combined(combines: &mut String, k: usize, node: &Node, dtype: DType) {
     let sum = matches!(node.primitive, Primitive::ReduceSum { .. });
 
@@ -215,7 +190,6 @@ pub(crate) fn combined(combines: &mut String, k: usize, node: &Node, dtype: DTyp
     .unwrap();
 }
 
-/// Reduces reduction `k`, `node`, over whole rows of the tile (`mask`) and binds its per-row value.
 pub(crate) fn whole(emitter: &mut Emitter, k: usize, node: &Node, combines: &mut String) {
     let sum = matches!(node.primitive, Primitive::ReduceSum { .. });
     let (x, a, acc) = operand(emitter, node);
@@ -234,7 +208,6 @@ pub(crate) fn whole(emitter: &mut Emitter, k: usize, node: &Node, combines: &mut
     }
 }
 
-/// A loop over a row's chunks whose body is `emit`'s statements; values computed inside stay there.
 fn chunks(emitter: &mut Emitter, n: usize, emit: impl FnOnce(&mut Emitter)) -> String {
     emitter.values.clear();
     emitter.indices.clear();
@@ -259,12 +232,6 @@ fn chunks(emitter: &mut Emitter, n: usize, emit: impl FnOnce(&mut Emitter)) -> S
     )
 }
 
-/// Generates the row kernel for a row fusion's `body`: whole rows, `BLOCK_SIZE // lanes` a program, or
-/// (`row_looped`) one row a program walked in chunks of `BLOCK_SIZE`, or, with column partials, one
-/// group of rows a program, `BLOCK_SIZE // lanes` at a time, each partial summed per column across them;
-/// each row's last-axis reductions, then its outputs, per element or per row. The first output is `out`
-/// (`STORE`), output `k` after it `out{k}` (`STORE{k}`); `n` is the row count (the group count with
-/// partials).
 pub(crate) fn row(body: &Graph, by_value: &[bool]) -> Reduction {
     let root = rows_type(body);
     let n = width(body);
@@ -525,43 +492,26 @@ pub(crate) fn row(body: &Graph, by_value: &[bool]) -> Reduction {
     }
 }
 
-/// Triton row fusions: one generated kernel per body, a row (or a group of rows) a program.
 impl RowCodegen for Triton {
-    /// The kernel.
     type Code = Reduction;
     type Options = ();
 
-    /// The row kernel of `body`.
     fn row(body: &Graph, by_value: &[bool], _: &()) -> Result<Reduction, String> {
         Ok(row(body, by_value))
     }
 }
 
-/// A wide row matmul's combine pass as a standalone row graph: only the inputs it reads, each tiled
-/// reduction reading its `[..., tiles]` partials input, the cut (when rows are read) as one input,
-/// and only the outputs the partials pass did not write.
 pub(crate) struct CombinePlan {
-    /// The combine's graph.
     pub(crate) graph: Graph,
-    /// Each tiled reduction's output `Var` in `graph`, its input index in `graph.inputs()`, and its
-    /// reduction node index in `graph.nodes()`.
+    /// `(var, input_index)` for each tiled reduction.
     pub(crate) tiled: Vec<(Var, usize)>,
-    /// Row count of the original wide row.
     pub(crate) rows: usize,
-    /// Row width of the original wide row.
     pub(crate) width: usize,
-    /// Partials per row (`width.div_ceil(partial_tile)`).
     pub(crate) tiles: usize,
-    /// Whether the combine reads no rows (`Cut::Nothing`), only the partials.
     pub(crate) no_rows: bool,
-    /// Whether the combine walks its rows (or tiles, when `no_rows`) in `BLOCK_SIZE` chunks.
     pub(crate) looped: bool,
 }
 
-/// Builds the [`CombinePlan`] for a wide row matmul's `body` (whose dot output is `dot`), given the
-/// leading `tiled` reduction indices (into `row_reductions(body)`), the `cut`, the `early` output
-/// indices already written by the partials pass, the body input positions the combine reads
-/// (`combine_inputs`), and the partial tile width `partial_tile`.
 pub(crate) fn combine_plan(
     body: &Graph,
     dot: Var,
@@ -702,9 +652,6 @@ pub(crate) fn combine_plan(
     }
 }
 
-/// Generates the Triton combine kernel of a wide row matmul from its [`CombinePlan`]: reduces each
-/// tiled reduction's `[..., tiles]` partials first (in its own vector, or looped when `tiles` exceeds
-/// `MOST_WHOLE_ROW`), runs any remaining reductions over the rows, and writes the combine's outputs.
 pub(crate) fn combine(plan: &CombinePlan, by_value: &[bool]) -> Reduction {
     let body = &plan.graph;
     let (rows, n, tiles) = (plan.rows, plan.width, plan.tiles);
@@ -722,7 +669,6 @@ pub(crate) fn combine(plan: &CombinePlan, by_value: &[bool]) -> Reduction {
     let mut combines = String::new();
     let mut code = String::new();
 
-    // First reduce each tiled reduction from its `[..., tiles]` partials input.
     for (k, &(var, input_idx)) in plan.tiled.iter().enumerate() {
         let node = body
             .nodes()
@@ -794,7 +740,6 @@ pub(crate) fn combine(plan: &CombinePlan, by_value: &[bool]) -> Reduction {
         })
         .collect();
 
-    // Run any remaining (non-tiled) reductions over the rows from the cut.
     let mut k = plan.tiled.len();
 
     for node in extra_reductions {

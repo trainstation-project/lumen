@@ -1,9 +1,3 @@
-//! What the Triton code generators share: the backend type, element types, constants, the fill kernel,
-//! template `BODY` functions and text helpers.
-//!
-//! Triton codegen: each planned step's loop kernel, generated once when the plan compiles (its `BODY`, for a
-//! templated kernel, generated with its tensors' layouts at launch).
-
 use crate::DType;
 use crate::autotune::Autotuner;
 use crate::codegen::attention::triton::FlashAttention;
@@ -35,10 +29,8 @@ use std::fmt::Write;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-/// The Triton code generator.
 pub(crate) struct Triton;
 
-/// Triton element type for `dtype`, or `None` when Triton can't hold it.
 pub(crate) fn triton_type(dtype: DType) -> Option<&'static str> {
     use DType::*;
 
@@ -60,9 +52,6 @@ pub(crate) fn triton_type(dtype: DType) -> Option<&'static str> {
     })
 }
 
-/// Kernel parameter list: inputs (`in{k}`), optional `extra`, `out`, `n`, a `LOAD{k}` helper per
-/// by-reference input, `stores` store helpers (`STORE`, then `STORE{k}` from 1) and `BLOCK_SIZE`,
-/// one per line.
 pub(crate) fn params(by_value: &[bool], extra: Option<&str>, stores: usize) -> String {
     let inputs = (0..by_value.len())
         .map(|k| format!("in{k}"))
@@ -84,7 +73,6 @@ pub(crate) fn params(by_value: &[bool], extra: Option<&str>, stores: usize) -> S
         .collect()
 }
 
-/// Generates a kernel filling `out` with a constant passed as its raw bits (int64) at launch.
 pub(crate) fn fill(dtype: DType) -> (String, String) {
     let value = match dtype {
         DType::Bool => "bits != 0".to_string(),
@@ -107,20 +95,13 @@ pub(crate) fn fill(dtype: DType) -> (String, String) {
     named("fill", source)
 }
 
-/// A tensor's shape and strides, in elements.
 pub(crate) type Owned = (Vec<usize>, Vec<usize>);
 
-/// The layouts a template kernel's `BODY` is generated for: each input's (`None` when it is passed by
-/// value), then each output's.
 pub(crate) struct Tensors {
     pub(crate) inputs: Vec<Option<Owned>>,
     pub(crate) outputs: Vec<Owned>,
 }
 
-/// A template kernel's generated `BODY(EXTRA, {params})` running `code`: it binds the step's inputs `in{k}`
-/// and outputs `out` and `out{k}` from `EXTRA` (the inputs, then the outputs after the first, then the
-/// first), and defines the `LOAD{k}` and `STORE`/`STORE{k}` helpers `code` calls for their `layouts`.
-/// Returns `(name, source)`, the name `kind` plus a hash of the source.
 pub(crate) fn body_function(
     kind: &str,
     layouts: &Tensors,
@@ -166,7 +147,6 @@ pub(crate) fn body_function(
     )
 }
 
-/// Bit pattern of `value` cast to `dtype`, zero-extended into a `u64` (little-endian bytes).
 pub(crate) fn bits(dtype: DType, value: Scalar) -> u64 {
     let bytes = dispatch_dtype!(dtype, T => as_bytes(std::slice::from_ref(&T::from_scalar(value))).to_vec());
 
@@ -176,8 +156,6 @@ pub(crate) fn bits(dtype: DType, value: Scalar) -> u64 {
         .fold(0u64, |acc, &b| (acc << 8) | b as u64)
 }
 
-/// Substitutes `NAME` in `source` with `kind` plus a hash of the source, so identical kernels share
-/// a name and compile cache entry. Returns `(name, source)`.
 pub(crate) fn named(kind: &str, source: String) -> (String, String) {
     let mut hasher = DefaultHasher::new();
     source.hash(&mut hasher);
@@ -185,7 +163,6 @@ pub(crate) fn named(kind: &str, source: String) -> (String, String) {
     (name.clone(), source.replace("NAME", &name))
 }
 
-/// Unsigned Triton type as wide as `dtype`, used to bitcast constants.
 fn raw_type(dtype: DType) -> &'static str {
     match dtype.size_of() {
         1 => "tl.uint8",
@@ -195,7 +172,6 @@ fn raw_type(dtype: DType) -> &'static str {
     }
 }
 
-/// Triton expression for the scalar `value` of `dtype`, built bit-exactly from its raw bits.
 pub(crate) fn constant(dtype: DType, value: Scalar) -> String {
     let (bits, raw) = (bits(dtype, value), raw_type(dtype));
 
@@ -208,46 +184,34 @@ pub(crate) fn constant(dtype: DType, value: Scalar) -> String {
     }
 }
 
-/// Indents every line of `lines` by four spaces.
 pub(crate) fn indented(lines: &str) -> String {
     lines.lines().map(|l| format!("    {l}\n")).collect()
 }
 
-/// A generated Triton loop kernel for one plan step.
 #[derive(Debug, Clone)]
 pub struct Kernel {
     pub name: String,
-    /// Python source defining the kernel (and its helpers).
     pub source: String,
-    /// Per input, whether it is passed by value as a scalar.
     pub by_value: Vec<bool>,
-    /// Reduced elements each output processes per iteration; 1 for elementwise kernels.
     pub lanes: usize,
-    /// Programs per output of a split reduction; 1 otherwise.
     pub splits: usize,
-    /// Element counts of a horizontal fusion's grid segments, each on its own programs; empty
-    /// when every output has one element count.
+    /// Per-segment element counts for horizontal fusions; empty when all outputs share one count.
     pub segments: Vec<usize>,
-    /// The fixed kernel the step's generated `BODY` runs in, its source then empty: the `BODY` is generated
-    /// with its tensors' layouts, among its helpers. `None` for a kernel generated whole.
+    /// Fixed template kernel when `source` is empty and `BODY` is generated per layout at launch.
     pub template: Option<Template>,
 }
 
-/// A fixed Triton kernel a step's generated `BODY` runs in (a scatter-add's runs without one).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Template {
-    /// `elementwise_kernel` (lumen.codegen.elementwise.triton.kernel): blocks of each grid segment's elements.
     Elementwise,
-    /// `transpose_kernel` (lumen.codegen.layout.triton.kernel): `TILE` x `TILE` tiles of an `a` x `b` output, per
-    /// batch.
-    Transpose { a: usize, b: usize },
-    /// `dynamic_update_slice_kernel` (lumen.codegen.dynamic_slice.triton.kernel): blocks of the update's elements.
+    Transpose {
+        a: usize,
+        b: usize,
+    },
     DynamicUpdateSlice,
-    /// `cross_entropy_combine_kernel` (lumen.codegen.dot_general.triton.linear_cross_entropy_kernel): one row a
-    /// program, its `tiles` partials `BLOCK_SIZE` at a time.
-    CrossEntropyCombine { tiles: usize },
-    /// `kernel`, one of the scatter-add kernels (lumen.codegen.scatter_add.triton.kernel), of a scatter-add
-    /// of `picks` updates along an operand viewed as `[outer, length, after]`.
+    CrossEntropyCombine {
+        tiles: usize,
+    },
     ScatterAdd {
         outer: usize,
         length: usize,
@@ -255,13 +219,10 @@ pub enum Template {
         picks: usize,
         kernel: Scatter,
     },
-    /// `scan_kernel` (lumen.codegen.scan.triton.kernel): a tile of the lines a program, scanned as `Scan`
-    /// tiles them.
     Scan(Scan),
 }
 
 impl Template {
-    /// The Python module and name of the kernel.
     pub fn kernel(self) -> (&'static str, &'static str) {
         match self {
             Template::Elementwise => (
@@ -286,10 +247,6 @@ impl Template {
         }
     }
 
-    /// The kernel's constexprs for a launch over `n` outputs in `segments` (empty for one segment): a
-    /// loop's segments' element counts, a transpose's output sides and tile, an update's element count, a
-    /// cross entropy's rows and tiles, a scatter-add's count (update elements, picks, positions or rows
-    /// programs) and sizes, a scan's lines and tiling.
     pub fn constexprs(self, n: usize, segments: &[usize]) -> Vec<(&'static str, Constexpr)> {
         match self {
             Template::Elementwise => {
@@ -335,17 +292,13 @@ impl Template {
     }
 }
 
-/// A template kernel's constexpr value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Constexpr {
     Int(usize),
-    /// A tuple of ints.
     Ints(Vec<usize>),
-    /// A `triton.language` dtype.
     DType(DType),
 }
 
-/// Triton's plan of `plan`: each step with its loop kernel (none for a step another kernel runs).
 pub(crate) fn codegen(plan: CpuPlan, options: &Options) -> Result<TritonPlan, String> {
     let deterministic = options.config.deterministic;
 
@@ -357,8 +310,6 @@ pub(crate) fn codegen(plan: CpuPlan, options: &Options) -> Result<TritonPlan, St
     })
 }
 
-/// The kernel `step` runs: flash attention, the GEMM, a collective or a wait, else its generated loop kernel (when
-/// codegen generated one: `looped`), else none (it fails when it runs).
 fn kernel_of(
     step: &StepBase,
     looped: bool,
@@ -380,8 +331,6 @@ fn kernel_of(
     }
 }
 
-/// The name of a templated kernel: `kind` plus a hash of `key`, what its `BODY` is generated from (the
-/// `BODY`, generated per layout at launch, is named after its own source).
 fn templated(kind: &str, key: &str) -> String {
     use std::hash::{Hash, Hasher};
 
@@ -390,9 +339,6 @@ fn templated(kind: &str, key: &str) -> String {
     format!("{kind}_{:016x}", hasher.finish())
 }
 
-/// Generates the loop kernel for `step`, or `None` for GEMMs and steps without a Triton loop kernel;
-/// unless `deterministic`, a scatter-add of a dtype with atomic adds adds each update element atomically,
-/// otherwise it sorts its picks by position and adds a row's in order. Fails on a body no kernel takes.
 pub(crate) fn loop_kernel(step: &StepBase, deterministic: bool) -> Result<Option<Kernel>, String> {
     let by_value: Vec<bool> = step
         .inputs
@@ -400,11 +346,9 @@ pub(crate) fn loop_kernel(step: &StepBase, deterministic: bool) -> Result<Option
         .map(|(b, _)| matches!(b, Buffer::Scalar(_)))
         .collect();
 
-    // Whether a scatter-add adds atomically; any other step ignores it.
     let atomic = !deterministic && atomic_add(step.output.1.dtype);
 
     let (name, source, lanes, splits) = match &step.primitive {
-        // A chain of updates runs in the dynamic-update-slice template, its `BODY` generated at launch.
         Primitive::Fusion { name, body, .. } if name == UPDATES => (
             templated("dynamic_update_slice", &body.to_string()),
             String::new(),
@@ -432,7 +376,6 @@ pub(crate) fn loop_kernel(step: &StepBase, deterministic: bool) -> Result<Option
 
                 (r.name, r.source, r.lanes, r.splits)
             }
-            // An elementwise fusion runs in a template kernel, its `BODY` generated with its tensors' layouts at launch.
             None => (
                 templated("elementwise", &body.to_string()),
                 String::new(),
@@ -440,7 +383,6 @@ pub(crate) fn loop_kernel(step: &StepBase, deterministic: bool) -> Result<Option
                 1,
             ),
         },
-        // A cumsum runs in the scan template, loading and storing through helpers for its layouts.
         Primitive::Cumsum { .. } => (
             templated(
                 "scan",
@@ -478,7 +420,6 @@ pub(crate) fn loop_kernel(step: &StepBase, deterministic: bool) -> Result<Option
         _ => return Ok(None),
     };
 
-    // Only an elementwise fusion's outputs (a horizontal fusion's) split the grid; a row's are one row each.
     let segments = match &step.primitive {
         Primitive::Fusion { name, body, .. }
             if name != ROW && name != COMBINE && reduction_root(body).is_none() =>
@@ -493,7 +434,6 @@ pub(crate) fn loop_kernel(step: &StepBase, deterministic: bool) -> Result<Option
         _ => segments.into_iter().map(|(numel, _)| numel).collect(),
     };
 
-    // An elementwise fusion computed from transposes it can tile runs a tile of the output a program.
     let template = match &step.primitive {
         Primitive::Cumsum { .. } => Some(Template::Scan(scan(step)?)),
         Primitive::Fusion { name, .. } if name == UPDATES => Some(Template::DynamicUpdateSlice),
@@ -540,12 +480,9 @@ pub(crate) fn loop_kernel(step: &StepBase, deterministic: bool) -> Result<Option
     }))
 }
 
-/// Triton rejects half-precision transcendentals; it plans the passed graph, generates its loop kernels and
-/// autotunes GEMM and loop configs when enabled.
 impl Device for Triton {
     const NAME: &'static str = "triton";
 
-    /// Plans `module`'s graph with its packed blocks, generates its kernels and autotunes them.
     fn lower(
         module: DeviceModule<'_, Self>,
         device: crate::Device,
@@ -582,9 +519,6 @@ impl Device for Triton {
     }
 }
 
-/// Scratch bytes a step's kernels need beyond its output: the partials and optional cut of a wide
-/// `dot_row` fusion, or the partials of a split reduction. Reserved in the plan's workspace so
-/// compiled steps allocate nothing.
 pub(crate) fn scratch_bytes(p: &Primitive, _inputs: &[&TensorType], output: &TensorType) -> usize {
     if let Primitive::Fusion { name, body, .. } = p
         && name == crate::codegen::dot_general::triton::launch::DOT_ROW

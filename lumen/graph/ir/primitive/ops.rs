@@ -69,7 +69,7 @@ impl UnaryOp {
         }
     }
 
-    /// Looks a parameter-free op up by its name; `ReducePrecision` is not found this way.
+    /// Excludes `ReducePrecision`.
     pub fn of_name(name: &str) -> Option<Self> {
         use UnaryOp::*;
 

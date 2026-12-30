@@ -19,7 +19,6 @@ unsafe extern "C" {
     fn lumen_tpu_event_free(event: *mut c_void);
 }
 
-/// A program over two donated buffers writes one and passes the other through.
 #[test]
 fn a_program_updates_two_buffers_in_place() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());

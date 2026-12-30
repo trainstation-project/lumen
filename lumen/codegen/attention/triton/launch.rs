@@ -1,6 +1,3 @@
-//! Flash attention on Triton: which kernels the attention passes fuse into, and running the forward
-//! and backward fusions through the Python Triton kernels.
-
 use crate::codegen::attention::AttentionCodegen;
 use crate::codegen::attention::triton::{AttentionConfig, untuned_attention};
 use crate::codegen::devices::triton as codegen;
@@ -12,35 +9,25 @@ use crate::plan::step::triton::layouts;
 use crate::runtime::kernel::triton::{Function, Launches};
 use crate::{Scalar, Tensor, TensorOptions};
 
-/// One launch of a flash-attention kernel.
 pub struct Launch<'a> {
-    /// `forward`, `dkdv` or `dq`.
     pub kernel: &'static str,
-    /// The kernel's tensors in parameter order; `None` for an optional one it doesn't read.
     pub tensors: &'a [Option<Tensor>],
-    /// Generated loads, stores and score function, bound to the kernel's constexpr parameters.
     pub functions: &'a [Function],
-    /// The kernels compiled for this step's launches.
     pub launches: &'a Launches,
-    /// The grid's batch (`grid_batch`: outer count, head count), query count, key count, and the head
-    /// dims of Q/K and of V.
+    /// `[outer, heads, sq, sk, h, hv]`.
     pub sizes: [usize; 6],
-    /// Causal diagonal: key `k` is seen by query `q` when `k <= q + causal` (plus a runtime offset).
+    /// Key `k` is seen by query `q` when `k <= q + causal` (plus runtime offset).
     pub causal: Option<i64>,
-    /// Scale of dS in the backward kernels.
     pub scale: f64,
     pub config: &'a AttentionConfig,
 }
 
-/// Launches a flash-attention kernel.
 pub type Attention = fn(&Launch) -> Result<(), String>;
 
-/// Whether `p` is a flash-attention fusion.
 pub(crate) fn is_attention(p: &Primitive) -> bool {
     matches!(p, Primitive::Fusion { name, .. } if name == FORWARD || name == BACKWARD)
 }
 
-/// `t`, or a contiguous copy of it when `kept` refuses its layout.
 fn contiguous(t: &Tensor, kept: impl Fn(&Tensor) -> bool) -> Result<Tensor, String> {
     if t.is_contiguous() || kept(t) {
         return Ok(t.clone());
@@ -52,46 +39,34 @@ fn contiguous(t: &Tensor, kept: impl Fn(&Tensor) -> bool) -> Result<Tensor, Stri
     Ok(c)
 }
 
-/// Whether the kernels read and write `t` where it is: its last dim contiguous, any other strides.
 fn last_contiguous(t: &Tensor) -> bool {
     t.strides().last().is_none_or(|&s| s == 1) || t.shape().last() == Some(&1)
 }
 
-/// Where a flash-attention kernel's tensor comes from: the step's input or output at an index.
 #[derive(Clone, Copy)]
 enum Source {
     Input(usize),
     Output(usize),
 }
 
-/// A flash-attention step's kernel, its generated helpers and launch parameters, prepared once for each
-/// layout of its operands: they depend on the fusion's body and those strides alone.
 struct Prepared {
-    /// `forward`, `dkdv` or `dq`.
     kernel: &'static str,
-    /// The kernel's tensors in parameter order; `None` for an optional one it doesn't read. The forward
-    /// kernel's past its sixth are its `EXTRA` tuple.
     tensors: Vec<Option<Source>>,
-    /// Outputs the kernel adds into (dQ, atomically), zeroed before each launch.
+    /// Outputs accumulated atomically (dQ), zeroed before each launch.
     zeroed: Vec<usize>,
     functions: Vec<Function>,
     sizes: [usize; 6],
     causal: Option<i64>,
     scale: f64,
-    /// The head dims of Q/K and of V and the operands' dtype, choosing the untuned tiles.
     heads: (usize, usize, crate::DType),
     launches: Launches,
 }
 
-/// A launch's sizes: the grid's batch for `batch` (outer count, head count), then the query and key
-/// counts and the head dims of Q/K and of V.
 fn sizes(batch: &[usize], [sq, sk, h, hv]: [usize; 4]) -> [usize; 6] {
     let (outer, heads) = attention::grid_batch(batch);
     [outer, heads, sq, sk, h, hv]
 }
 
-/// Analyzes flash-attention `step`'s body, its operands laid out as `strides` gives them, into its
-/// kernel's tensors, helpers and parameters.
 fn prepare(step: &StepBase, strides: &Strides) -> Result<Prepared, String> {
     let Primitive::Fusion { name, body, .. } = &step.primitive else {
         unreachable!("an attention fusion")
@@ -164,7 +139,6 @@ fn prepare(step: &StepBase, strides: &Strides) -> Result<Prepared, String> {
         return Err(format!("{}: computes no gradient", step.label));
     }
 
-    // The kernels' operands in parameter order: Q, K, V, dO, the log-sum-exp and delta.
     let mut tensors: Vec<Option<Source>> = [&b.q, &b.k, &b.v, &b.d_o, &b.lse, &b.delta]
         .iter()
         .map(|acc| Some(input(acc.base)))
@@ -193,8 +167,6 @@ fn prepare(step: &StepBase, strides: &Strides) -> Result<Prepared, String> {
     })
 }
 
-/// Runs the forward or backward flash-attention fusion `step` with tile `config`, or the untuned
-/// config for its head size; its kernel and helpers are prepared on its first run.
 pub(crate) fn attention(
     step: &StepBase,
     inputs: &[Tensor],
@@ -206,8 +178,6 @@ pub(crate) fn attention(
 
     let given: Vec<&Tensor> = std::iter::once(out).chain(outs).collect();
 
-    // Operands are read and written where they are, at any strides but a contiguous last dim (a
-    // layout the kernels can't take, or an output added into, is copied); prepared once per layout.
     let laid_out = |kept: &dyn Fn(&Tensor) -> bool| -> Result<_, String> {
         let inputs = inputs
             .iter()

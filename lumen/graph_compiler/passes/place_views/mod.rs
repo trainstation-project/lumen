@@ -1,18 +1,3 @@
-//! Slices read only by GEMMs, turned into strided views of their operand (`Slice { view: true }`) instead of copies,
-//! when the GEMM kernel can read the operand at the parent's strides. It runs after `fusion` and before
-//! `alone`, so the lone layout ops `alone` turns into elementwise fusions no longer include these slices.
-//!
-//! Devices: it runs on each device implementing `StridedOperands` (its GEMM's rule for the operand layouts it reads in
-//! place, `reads_slice`, in `<device>.rs`): MPS (`dot_general::mps::reads_strided`), Triton (any strides) and TPU
-//! (`dot_general::tpu::slice_view`: slices of whole tiles, in its GEMM kernel). CPU and CUDA don't run it.
-//!
-//! The rule: a `Slice` of one value is marked a view when its output is not a graph output, its input is not itself a
-//! slice already marked a view, and it has at least one reader, every reader being a `DotGeneral` whose rule accepts
-//! each operand slot reading the slice (from its starts, at the sliced input's contiguous strides), or a GEMM fusion
-//! where `fusion_reads_strided` holds: fusion input `k` read only by the body's GEMM dot (`codegen::kinds::gemm_dot`), as
-//! exactly one of its operands, in a layout the rule accepts. MPS codegen calls `fusion_reads_strided` too
-//! (`codegen::fusion::mps::fusion_reads_strided`, planning MPS steps).
-
 #[cfg(lumen_mps_linked)]
 mod mps;
 mod tpu;
@@ -24,12 +9,10 @@ use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 use crate::tensor::contiguous_strides;
 
-/// Whether a step running a kernel (its fusion's name, else its dot's) reads its dot's (`Primitive`, its two operands'
-/// types) operand `k` as the slice from `starts` (the last slice) of a value laid out with `strides`.
+/// `(kernel, dot, operand types, operand k, strides, slice starts) -> bool`.
 pub(crate) type ReadsSlice =
     fn(&str, &Primitive, [&TensorType; 2], usize, &[usize], &[usize]) -> bool;
 
-/// Marks each slice `dot_views` accepts as a view.
 pub(crate) fn place_views(graph: &mut Graph, reads: ReadsSlice) {
     for v in dot_views(graph, reads) {
         let node = graph.nodes.iter_mut().find(|n| n.output == v);
@@ -40,7 +23,6 @@ pub(crate) fn place_views(graph: &mut Graph, reads: ReadsSlice) {
     }
 }
 
-/// Outputs of slices whose readers are all dots or GEMM fusions able to read the slice of the sliced input.
 fn dot_views(graph: &Graph, reads: ReadsSlice) -> Vec<Var> {
     let nodes = graph.nodes();
     let mut views = Vec::new();
@@ -91,7 +73,6 @@ fn dot_views(graph: &Graph, reads: ReadsSlice) -> Vec<Var> {
     views
 }
 
-/// Whether GEMM fusion input `k` is read only by the dot, as one operand, in a layout it can stride through.
 pub(crate) fn fusion_reads_strided(
     body: &Graph,
     k: usize,
@@ -119,10 +100,7 @@ pub(crate) fn fusion_reads_strided(
     }
 }
 
-/// A backend's GEMM telling the `place_views` pass which operand layouts it reads in place: slices only such GEMMs read
-/// become strided views instead of copies.
 pub(crate) trait StridedOperands {
-    /// Whether the GEMM reads `dot`'s operand `k` (of the two `operands`' types) laid out with `strides`.
     fn reads_strided(
         dot: &crate::graph::Primitive,
         operands: [&crate::graph::TensorType; 2],
@@ -130,9 +108,6 @@ pub(crate) trait StridedOperands {
         strides: &[usize],
     ) -> bool;
 
-    /// Whether a step running `kernel` (its fusion's name, else its dot's) reads `dot`'s operand `k` as the slice
-    /// from `starts` of a value laid out with `strides`; by default, from any start in any kernel, as
-    /// `reads_strided` accepts.
     fn reads_slice(
         _kernel: &str,
         dot: &crate::graph::Primitive,
@@ -145,14 +120,11 @@ pub(crate) trait StridedOperands {
     }
 }
 
-/// Compiler pass marking each slice read only by GEMMs that stride through it (`reads`, the backend's
-/// matmul kernels' rule) a view.
 pub(crate) struct PlaceViews {
     pub reads: ReadsSlice,
 }
 
 impl PlaceViews {
-    /// The pass, reading strided operands as device `D`'s GEMMs can.
     pub(crate) fn of<D: StridedOperands>() -> Self {
         PlaceViews {
             reads: D::reads_slice,
@@ -161,12 +133,10 @@ impl PlaceViews {
 }
 
 impl<D: StridedOperands> CompilerPass<DeviceModule<'_, D>> for PlaceViews {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "place_views"
     }
 
-    /// Marks the slices `place_views` accepts.
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
         place_views(m.graph_mut(), self.reads);
         Ok(())

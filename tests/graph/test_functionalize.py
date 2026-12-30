@@ -1,5 +1,3 @@
-"""Functionalization tests: in-place ops and assignments through views, write-back to arguments and weights, gradients and memory use."""
-
 import numpy as np
 import pytest
 from helpers import CPU, MPS, TPU, TRITON_CUDA
@@ -17,7 +15,6 @@ DEVICES = [
 
 
 def _run(f, *arrays, device="cpu"):
-    """Compiles `f`, runs it on float32 copies of `arrays` on `device` and returns its outputs as lists; skips when the device is unavailable."""
     try:
         args = [lumen.from_numpy(np.asarray(a, np.float32)).to(device) for a in arrays]
     except RuntimeError as e:
@@ -31,19 +28,16 @@ X = np.arange(4.0)
 
 
 def _add_one(t):
-    """Assigns `t + 1` to `t` in place."""
     t.copy_(t + 1.0)
 
 
 def assign_then_read(x):
-    """Reads a value after assigning it whole."""
     y = x * 2.0
     _add_one(y)
     return y * 10.0
 
 
 def reshape_view_reads_base(x):
-    """Reads a reshape view taken before its base is assigned."""
     y = x * 2.0
     z = y.reshape(2, 2)
     _add_one(y)
@@ -51,49 +45,42 @@ def reshape_view_reads_base(x):
 
 
 def base_reads_reshape_view(x):
-    """Reads a base after assigning through a reshape view of it."""
     y = x * 2.0
     _add_one(y.reshape(2, 2))
     return y * 1.0
 
 
 def base_reads_slice(x):
-    """Reads a base after assigning through a slice."""
     y = x * 2.0
     _add_one(y[1:3])
     return y * 1.0
 
 
 def base_reads_index(x):
-    """Reads a base after assigning through an indexed element."""
     y = x * 2.0
     _add_one(y[2])
     return y * 1.0
 
 
 def base_reads_narrow(x):
-    """Reads a base after assigning through `narrow`."""
     y = x * 2.0
     _add_one(y.narrow(0, 3, 1))
     return y * 1.0
 
 
 def base_reads_split_piece(x):
-    """Reads a base after assigning through a piece of `split`."""
     y = x * 2.0
     _add_one(y.split(2)[1])
     return y * 1.0
 
 
 def base_reads_transposed_row(x):
-    """Reads a base after assigning through a row of a transposed reshape."""
     y = x * 2.0
     _add_one(y.reshape(2, 2).t()[0])
     return y * 1.0
 
 
 def sibling_view(x):
-    """Reads a view of a base after assigning through a different, overlapping view."""
     y = x * 2.0
     a, b = y[0:2], y.reshape(2, 2)
     _add_one(a)
@@ -101,7 +88,6 @@ def sibling_view(x):
 
 
 def view_after_twice(x):
-    """Reads a reshape after assigning through two overlapping slices in turn."""
     y = x * 2.0
     _add_one(y[1:])
     _add_one(y[2:])
@@ -109,14 +95,12 @@ def view_after_twice(x):
 
 
 def permuted_reshape_copies(x):
-    """Assigns through a reshape of a transpose, which is a copy, so the base is unchanged."""
     y = x * 2.0
     _add_one(y.reshape(2, 2).t().reshape(4))
     return y * 1.0
 
 
 def both_returned(x):
-    """Returns both a base and the view assigned through."""
     y = x * 2.0
     v = y[1:3]
     _add_one(v)
@@ -143,15 +127,11 @@ CASES = {
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 @pytest.mark.parametrize("f", list(CASES), ids=lambda f: f.__name__)
 def test_views_read_assignments(device, f):
-    """Each case reads the assigned values through its views and bases."""
     assert _run(f, X, device=device) == CASES[f]
 
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_arguments_assigned_are_written_back(device):
-    """A tensor argument assigned (whole, or through a view) is written back
-    into the caller's tensor after the call; one not assigned is left; a
-    call on meta tensors (compiling only) writes nothing."""
     try:
         a = lumen.from_numpy(np.zeros(4, np.float32)).to(device)
         b = lumen.from_numpy(np.ones(4, np.float32)).to(device)
@@ -159,7 +139,6 @@ def test_arguments_assigned_are_written_back(device):
         pytest.skip(str(e))
 
     def f(a, b):
-        """Adds `b` into a slice of argument `a`."""
         a[1:3].copy_(a[1:3] + b[1:3])
         return b * 2.0
 
@@ -178,19 +157,14 @@ def test_arguments_assigned_are_written_back(device):
 
 
 class _Weights(lumen.nn.Module):
-    """Module holding a single weight `w`."""
-
     w: lumen.Tensor
 
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_weights_assigned_through_views_are_written_back(device):
-    """A weight assigned through a view (a row of it) is written back; the
-    next call reads it."""
     m = _Weights(lumen.empty([2, 3], device="meta"))
 
     def step(m):
-        """Increments row 1 of the weight and returns the weight."""
         m.w[1].copy_(m.w[1] + 1.0)
         return m.w * 1.0
 
@@ -204,14 +178,10 @@ def test_weights_assigned_through_views_are_written_back(device):
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_gradients_through_view_assignments(device):
-    """Assignment through a view is differentiable: ``y = 2x``, its slice
-    overwritten by ``z``: the gradient of ``sum(y * w)`` is ``2w`` for x
-    but the slice (overwritten), and the slice of ``w`` for z."""
     rng = np.random.default_rng(0)
     x, z, w = rng.standard_normal(5), rng.standard_normal(2), rng.standard_normal(5)
 
     def loss(x, z, w):
-        """Overwrites a slice of `2x` with `z` and returns its dot product with `w`."""
         y = x * 2.0
         y[1:3].copy_(z)
         return F.sum(y * w)
@@ -225,13 +195,9 @@ def test_gradients_through_view_assignments(device):
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_weight_read_after_its_new_value(device):
-    """A weight's old value read after its new value is computed: its
-    memory holds the new value alone (written back after the call), never
-    another output (the old value's reader, which the call returns)."""
     m = _Weights(lumen.empty([2, 3], device="meta"))
 
     def step(m):
-        """Assigns the weight `w + 1` after computing `3w` from its old value."""
         new = m.w + 1.0
         later = m.w * 3.0
         m.w.copy_(new)
@@ -247,13 +213,9 @@ def test_weight_read_after_its_new_value(device):
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_weight_assigned_in_place(device):
-    """A weight's new value nothing reads the old one after is written over
-    the weight's memory (donated), not copied back: the memory is the
-    same, and so is its value as copied."""
     m = _Weights(lumen.empty([2, 3], device="meta"))
 
     def step(m):
-        """Doubles the weight in place."""
         m.w.copy_(m.w * 2.0)
         return m.w * 1.0
 
@@ -270,27 +232,22 @@ def test_weight_assigned_in_place(device):
 
 
 def _iadd(t):
-    """Adds 2 with `+=`."""
     t += 2.0
 
 
 def _isub(t):
-    """Subtracts 2 with `-=`."""
     t -= 2.0
 
 
 def _imul(t):
-    """Multiplies by 3 with `*=`."""
     t *= 3.0
 
 
 def _idiv(t):
-    """Divides by 4 with `/=`."""
     t /= 4.0
 
 
 def _setitem(t):
-    """Sets element 0 to 7."""
     t[0] = 7.0
 
 
@@ -325,19 +282,15 @@ INPLACE = {
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 @pytest.mark.parametrize("op", list(INPLACE))
 def test_inplace_ops(device, op):
-    """Each in-place op assigns its tensor its out-of-place result, and a
-    slice view's assignment reaches its base; it returns the tensor."""
     f, want = INPLACE[op]
     x = np.array([0.5, 1.0, 2.0, 4.0], np.float32)
 
     def whole(x):
-        """Applies the op to a whole fresh value."""
         y = x * 1.0
         f(y)
         return y * 1.0
 
     def through_view(x):
-        """Applies the op through a slice of a fresh value."""
         y = x * 1.0
         f(y[1:3])
         return y * 1.0
@@ -351,10 +304,7 @@ def test_inplace_ops(device, op):
 
 
 def test_inplace_ops_return_their_tensor():
-    """In-place methods return the tensor they were called on, so they chain."""
-
     def f(x):
-        """Checks that `add_`, `mul_` and `clamp_` each return `y`."""
         y = x * 1.0
         assert y.add_(1.0) is y and y.mul_(2.0).clamp_(max=3.0) is y
         return y
@@ -363,11 +313,7 @@ def test_inplace_ops_return_their_tensor():
 
 
 def test_augmented_assignment_is_in_place():
-    """``y += 1`` assigns y in place (torch), so a view of y taken before
-    reads it: not ``y = y + 1`` (a new tensor)."""
-
     def f(x):
-        """Takes a view, then `+=` on its base, and reads the view."""
         y = x * 2.0
         z = y[0:2]
         y += 1.0
@@ -377,9 +323,6 @@ def test_augmented_assignment_is_in_place():
 
 
 def test_inplace_op_errors():
-    """As torch: the other operand broadcasts to the tensor, never it to the
-    other's; the result keeps its dtype (no float into an integer tensor);
-    a mask is bool; an assigned value broadcasts to the indexed view."""
     m = lambda shape, dtype="float32": lumen.empty(shape, dtype=dtype, device="meta")  # noqa: E731
     trace = lambda f, *args: lumen.make_graph(f)(*args)  # noqa: E731
     with pytest.raises(RuntimeError, match="doesn't match the broadcast shape"):
@@ -399,12 +342,9 @@ def test_inplace_op_errors():
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_inplace_ops_on_arguments_and_weights(device):
-    """``+=`` on an argument, ``[i] =`` on a weight: written back after the
-    call, as ``copy_``'s."""
     m = _Weights(lumen.empty([2, 3], device="meta"))
 
     def step(m, a):
-        """Applies `+=` to an argument and assigns a weight row."""
         a += 1.0
         m.w[0] = 5.0
         return a * 1.0
@@ -424,13 +364,10 @@ def test_inplace_ops_on_arguments_and_weights(device):
 
 @pytest.mark.parametrize("device", DEVICES, indirect=True)
 def test_gradients_through_inplace_ops(device):
-    """In-place ops differentiate as their out-of-place ones: ``y = x * 2;
-    y *= x; y[0] = z``: d sum(y)/dx = 4x but at 0 (overwritten), and dz = 1."""
     rng = np.random.default_rng(1)
     x, z = rng.standard_normal(4), rng.standard_normal(())
 
     def loss(x, z):
-        """Computes `sum(y)` for `y = 2x; y *= x; y[0] = z`."""
         y = x * 2.0
         y *= x
         y[0] = z
@@ -444,17 +381,11 @@ def test_gradients_through_inplace_ops(device):
 
 
 def _meta(*shape):
-    """Returns a float32 meta tensor of `shape`."""
     return lumen.empty(list(shape), device="meta")
 
 
 def test_inplace_code_costs_no_memory():
-    """Functionalized, in-place code is the graph its out-of-place spelling
-    traces (each name bound to its new value): the same plan, the same
-    workspace (each dead value's memory reused)."""
-
     def inplace(x, w):
-        """Computes the loss with in-place updates."""
         y = F.matmul(x, w, "float32", "float32")
         y += 1.0
         y *= 2.0
@@ -462,7 +393,6 @@ def test_inplace_code_costs_no_memory():
         return F.sum(y)
 
     def out_of_place(x, w):
-        """Computes the same loss out of place."""
         y = F.matmul(x, w, "float32", "float32")
         y = y + 1.0
         y = y * 2.0
@@ -478,12 +408,7 @@ def test_inplace_code_costs_no_memory():
 
 
 def test_view_assignment_updates_its_base_in_place():
-    """Assigning through a view writes the view's part of its base, in the
-    base's memory (an in-place ``dynamic_update_slice``): no copy of the
-    base, the workspace no larger than the base and the part."""
-
     def f(x, w):
-        """Adds 1 to the first eight columns of a matmul result in place."""
         y = F.matmul(x, w, "float32", "float32")
         y[:, :8] += 1.0
         return F.sum(y)

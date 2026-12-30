@@ -1,13 +1,9 @@
-//! Python bindings for the propagation rules: `names` and `strategies` of `lumen.graph.propagation._C`.
-
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use crate::graph::ir::convert::primitive;
 
-/// The axis names of primitive `name`'s (with `params`) result of `shape` on `operands` (each a shape and its
-/// names, if named), by `Primitive::names`; a ValueError when the operands' names conflict.
 #[pyfunction]
 fn names(
     name: &str,
@@ -25,11 +21,8 @@ fn names(
         .map_err(PyValueError::new_err)
 }
 
-/// A placement as Python passes it to `strategies`: `(kind, dim, op)`, as `("shard", dim, "")`,
-/// `("replicate", 0, "")` or `("partial", 0, op)`.
 type PyPlacement = (String, usize, String);
 
-/// Parses a `PyPlacement`.
 fn placement((kind, dim, op): &PyPlacement) -> PyResult<crate::graph::propagation::Placement> {
     use crate::graph::propagation::{Op, Placement};
 
@@ -48,7 +41,6 @@ fn placement((kind, dim, op): &PyPlacement) -> PyResult<crate::graph::propagatio
     })
 }
 
-/// `p` as a `PyPlacement`.
 fn py_placement(p: crate::graph::propagation::Placement) -> PyPlacement {
     use crate::graph::propagation::{Op, Placement};
 
@@ -66,8 +58,6 @@ fn py_placement(p: crate::graph::propagation::Placement) -> PyPlacement {
     }
 }
 
-/// Primitive `name`'s (with global `params`) sharding strategies along one mesh dimension, its operands placed
-/// there as `placements` with global `shapes`, its result of global `shape`, by `Primitive::strategies`.
 #[pyfunction]
 fn strategies(
     name: &str,
@@ -94,7 +84,6 @@ fn strategies(
         .collect())
 }
 
-/// Adds `names` and `strategies` to `lumen.graph.propagation._C`.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(names, m)?)?;
     m.add_function(wrap_pyfunction!(strategies, m)?)

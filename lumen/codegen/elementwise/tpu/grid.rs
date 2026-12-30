@@ -1,27 +1,17 @@
-//! Block planning for TPU elementwise fusions with layout primitives: maps every value's dims onto the output's
-//! grid and picks block sizes every operand can be read in as whole tiles.
-
 use crate::device::tpu::layout::Layout;
 use crate::device::tpu::layout::lanes;
 use crate::graph::{Graph, Primitive, TensorType};
 
-/// Block unit of a rank-1 array, which is tiled in flat chunks.
 const FLAT: usize = 1024;
-
-/// Most elements one block may hold.
 const BLOCK_ELEMENTS: usize = 1 << 18;
 
-/// Where one dim of a value's block sits relative to the output's grid.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Dim {
-    /// Follows output dim `d`, shifted by `offset` elements.
     Out { d: usize, offset: usize },
-    /// A single index fixed at `offset`, independent of the grid.
     One { offset: usize },
 }
 
 impl Dim {
-    /// The same dim read `by` elements further along.
     fn shifted(self, by: usize) -> Dim {
         match self {
             Dim::Out { d, offset } => Dim::Out {
@@ -35,16 +25,12 @@ impl Dim {
     }
 }
 
-/// Block sizes along each output dim and, per value, how its dims follow them.
 pub(crate) struct Plan {
-    /// Block size along each output dim.
     pub(crate) blocks: Vec<usize>,
-    /// Each value's per-dim map, `None` for values with no block (scalars, unreached values).
     pub(crate) maps: Vec<Option<Vec<Dim>>>,
 }
 
 impl Plan {
-    /// The block shape a value with dim map `map` is read in.
     pub(crate) fn block(&self, map: &[Dim]) -> Vec<usize> {
         map.iter()
             .map(|m| match *m {
@@ -55,7 +41,6 @@ impl Plan {
     }
 }
 
-/// Whether `p` only moves or generates elements, which needs the indexed kernel.
 pub(crate) fn layout(p: &Primitive) -> bool {
     matches!(
         p,
@@ -67,8 +52,6 @@ pub(crate) fn layout(p: &Primitive) -> bool {
     )
 }
 
-/// Walks the fusion back from its output, giving each value the dim map it is read at;
-/// fails when a value is read at two different places or a primitive can't be mapped.
 fn maps(body: &Graph) -> Result<Vec<Option<Vec<Dim>>>, String> {
     let root = body.outputs()[0];
     let rank = body.type_of(root).shape.len();
@@ -165,7 +148,6 @@ fn maps(body: &Graph) -> Result<Vec<Option<Vec<Dim>>>, String> {
     Ok(maps)
 }
 
-/// Whether `t` read through `map` with output blocks `blocks` takes whole tiles at block-aligned offsets.
 fn readable(t: &TensorType, map: &[Dim], blocks: &[usize]) -> bool {
     let Ok(layout) = Layout::new(t.dtype, &t.shape) else {
         return false;
@@ -192,8 +174,6 @@ fn readable(t: &TensorType, map: &[Dim], blocks: &[usize]) -> bool {
     })
 }
 
-/// Block sizes for a dim of `n`: `n` itself if at most `cap`, then the multiples of `unit` up to
-/// `cap` that divide `n`, largest first.
 fn candidates(n: usize, unit: usize, cap: usize) -> Vec<usize> {
     let mut out: Vec<usize> = Vec::new();
 
@@ -211,9 +191,6 @@ fn candidates(n: usize, unit: usize, cap: usize) -> Vec<usize> {
     out
 }
 
-/// Picks blocks for the elementwise `body` that every operand and the output read in whole tiles, with
-/// the last block dividing `window` (for an output in a wider matrix, its column offset's and the matrix width's
-/// common divisor).
 pub(crate) fn plan(body: &Graph, window: usize) -> Result<Plan, String> {
     let maps = maps(body)?;
     let root = body.outputs()[0];

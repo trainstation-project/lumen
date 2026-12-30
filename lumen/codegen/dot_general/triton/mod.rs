@@ -1,10 +1,3 @@
-//! Triton GEMMs: operand prologues, the output epilogue, and fused elementwise epilogues that consume
-//! column regions of the GEMM output.
-//!
-//! Triton GEMM autotuning candidates and launch defaults, plain and with a row epilogue.
-//!
-//! Autotuning the Triton GEMM: its configs for GEMM steps, whole-row tiles for a row epilogue.
-
 pub(crate) mod cross_entropy;
 pub(crate) mod launch;
 pub(crate) mod row;
@@ -25,25 +18,17 @@ use crate::codegen::store::triton::{gather_index, load, stored_at};
 use crate::graph::{Graph, Node, Primitive, TensorType, Var};
 use crate::tensor::contiguous_strides;
 
-/// Generated pieces of one GEMM kernel.
 pub(crate) struct GemmCode {
-    /// `[batch, m, k, n]` extents of the dot.
+    /// `[batch, m, k, n]`.
     pub(crate) sizes: [usize; 4],
-    /// `(name, source)` of the jit function loading an A tile at `(l, m, k)`.
     pub(crate) prologue_a: (String, String),
-    /// `(name, source)` of the jit function loading a B tile at `(l, k, n)`.
     pub(crate) prologue_b: (String, String),
-    /// `(name, source)` of the jit function storing the output tile.
     pub(crate) epilogue: (String, String),
 }
 
-/// A tensor's `(shape, strides)` in elements.
 type Layout<'a> = (&'a [usize], &'a [usize]);
-
-/// A tensor's shape and strides, owned.
 type Owned = (Vec<usize>, Vec<usize>);
 
-/// The layouts a GEMM fusion's code is generated for: its dot's operands', its inputs' and its outputs'.
 pub(crate) struct Layouts {
     pub(crate) lhs: Owned,
     pub(crate) rhs: Owned,
@@ -51,20 +36,14 @@ pub(crate) struct Layouts {
     pub(crate) outputs: Vec<Owned>,
 }
 
-/// An owned layout, borrowed.
 fn view((shape, strides): &Owned) -> Layout<'_> {
     (shape, strides)
 }
 
-/// Triton GEMMs: the fixed GEMM kernel reading the dot's operands through generated prologues for their
-/// layouts, the product computed into a contiguous tile and stored by a generated epilogue applying the
-/// fusion's elementwise ops.
 impl GemmCodegen for Triton {
-    /// The prologues and the epilogue.
     type Code = GemmCode;
     type Options = Layouts;
 
-    /// The prologues for the operands' layouts and the epilogue writing the fusion's outputs at theirs.
     fn gemm(
         body: &Graph,
         dot: &Node,
@@ -89,8 +68,6 @@ impl GemmCodegen for Triton {
     }
 }
 
-/// Lowers a `dot_general` with arbitrary batch/free/contracting dims and strided operands to a
-/// `[l, m, k] x [l, k, n]` GEMM by generating strided load and store helpers.
 pub(crate) fn gemm(dot: &Primitive, lhs: Layout, rhs: Layout, out: Layout) -> GemmCode {
     let Primitive::DotGeneral {
         lhs_contracting,
@@ -202,26 +179,19 @@ pub(crate) fn gemm(dot: &Primitive, lhs: Layout, rhs: Layout, out: Layout) -> Ge
 
 pub(crate) use crate::codegen::kinds::gemm_dot;
 
-/// How the GEMM kernel shapes its accumulator for a fused epilogue.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct EpilogueFlags {
-    /// Region members are interleaved along the axis rather than laid out as contiguous parts.
     pub(crate) interleaved: bool,
-    /// Number of separate accumulators (contiguous parts) the kernel produces; 1 for a single one.
     pub(crate) group: usize,
-    /// The regions split the row axis instead of the last (column) axis.
     pub(crate) rows: bool,
 }
 
 impl EpilogueFlags {
-    /// Whether the kernel keeps one accumulator per contiguous part of the output.
     fn halves(&self) -> bool {
         self.group > 1 && !self.interleaved
     }
 }
 
-/// Chooses the accumulator layout: one accumulator per member when a single group region reads
-/// contiguous parts of the dot output, otherwise one interleaved accumulator.
 pub(crate) fn gemm_flags(body: &Graph, dot: &Node) -> EpilogueFlags {
     let rank = body.type_of(dot.output).shape.len();
 
@@ -249,8 +219,6 @@ pub(crate) fn gemm_flags(body: &Graph, dot: &Node) -> EpilogueFlags {
     }
 }
 
-/// The `dynamic_update_slice` making `v` in `body` from an operand that is a body input, if any: an update an
-/// epilogue writes into the operand's slot.
 pub(crate) fn updated(body: &Graph, v: Var) -> Option<&Node> {
     body.nodes().iter().find(|n| {
         n.output == v
@@ -259,9 +227,6 @@ pub(crate) fn updated(body: &Graph, v: Var) -> Option<&Node> {
     })
 }
 
-/// The value `update` writes at the region's flat index `j` (of its update operand) and where in its operand:
-/// `j`'s coordinates plus the start indices, each clamped so the update stays in bounds, as a flat index of the
-/// operand.
 fn slot(emitter: &mut Emitter, body: &Graph, update: &Node) -> (String, String) {
     let (x, written) = (
         body.type_of(update.inputs[0]),
@@ -294,14 +259,11 @@ fn slot(emitter: &mut Emitter, body: &Graph, update: &Node) -> (String, String) 
     (value, at)
 }
 
-/// Whether `v` is one of `on` or is computed from any of them in `body`.
 fn depends(body: &Graph, v: Var, on: &[Var]) -> bool {
     let producer = body.nodes().iter().find(|n| n.output == v);
     on.contains(&v) || producer.is_some_and(|n| n.inputs.iter().any(|&u| depends(body, u, on)))
 }
 
-/// Emits code splitting tile `x` into `k` (a power of two) interleaved parts along columns or rows
-/// via reshape and repeated `tl.split`; returns the part names ordered by member index.
 fn split(code: &mut String, x: &str, k: usize, columns: bool, name: &str) -> Vec<String> {
     let bits = k.ilog2() as usize;
     let twos = vec!["2"; bits].join(", ");
@@ -349,8 +311,6 @@ fn split(code: &mut String, x: &str, k: usize, columns: bool, name: &str) -> Vec
     parts.into_iter().map(|(p, _)| p).collect()
 }
 
-/// Generates the GEMM epilogue jit function that computes the fused body's outputs from the
-/// accumulator tile `value` and stores them, one guarded block per output column region.
 pub(crate) fn epilogue(
     body: &Graph,
     by_value: &[bool],
@@ -413,9 +373,6 @@ pub(crate) fn epilogue(
     )
 }
 
-/// What a GEMM-style epilogue starts from: the `value` its accumulator tile holds (a dot's product, or a
-/// split-K combine's sum through its rounding cast), the column `regions` its readers split it into, how the
-/// accumulator is shaped for them (`flags`), and an expansion's two concatenated operands.
 pub(crate) struct Product<'a> {
     pub(crate) value: Var,
     pub(crate) regions: Option<Vec<Columns<'a>>>,
@@ -424,9 +381,6 @@ pub(crate) struct Product<'a> {
 }
 
 impl Product<'_> {
-    /// Lines computing `body`'s outputs from the accumulator tile `value` (rows `m`, columns `n` of batch `l`
-    /// of a `[rows, cols]` product, `mask` its valid elements, `in{k}` the inputs) and storing each through
-    /// `store(output, index, value, mask)`, one guarded block per output column region.
     pub(crate) fn stores(
         &self,
         body: &Graph,
@@ -594,24 +548,16 @@ impl Product<'_> {
     }
 }
 
-/// Tile shape and launch parameters for one Triton GEMM candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
-    /// Output rows per program.
     pub block_m: usize,
-    /// Output columns per program.
     pub block_n: usize,
-    /// Reduction-axis slice loaded per loop iteration.
     pub block_k: usize,
-    /// Rows of program tiles grouped together so neighbouring programs share operand tiles in L2.
     pub group_m: usize,
-    /// Software pipelining depth (`num_stages`).
     pub stages: usize,
-    /// Warps per program (`num_warps`).
     pub warps: usize,
 }
 
-/// GEMM candidates the autotuner benchmarks, largest tiles first.
 pub(crate) const CONFIGS: [Config; 7] = [
     Config {
         block_m: 128,
@@ -671,15 +617,10 @@ pub(crate) const CONFIGS: [Config; 7] = [
     },
 ];
 
-/// Index into `CONFIGS` used when autotuning is off.
 pub(crate) const UNTUNED: usize = 2;
 
-/// Most rows a matrix-vector product (GEMV) has: as MPS's `GEMV_VECTORS`.
 pub(crate) const GEMV_ROWS: usize = 8;
 
-/// Whether `dot` of `lhs` and `rhs` is a matrix-vector product the GEMV kernel (`gemv_kernel.py`) runs, by MPS's
-/// rule (`dot_general::mps::gemv`, its vector-lhs side): float accumulation, at most `GEMV_ROWS` rows, and a
-/// matrix contracted along its last (contiguous) dim, as a decode step's `x @ W.t()`.
 pub(crate) fn gemv(dot: &Primitive, lhs: &TensorType, rhs: &TensorType) -> bool {
     let Primitive::DotGeneral {
         lhs_contracting,
@@ -702,8 +643,6 @@ pub(crate) fn gemv(dot: &Primitive, lhs: &TensorType, rhs: &TensorType) -> bool 
         && rhs_contracting.as_slice() == [rhs.shape.len().saturating_sub(1)]
 }
 
-/// Whether GEMM body `body`'s dot is a matrix-vector product (`gemv`), which runs on the GEMV kernel and so
-/// joins no row fusion (as MPS keeps its GEMVs out of row reductions with a matrix lhs).
 pub(crate) fn gemv_body(body: &Graph) -> bool {
     gemm_dot(body).is_some_and(|d| {
         gemv(
@@ -714,8 +653,6 @@ pub(crate) fn gemv_body(body: &Graph) -> bool {
     })
 }
 
-/// GEMV candidates for `m` rows: every program holds the rows (`block_m`, a power of two) and `block_n` matrix rows,
-/// streaming `block_k` of K at a time, at most `GEMV_ELEMENTS` products a step.
 pub(crate) fn gemv_configs(m: usize) -> Vec<Config> {
     let block_m = m.next_power_of_two();
     let mut out = Vec::new();
@@ -742,7 +679,6 @@ pub(crate) fn gemv_configs(m: usize) -> Vec<Config> {
     out
 }
 
-/// The rows of a GEMV step's product: its dot's lhs elements outside its contracting and batch dims.
 fn gemv_rows(step: &TritonStep) -> Option<usize> {
     let dot = match &step.primitive {
         Primitive::Fusion { body, .. } => {
@@ -772,11 +708,8 @@ fn gemv_rows(step: &TritonStep) -> Option<usize> {
     )
 }
 
-/// Most products a GEMV program accumulates per step (`block_m x block_n x block_k`).
 const GEMV_ELEMENTS: usize = 16 << 10;
 
-/// The GEMV config used when autotuning is off: 16 rows of the matrix, up to 256 of K a step (fewer with more
-/// rows, within `GEMV_ELEMENTS`), 4 warps.
 pub(crate) fn untuned_gemv(m: usize) -> Config {
     let (block_m, block_n) = (m.next_power_of_two(), 16);
 
@@ -790,17 +723,11 @@ pub(crate) fn untuned_gemv(m: usize) -> Config {
     }
 }
 
-/// Widest row a GEMM's tile holds whole for a row epilogue (`BLOCK_SIZE_N`); wider products are written
-/// and normalized by a row kernel. On an H100 (bf16, autotuned) the fused kernel matches a GEMM and a
-/// row kernel at 256 but is slower at 512 (121 vs 112 µs) and 1024 (252 vs 132 µs): a tile of whole
-/// wide rows leaves too few programs.
+/// Wider rows leave too few programs when tiled whole (H100 bf16 at 512: 121 vs 112 us).
 pub(crate) const ROW_TILE: usize = 256;
 
-/// Most accumulator elements a row-epilogue GEMM tile holds (`BLOCK_SIZE_M x BLOCK_SIZE_N`).
 const ROW_TILE_ELEMENTS: usize = 32 << 10;
 
-/// GEMM candidates for a row epilogue over rows `n` wide: the tile's `BLOCK_SIZE_N` covers the row, each
-/// program owning `block_m` whole rows, as many as the accumulator budget allows.
 pub(crate) fn row_gemm_configs(n: usize) -> Vec<Config> {
     let block_n = n.next_power_of_two().max(16);
     let mut configs = Vec::new();
@@ -827,8 +754,6 @@ pub(crate) fn row_gemm_configs(n: usize) -> Vec<Config> {
     configs
 }
 
-/// The row-epilogue GEMM config used when autotuning is off: the most rows the accumulator budget
-/// allows (at least 16), `BLOCK_SIZE_K` 32, two stages, 8 warps.
 pub(crate) fn untuned_row_gemm(n: usize) -> Config {
     let block_n = n.next_power_of_two().max(16);
 
@@ -842,12 +767,10 @@ pub(crate) fn untuned_row_gemm(n: usize) -> Config {
     }
 }
 
-/// Columns of a wide row each partial covers: the narrowest GEMM tile's `BLOCK_SIZE_N`, so every
-/// candidate tile (each a multiple of it) writes whole partials and the autotuner picks any.
+/// Matches the narrowest candidate `BLOCK_SIZE_N` so any tile writes whole partials.
 pub(crate) const PARTIAL_WIDTH: usize = 32;
 
 crate::autotune::python::config_class! {
-    /// `lumen.autotune.TritonGemmConfig`: a tile of the Triton backend's GEMM.
     PyTritonGemmConfig(Config) = "TritonGemmConfig" {
         block_m: usize,
         block_n: usize,
@@ -857,7 +780,6 @@ crate::autotune::python::config_class! {
         group_m: usize = 8,
     }
 
-    /// Every config the autotuner times for a plain GEMM, or for one with a row epilogue over rows `row` wide.
     #[staticmethod]
     #[pyo3(signature = (row=None))]
     fn candidates(row: Option<usize>) -> Vec<Self> {
@@ -871,8 +793,6 @@ crate::autotune::python::config_class! {
     }
 }
 
-/// The Triton GEMM, running a matmul, a GEMM fusion (with its epilogue, or a row epilogue) or a linear
-/// cross-entropy.
 pub(crate) struct Gemm;
 
 impl crate::codegen::kernel::Kernel for Gemm {
@@ -880,8 +800,6 @@ impl crate::codegen::kernel::Kernel for Gemm {
     type Buffers = Tensors;
     type Config = Config;
 
-    /// Every GEMM config for a GEMM step (whole-row tiles for a single-tile row epilogue; normal
-    /// GEMM tiles for a wide row's partials pass, every `block_n` a multiple of `PARTIAL_WIDTH`).
     fn configs(&self, step: &TritonStep) -> Vec<Config> {
         match &step.primitive {
             Primitive::Fusion { name, body, .. }
@@ -895,7 +813,6 @@ impl crate::codegen::kernel::Kernel for Gemm {
         }
     }
 
-    /// Launches the GEMM with `config`, its untuned one when `None`.
     fn run(
         &self,
         step: &TritonStep,

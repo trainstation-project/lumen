@@ -1,6 +1,3 @@
-//! The host part of a trace: the ops of 0-d values computed from runtime scalars and constants alone (a step count's
-//! `t + 1`, a bias correction), recorded into a graph of its own to run on the CPU each call, before the device plan.
-
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
@@ -9,10 +6,7 @@ use super::tensor::{T, TracedTensor, var_of};
 use crate::graph::Var;
 use crate::graph::ir::python::PyGraph;
 
-/// A device op reading one of the host graph's values reads it as a scalar input of the device graph, passed by value
-/// (`imported`): the scalars' own inputs, or values it computes (`hoisted`). When calls replay as CUDA graphs
-/// (`mirrored`), each host op is also recorded in the device graph, on the scalars' inputs there: device ops read
-/// those copies, computed inside the graph, and nothing is hoisted.
+/// When `mirrored` (CUDA graphs), host ops are also recorded in the device graph instead of hoisted.
 #[pyclass(name = "_Host", module = "lumen.graph.tracing._C", unsendable)]
 pub(crate) struct Host {
     #[pyo3(get)]
@@ -28,7 +22,6 @@ pub(crate) struct Host {
 }
 
 impl Host {
-    /// A host trace feeding `device_graph` on `device`.
     pub(crate) fn create<'py>(
         device_graph: &Bound<'py, PyAny>,
         device: &Bound<'py, PyAny>,
@@ -50,7 +43,6 @@ impl Host {
     }
 }
 
-/// Whether `x` is a value of `host`'s graph.
 fn owned(host: &Bound<'_, Host>, x: &Bound<'_, PyAny>) -> bool {
     let graph = host.borrow().graph.clone_ref(host.py());
 
@@ -60,7 +52,6 @@ fn owned(host: &Bound<'_, Host>, x: &Bound<'_, PyAny>) -> bool {
     }
 }
 
-/// The device input for host value `var`, created now.
 fn precreated<'py>(
     host: &Bound<'py, Host>,
     var: Var,
@@ -83,7 +74,6 @@ fn precreated<'py>(
     Ok(t)
 }
 
-/// Constant `x` of the device graph (`recipe`) recorded again in `host`'s graph: its value there.
 fn replay(host: &Bound<'_, Host>, x: &Bound<'_, PyAny>) -> PyResult<Var> {
     let py = host.py();
     let var: Var = x.getattr("var")?.extract()?;
@@ -116,7 +106,6 @@ fn replay(host: &Bound<'_, Host>, x: &Bound<'_, PyAny>) -> PyResult<Var> {
     Ok(v)
 }
 
-/// `x` (a host value or a constant) as a value of `host`'s graph.
 fn value_of(host: &Bound<'_, Host>, x: &Bound<'_, PyAny>) -> PyResult<Var> {
     match owned(host, x) {
         true => x.getattr("var")?.extract(),

@@ -1,5 +1,3 @@
-"""Pallas concatenation for TPU: copies each operand of a TPU-tiled concatenation into its slot of the result."""
-
 import math
 
 import lumen.functional as F
@@ -8,14 +6,6 @@ from lumen.kernels import pallas as pl
 
 
 def program(spec):
-    """The concatenation of ``spec``: operands ``sizes`` long along
-    ``dimension`` of the result ``shape``, each its step input
-    ``operands[k]`` (of ``inputs``; one value may be several operands). ``kind`` ``dma`` copies each
-    operand into its slot (every slot starts on a tile); ``lanes`` (along the
-    last axis) and ``rows`` (along the one before) build each ``block``-row
-    or ``block``-column block of the result from its operands' blocks; an
-    empty operand is skipped. Its scalars are the operands' rows, then the
-    result's."""
     shape, d, sizes, kind, block, dtype = (spec[k] for k in ("shape", "dimension", "sizes", "kind", "block", "dtype"))
     rank, count = len(shape), len(sizes)
     operands_of, inputs = spec["operands"], spec["inputs"]
@@ -24,9 +14,7 @@ def program(spec):
     m, n = shape[-2:]
 
     def slot(size, start):
-        """The 3- or 4-d view of an operand ``size`` long and its slot's index in the result's view."""
         if d < rank - 2:
-            # Leading axes: slabs `before` x (`size` x `after`) of whole (m, n) matrices.
             before, after = math.prod(shape[:d]), math.prod(shape[d + 1 : -2])
             return (before, size * after, m, n), (slice(None), pl.ds(start * after, size * after))
         if d == rank - 2:
@@ -34,10 +22,8 @@ def program(spec):
         return (lead, m, size), (slice(None), slice(None), pl.ds(start, size))
 
     def kernel(rows, memory, result):
-        """Copies each operand into its slot of the result."""
         out_shape = slot(shape[d], 0)[0]
         out = pallas.view(result, rows[inputs], out_shape, dtype)
-        # Each non-empty operand: its view, size and start.
         operands = [
             (pallas.view(memory, rows[operands_of[k]], slot(size, 0)[0], dtype), size, start)
             for k, (size, start) in enumerate(zip(sizes, starts))
@@ -57,7 +43,6 @@ def program(spec):
             return
 
         def body(*refs):
-            """One block of the result, its operands' blocks side by side."""
             *xbs, ob = refs
             ob[...] = F.cat([xb[...] for xb in xbs], -1 if kind == "lanes" else 0)
 

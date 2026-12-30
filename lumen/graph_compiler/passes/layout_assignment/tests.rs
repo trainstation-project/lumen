@@ -2,7 +2,6 @@ use super::{inverse, simplified, through};
 use crate::DType;
 use crate::graph::{Primitive, TensorType};
 
-/// The heads chain of an attention output: `[b, h, s, d]` to `[b * s, h * d]`.
 fn heads() -> Vec<Primitive> {
     vec![
         Primitive::Transpose {
@@ -14,7 +13,6 @@ fn heads() -> Vec<Primitive> {
     ]
 }
 
-/// A chain and its inverse simplify to nothing: a round trip reads its root as is.
 #[test]
 fn a_round_trip_simplifies_to_nothing() {
     let t = TensorType::new(DType::BF16, &[2, 5, 32, 128]);
@@ -26,7 +24,6 @@ fn a_round_trip_simplifies_to_nothing() {
     assert!(simplified(&t, &[heads(), back].concat()).is_empty());
 }
 
-/// Adjacent reshapes merge into the last; adjacent transposes compose; a reshape to the same shape drops.
 #[test]
 fn steps_merge_and_compose() {
     let t = TensorType::new(DType::F32, &[4, 6]);

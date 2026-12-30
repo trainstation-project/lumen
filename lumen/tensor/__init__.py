@@ -1,6 +1,3 @@
-"""Python tensor API: dtype names, tensor factories (traced as prims inside ``lumen.compile``), numpy/DLPack interop
-and the methods of axis names."""
-
 import builtins
 
 from lumen.tensor import dlpack
@@ -74,7 +71,6 @@ default_dtype = float32
 
 
 def _prims():
-    """`lumen.prims` while a function is being traced, else None."""
     from lumen.graph.tracing import prims, tracer
 
     return prims if tracer._tracing.current_trace() is not None else None
@@ -126,7 +122,6 @@ def arange(n, dtype=None, device=None):
     return Tensor.arange(n, dtype, device)
 
 
-# Dtypes numpy reads through the ``ml_dtypes`` package, converted element by element.
 _ML_DTYPES = ("int2", "int4", "uint2", "uint4", "float8_e4m3fn", "float8_e5m2", "float8_e4m3b11fnuz")
 
 
@@ -169,7 +164,6 @@ def from_numpy(a):
 
 
 def _tensor__array__(self, dtype=None, copy=None):
-    """numpy's ``__array__`` protocol for ``Tensor``, casting to ``dtype`` when given."""
     arr = to_numpy(self)
     if dtype is not None:
         arr = arr.astype(dtype, copy=False)
@@ -248,10 +242,7 @@ def _mesh_of(self):
 
 
 def _traced_only(name):
-    """A method that runs only on traced tensors, inside ``lumen.compile`` (it records collectives)."""
-
     def method(self, *args, **kwargs):
-        """Raises: the method records collectives, which run inside ``lumen.compile``."""
         from lumen.graph.tracing import tracer
 
         tracer._lift(self)
@@ -261,7 +252,6 @@ def _traced_only(name):
     return method
 
 
-# Attach numpy and DLPack protocols, and the methods of names and placements, to the native Tensor class.
 try:
     Tensor.__array__ = _tensor__array__
     Tensor.__dlpack__ = dlpack.__dlpack__

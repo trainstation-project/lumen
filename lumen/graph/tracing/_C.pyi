@@ -35,16 +35,13 @@ def bind(name: str, *operands: Any, **params: Any) -> Any:
     collectives its strategy needs, and its result is placed (``sharding``)."""
 
 
-def add(x: Any, y: Any) -> Any:
-    """Elementwise ``x + y``."""
+def add(x: Any, y: Any) -> Any: ...
 
 
-def sub(x: Any, y: Any) -> Any:
-    """Elementwise ``x - y``."""
+def sub(x: Any, y: Any) -> Any: ...
 
 
-def mul(x: Any, y: Any) -> Any:
-    """Elementwise ``x * y``."""
+def mul(x: Any, y: Any) -> Any: ...
 
 
 def div(x: Any, y: Any) -> Any:
@@ -55,36 +52,28 @@ def max(x: Any, y: Any) -> Any:
     """Elementwise maximum, propagating NaN."""
 
 
-def eq(x: Any, y: Any) -> Any:
-    """Elementwise ``x == y`` as bool."""
+def eq(x: Any, y: Any) -> Any: ...
 
 
-def lt(x: Any, y: Any) -> Any:
-    """Elementwise ``x < y`` as bool."""
+def lt(x: Any, y: Any) -> Any: ...
 
 
-def neg(x: Any) -> Any:
-    """Elementwise ``-x``."""
+def neg(x: Any) -> Any: ...
 
 
-def exp(x: Any) -> Any:
-    """Elementwise ``e**x``."""
+def exp(x: Any) -> Any: ...
 
 
-def log(x: Any) -> Any:
-    """Elementwise natural logarithm."""
+def log(x: Any) -> Any: ...
 
 
-def sqrt(x: Any) -> Any:
-    """Elementwise square root."""
+def sqrt(x: Any) -> Any: ...
 
 
-def tanh(x: Any) -> Any:
-    """Elementwise hyperbolic tangent."""
+def tanh(x: Any) -> Any: ...
 
 
-def logistic(x: Any) -> Any:
-    """Elementwise sigmoid ``1 / (1 + e**-x)``."""
+def logistic(x: Any) -> Any: ...
 
 
 def cast(x: Any, new_dtype: Any) -> Any:
@@ -277,60 +266,46 @@ def iota(dtype: Any, shape: Any, dimension: Any) -> Any:
     """The index along ``dimension`` (``lax.broadcasted_iota``)."""
 
 
-def sin(x: Any) -> Any:
-    """Elementwise sine."""
+def sin(x: Any) -> Any: ...
 
 
-def cos(x: Any) -> Any:
-    """Elementwise cosine."""
+def cos(x: Any) -> Any: ...
 
 
-def tan(x: Any) -> Any:
-    """Elementwise tangent."""
+def tan(x: Any) -> Any: ...
 
 
-def asin(x: Any) -> Any:
-    """Elementwise arcsine."""
+def asin(x: Any) -> Any: ...
 
 
-def acos(x: Any) -> Any:
-    """Elementwise arccosine."""
+def acos(x: Any) -> Any: ...
 
 
-def atan(x: Any) -> Any:
-    """Elementwise arctangent."""
+def atan(x: Any) -> Any: ...
 
 
-def sinh(x: Any) -> Any:
-    """Elementwise hyperbolic sine."""
+def sinh(x: Any) -> Any: ...
 
 
-def cosh(x: Any) -> Any:
-    """Elementwise hyperbolic cosine."""
+def cosh(x: Any) -> Any: ...
 
 
-def asinh(x: Any) -> Any:
-    """Elementwise inverse hyperbolic sine."""
+def asinh(x: Any) -> Any: ...
 
 
-def acosh(x: Any) -> Any:
-    """Elementwise inverse hyperbolic cosine."""
+def acosh(x: Any) -> Any: ...
 
 
-def atanh(x: Any) -> Any:
-    """Elementwise inverse hyperbolic tangent."""
+def atanh(x: Any) -> Any: ...
 
 
-def floor(x: Any) -> Any:
-    """Elementwise round toward negative infinity."""
+def floor(x: Any) -> Any: ...
 
 
-def ceil(x: Any) -> Any:
-    """Elementwise round toward positive infinity."""
+def ceil(x: Any) -> Any: ...
 
 
-def round(x: Any) -> Any:
-    """Elementwise round to nearest integer value."""
+def round(x: Any) -> Any: ...
 
 
 def log1p(x: Any) -> Any:
@@ -341,32 +316,25 @@ def expm1(x: Any) -> Any:
     """Elementwise ``e**x - 1``, accurate near zero."""
 
 
-def exp2(x: Any) -> Any:
-    """Elementwise ``2**x``."""
+def exp2(x: Any) -> Any: ...
 
 
-def log2(x: Any) -> Any:
-    """Elementwise base-2 logarithm."""
+def log2(x: Any) -> Any: ...
 
 
-def rsqrt(x: Any) -> Any:
-    """Elementwise ``1 / sqrt(x)``."""
+def rsqrt(x: Any) -> Any: ...
 
 
-def cbrt(x: Any) -> Any:
-    """Elementwise cube root."""
+def cbrt(x: Any) -> Any: ...
 
 
-def erf_inv(x: Any) -> Any:
-    """Elementwise inverse error function."""
+def erf_inv(x: Any) -> Any: ...
 
 
-def is_finite(x: Any) -> Any:
-    """Elementwise bool: neither infinite nor NaN."""
+def is_finite(x: Any) -> Any: ...
 
 
-def abs(x: Any) -> Any:
-    """Elementwise absolute value."""
+def abs(x: Any) -> Any: ...
 
 
 def sign(x: Any) -> Any:
@@ -377,16 +345,13 @@ def not_(x: Any) -> Any:
     """Elementwise logical not for bool, bitwise not for integers."""
 
 
-def population_count(x: Any) -> Any:
-    """Elementwise number of set bits."""
+def population_count(x: Any) -> Any: ...
 
 
-def clz(x: Any) -> Any:
-    """Elementwise number of leading zero bits."""
+def clz(x: Any) -> Any: ...
 
 
-def pow(x: Any, y: Any) -> Any:
-    """Elementwise ``x**y``."""
+def pow(x: Any, y: Any) -> Any: ...
 
 
 def rem(x: Any, y: Any) -> Any:
@@ -409,8 +374,7 @@ def xor(x: Any, y: Any) -> Any:
     """Elementwise logical xor for bool, bitwise xor for integers."""
 
 
-def shift_left(x: Any, y: Any) -> Any:
-    """Elementwise ``x << y``."""
+def shift_left(x: Any, y: Any) -> Any: ...
 
 
 def shift_right_logical(x: Any, y: Any) -> Any:
@@ -457,12 +421,10 @@ def enter(
     """Opens a trace into ``graph`` (innermost from now on) and pushes its tape; returns it."""
 
 
-def exit() -> None:
-    """Closes the innermost trace and pops its tape."""
+def exit() -> None: ...
 
 
-def current_trace() -> Trace | None:
-    """The innermost open trace, None outside one."""
+def current_trace() -> Trace | None: ...
 
 
 def current_graph() -> Any:
@@ -482,8 +444,7 @@ def push_tape(tape: list) -> None:
     """Opens ``tape``: each node traced from now on is appended to it, ``(name, inputs, params, var)``."""
 
 
-def pop_tape() -> None:
-    """Closes the innermost tape."""
+def pop_tape() -> None: ...
 
 
 def swap_tapes(tapes: list[list]) -> tuple[list, ...]:
@@ -536,8 +497,7 @@ class TracedTensor:
         """Raises: a traced value has no data to branch on."""
 
     @property
-    def ndim(self) -> Any:
-        """Number of dimensions."""
+    def ndim(self) -> Any: ...
 
     def dim(self) -> Any:
         """Number of dimensions (torch's ``dim()``)."""
@@ -585,8 +545,7 @@ class TracedTensor:
         """It placed by ``placements`` instead (over its own mesh: ``device_mesh``, if given, must be it),
         through the collectives that takes (DTensor's ``redistribute``)."""
 
-    def numel(self) -> Any:
-        """Number of elements."""
+    def numel(self) -> Any: ...
 
     def __len__(self) -> Any:
         """Size of the first dimension; raises for a 0-d tensor."""
@@ -621,8 +580,7 @@ class TracedTensor:
     def __rtruediv__(self, other: Any) -> Any:
         """``other / self`` (float division)."""
 
-    def __neg__(self) -> Any:
-        """Elementwise negation."""
+    def __neg__(self) -> Any: ...
 
     def __and__(self, other: Any) -> Any: ...
 
@@ -652,17 +610,14 @@ class TracedTensor:
 
     def __rfloordiv__(self, other: Any) -> Any: ...
 
-    def __pow__(self, other: Any) -> Any:
-        """``self ** other``."""
+    def __pow__(self, other: Any) -> Any: ...
 
-    def __rpow__(self, other: Any) -> Any:
-        """``other ** self``."""
+    def __rpow__(self, other: Any) -> Any: ...
 
     def __invert__(self) -> Any:
         """Logical not for bools, bitwise not for integers."""
 
-    def __abs__(self) -> Any:
-        """Elementwise absolute value."""
+    def __abs__(self) -> Any: ...
 
     def copy_(self, value: Any) -> Any:
         """Assign ``value`` (of its type) to it, in place (torch's ``copy_``):
@@ -689,35 +644,26 @@ class TracedTensor:
     def div_(self, other: Any) -> Any:
         """In-place ``self /= other``."""
 
-    def neg_(self) -> Any:
-        """In-place negation."""
+    def neg_(self) -> Any: ...
 
-    def exp_(self) -> Any:
-        """In-place ``exp`` of a float tensor."""
+    def exp_(self) -> Any: ...
 
-    def log_(self) -> Any:
-        """In-place natural log of a float tensor."""
+    def log_(self) -> Any: ...
 
-    def sqrt_(self) -> Any:
-        """In-place square root of a float tensor."""
+    def sqrt_(self) -> Any: ...
 
-    def tanh_(self) -> Any:
-        """In-place ``tanh`` of a float tensor."""
+    def tanh_(self) -> Any: ...
 
-    def sigmoid_(self) -> Any:
-        """In-place logistic sigmoid of a float tensor."""
+    def sigmoid_(self) -> Any: ...
 
-    def relu_(self) -> Any:
-        """In-place ``max(self, 0)``."""
+    def relu_(self) -> Any: ...
 
     def clamp_(self, min: Any = None, max: Any = None) -> Any:
         """In-place clamp to ``[min, max]``; either bound may be None but not both."""
 
-    def clamp_min_(self, min: Any) -> Any:
-        """In-place lower clamp."""
+    def clamp_min_(self, min: Any) -> Any: ...
 
-    def clamp_max_(self, max: Any) -> Any:
-        """In-place upper clamp."""
+    def clamp_max_(self, max: Any) -> Any: ...
 
     def uniform_(self, from_: Any = 0.0, to: Any = 1.0) -> Any:
         """Fill it with uniform random numbers in ``[from_, to)``
@@ -725,8 +671,7 @@ class TracedTensor:
         generator (``lumen.random``): a weight so filled inside a compiled
         function is written back after the call (an initialization)."""
 
-    def zero_(self) -> Any:
-        """Fill it with zeros (False for bool)."""
+    def zero_(self) -> Any: ...
 
     def fill_(self, value: Any) -> Any:
         """Fill it with the 0-d ``value``, a scalar or tensor of its dtype."""
@@ -734,17 +679,13 @@ class TracedTensor:
     def masked_fill_(self, mask: Any, value: Any) -> Any:
         """``value`` where ``mask`` (a bool tensor broadcast to it)."""
 
-    def __iadd__(self, other: Any) -> Any:
-        """``self += other``, in place."""
+    def __iadd__(self, other: Any) -> Any: ...
 
-    def __isub__(self, other: Any) -> Any:
-        """``self -= other``, in place."""
+    def __isub__(self, other: Any) -> Any: ...
 
-    def __imul__(self, other: Any) -> Any:
-        """``self *= other``, in place."""
+    def __imul__(self, other: Any) -> Any: ...
 
-    def __itruediv__(self, other: Any) -> Any:
-        """``self /= other``, in place."""
+    def __itruediv__(self, other: Any) -> Any: ...
 
     def __setitem__(self, key: Any, value: Any) -> Any:
         """``x[key] = value``: the indexed view of it assigned ``value`` (a
@@ -778,35 +719,26 @@ class TracedTensor:
         the CPU (reading it and a device value in one op raises); returned,
         it is a CPU tensor."""
 
-    def type_as(self, other: Any) -> Any:
-        """It cast to ``other``'s dtype."""
+    def type_as(self, other: Any) -> Any: ...
 
-    def float(self) -> Any:
-        """It cast to float32."""
+    def float(self) -> Any: ...
 
-    def double(self) -> Any:
-        """It cast to float64."""
+    def double(self) -> Any: ...
 
-    def half(self) -> Any:
-        """It cast to float16."""
+    def half(self) -> Any: ...
 
-    def bfloat16(self) -> Any:
-        """It cast to bfloat16."""
+    def bfloat16(self) -> Any: ...
 
-    def int(self) -> Any:
-        """It cast to int32."""
+    def int(self) -> Any: ...
 
-    def long(self) -> Any:
-        """It cast to int64."""
+    def long(self) -> Any: ...
 
-    def bool(self) -> Any:
-        """It cast to bool."""
+    def bool(self) -> Any: ...
 
     def reshape(self, *shape: Any) -> Any:
         """It reshaped to ``shape`` (one ``-1`` inferred), a view of it when torch's strides allow one."""
 
-    def view(self, *shape: Any) -> Any:
-        """Same as ``reshape``."""
+    def view(self, *shape: Any) -> Any: ...
 
     def flatten(self, start_dim: AxisType | Sequence[str] = 0, end_dim: AxisType = -1) -> Any:
         """Dimensions ``start_dim..=end_dim`` (positions or names) merged
@@ -826,8 +758,7 @@ class TracedTensor:
         ``(name, size)`` pairs or a dict (``x.unflatten("embed", {"heads":
         8, "head": -1})``), name the new axes; the others keep theirs."""
 
-    def unsqueeze(self, dim: int) -> Any:
-        """A size-1 dimension inserted at ``dim``."""
+    def unsqueeze(self, dim: int) -> Any: ...
 
     def squeeze(self, dim: Axes | None = None) -> Any:
         """Size-1 dimensions removed: those in ``dim`` (positions or names), or all if None."""
@@ -842,17 +773,14 @@ class TracedTensor:
         """The transpose of a 2-d tensor; a 0-d or 1-d one as it is."""
 
     @property
-    def mT(self) -> Any:
-        """Its last two dimensions swapped."""
+    def mT(self) -> Any: ...
 
     def expand(self, *sizes: Any) -> Any:
         """It broadcast to ``sizes`` (``-1`` keeps a dimension), adding leading dimensions as needed."""
 
-    def expand_as(self, other: Any) -> Any:
-        """It broadcast to ``other``'s shape."""
+    def expand_as(self, other: Any) -> Any: ...
 
-    def broadcast_to(self, shape: Any) -> Any:
-        """It broadcast to ``shape``."""
+    def broadcast_to(self, shape: Any) -> Any: ...
 
     def _slice(self, starts: Any, limits: Any) -> Any:
         """A view of the static block ``[starts, limits)``; itself if that is the whole tensor."""
@@ -886,8 +814,7 @@ class TracedTensor:
         ``ceil(size / chunks)`` elements, the last possibly smaller)."""
 
 
-def _is_float(dtype: Any) -> Any:
-    """Whether ``dtype`` names a floating-point dtype."""
+def _is_float(dtype: Any) -> Any: ...
 
 
 def _accum_dtype(dtype: Any) -> Any:
@@ -948,8 +875,7 @@ def _min(x: Any, y: Any) -> Any:
     """Elementwise minimum; floats as ``-max(-x, -y)`` to keep ``max``'s NaN handling."""
 
 
-def _le(x: Any, y: Any) -> Any:
-    """Elementwise ``x <= y``."""
+def _le(x: Any, y: Any) -> Any: ...
 
 
 def _gt(x: Any, y: Any) -> Any:
@@ -960,8 +886,7 @@ def _ge(x: Any, y: Any) -> Any:
     """Elementwise ``x >= y``, traced as ``y <= x``."""
 
 
-def _ne(x: Any, y: Any) -> Any:
-    """Elementwise ``x != y``, as ``(x == y) == False``."""
+def _ne(x: Any, y: Any) -> Any: ...
 
 
 def _true_div(x: Any, y: Any) -> Any:
@@ -1108,11 +1033,9 @@ class _Host:
     the device graph, on the scalars' inputs there: device ops read those
     copies, computed inside the graph, and nothing is hoisted."""
 
-    def __init__(self, device_graph: Any, device: Any) -> Any:
-        """A host trace feeding ``device_graph`` on ``device``."""
+    def __init__(self, device_graph: Any, device: Any) -> Any: ...
 
-    def owns(self, x: Any) -> Any:
-        """Whether ``x`` is a value of the host graph."""
+    def owns(self, x: Any) -> Any: ...
 
     def precreate(self, var: Any, dtype: Any, shape: Any) -> Any:
         """The device input for host value ``var``, created now."""

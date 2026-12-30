@@ -1,8 +1,7 @@
 use crate::graph::{Graph, Primitive, Var};
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
-/// For each value, the value it round-trips (`x` for `cast(cast(x, b), a)` with `x` of dtype `a`, both
-/// casts between float dtypes), and whether the trip goes through a narrower dtype.
+/// Maps `cast(cast(x, b), a)` (float, `a != b`) to `(x, b narrower than a)`.
 fn round_trips(graph: &Graph) -> Vec<Option<(Var, bool)>> {
     let nodes = graph.nodes();
     let mut producer = vec![None; graph.types.len()];
@@ -59,8 +58,7 @@ impl<M: Module> CompilerPass<M> for PreservePrecision {
             map[v] = out.input(graph.type_of(v).clone());
         }
 
-        // What a reader reads for `v`: the round-tripped value, unless it computes a gradient and the trip
-        // is through a narrower dtype (the activation saved for it).
+        // Backward readers keep narrower round-trips (saved activations).
         let read = |v: Var, backward: bool| match trips[v] {
             Some((_, narrower)) if backward && narrower => v,
             Some((x, _)) => x,

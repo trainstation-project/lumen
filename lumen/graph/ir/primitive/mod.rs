@@ -12,14 +12,10 @@ pub use ops::{BinaryOp, Reduction, UnaryOp};
 use super::{Graph, TensorType};
 use crate::{DType, Scalar};
 
-/// Joins the names of ops fused into one kernel in labels.
 pub const FUSION_SEPARATOR: &str = " → ";
-/// Name prefix of fusions run on the Apple Neural Engine through Core ML.
 pub const NEURAL_ENGINE: &str = "coreml_";
-/// Name of the fusion that groups a run of dynamic update slices.
 pub const UPDATES: &str = "dynamic_update_slices";
 
-/// An op a graph node applies, with its static parameters.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Primitive {
     Add,
@@ -29,22 +25,18 @@ pub enum Primitive {
     Max,
     Eq,
     Lt,
-    /// Elementwise negation.
     Neg,
     Exp,
     Log,
     Sqrt,
     Tanh,
     Logistic,
-    /// Converts to `new_dtype`.
     Cast {
         new_dtype: DType,
     },
     Unary(UnaryOp),
     Binary(BinaryOp),
-    /// Picks the second operand where the bool first one is true, else the third.
     Select,
-    /// Sums over `axes` (removed from the shape), accumulating and outputting `accum_dtype`.
     ReduceSum {
         axes: Vec<usize>,
         accum_dtype: DType,
@@ -52,89 +44,71 @@ pub enum Primitive {
     ReduceMax {
         axes: Vec<usize>,
     },
-    /// Running sum along `axis`, from the end when `reverse`.
     Cumsum {
         axis: usize,
         reverse: bool,
         accum_dtype: DType,
     },
-    /// Generalized matmul: batch dims first, then lhs free dims, then rhs free dims. Its result is
-    /// `accum_dtype`; a narrower result is a `cast` after it.
     DotGeneral {
         lhs_contracting: Vec<usize>,
         rhs_contracting: Vec<usize>,
         lhs_batch: Vec<usize>,
         rhs_batch: Vec<usize>,
         accum_dtype: DType,
-        /// Compiler-internal: the dtype each element is rounded to once, `accum_dtype` as traced. Only the
-        /// device pipelines' late fold of a narrowing `cast` into the dot (simplify) sets an operand's.
+        /// Defaults to `accum_dtype`; simplify folds a trailing narrowing cast into this.
         output_dtype: DType,
     },
-    /// Returns its operand once the device has finished all work queued before it: the host blocks.
+    /// Blocks the host until prior device work finishes.
     HostWait,
-    /// Returns its operand once the asynchronous work producing it (a collective) has finished: the device's
-    /// compute waits for it, the host doesn't.
+    /// Orders device compute after async work producing the operand, without blocking the host.
     DeviceWait,
-    /// Combines the operand across the processes `ranks` with `op`; each gets the result.
     AllReduce {
         op: Reduction,
         ranks: Vec<usize>,
     },
-    /// Stacks every process in `ranks`'s operand along a new leading axis, in `ranks`' order.
     AllGather {
         ranks: Vec<usize>,
     },
-    /// Combines the operand across `ranks` with `op` and gives the process at position `r` of `ranks` row `r`
-    /// of the leading axis, which has one row per process.
     ReduceScatter {
         op: Reduction,
         ranks: Vec<usize>,
     },
-    /// Exchanges rows of the leading axis (one per process in `ranks`): the process at position `r` gets, as
-    /// row `j`, row `r` of the process at position `j`.
+    /// Exchanges leading-axis rows across `ranks`: rank `r` gets row `r` from rank `j` as row `j`.
     AllToAll {
         ranks: Vec<usize>,
     },
-    /// Gives every process in `ranks` the operand of process `root`.
     Broadcast {
         root: usize,
         ranks: Vec<usize>,
     },
-    /// Combines the operand across `ranks` with `op` into process `root`'s result; the others' are zeros.
+    /// Non-root ranks receive zeros.
     Reduce {
         op: Reduction,
         root: usize,
         ranks: Vec<usize>,
     },
-    /// Stacks every process in `ranks`'s operand along a new leading axis, in `ranks`' order, into process
-    /// `root`'s result; the others' are zeros.
+    /// Non-root ranks receive zeros.
     GatherTo {
         root: usize,
         ranks: Vec<usize>,
     },
-    /// Gives the process at position `r` of `ranks` row `r` of process `root`'s operand, whose leading axis
-    /// has one row per process (the other processes' operands are not read).
+    /// Non-root operands are ignored.
     ScatterFrom {
         root: usize,
         ranks: Vec<usize>,
     },
-    /// Sends the operand to process `peer` of the group `ranks`; the result is an empty token, which the
-    /// trace keeps as an output so the send runs.
+    /// Returns an empty token kept as a trace output so the send runs.
     Send {
         peer: usize,
         ranks: Vec<usize>,
     },
-    /// Receives a `dtype` tensor of `shape` from process `peer` of the group `ranks` (which sends it with
-    /// `Send`); takes no operand.
     Recv {
         peer: usize,
         ranks: Vec<usize>,
         dtype: DType,
         shape: Vec<usize>,
     },
-    /// Copies a device value to the host.
     ToHost,
-    /// Copies a host value to the device.
     ToDevice,
     Reshape {
         new_sizes: Vec<usize>,
@@ -146,68 +120,57 @@ pub enum Primitive {
     Transpose {
         permutation: Vec<usize>,
     },
-    /// Swaps each last-axis element `j` with its partner `j ^ distance` (`distance` a power of two, the last axis a
-    /// multiple of `2 * distance`): with `distance` 1 each adjacent pair (an interleaved rotary embedding's), with `d / 2`
-    /// the two halves of each `d` elements (a rotate-half rotary embedding's). A kernel holding both partners in
-    /// registers swaps them in place.
+    /// Swaps each last-axis element `j` with `j ^ distance` (`distance` power of two, last dim multiple of `2 * distance`).
     SwapPairs {
         distance: usize,
     },
-    /// Static slice `[start, limit)` per dimension; `view` aliases the input's buffer.
+    /// `view` aliases the input's buffer.
     Slice {
         start_indices: Vec<usize>,
         limit_indices: Vec<usize>,
         view: bool,
     },
-    /// Slice of `slice_sizes` starting at runtime scalar indices, one operand per dimension.
     DynamicSlice {
         slice_sizes: Vec<usize>,
     },
-    /// Writes the update operand into the first at runtime scalar start indices.
     DynamicUpdateSlice,
-    /// Takes entries of the first operand at the integer indices along `axis`.
     Gather {
         axis: usize,
     },
-    /// Takes entries along `axis` with an index tensor of the operand's rank.
     TakeAlongAxis {
         axis: usize,
     },
-    /// Adds updates into the first operand at the indices along `axis`.
     ScatterAdd {
         axis: usize,
     },
-    /// Joins operands along `dimension`; `in_place` has producers write straight into its buffer.
+    /// `in_place` has producers write straight into the output buffer.
     Concatenate {
         dimension: usize,
         in_place: bool,
     },
-    /// A constant tensor of `fill_value`.
     Full {
         shape: Vec<usize>,
         fill_value: Scalar,
         dtype: DType,
     },
-    /// Index along `dimension`, broadcast over `shape`.
     Iota {
         dtype: DType,
         shape: Vec<usize>,
         dimension: usize,
     },
-    /// Counter-based `u32` random bits from a `(seed, start)` pair of `u64` scalars, shifted by `offset`.
     RandomBits {
         shape: Vec<usize>,
         offset: u64,
     },
-    /// Per-row log-sum-exp and target logit of `h · wᵀ` without storing the logits: `f32 [2, B]`.
+    /// Returns `[logsumexp, target_logit]` per row as `f32 [2, B]`.
     LinearCrossEntropy,
-    /// A subgraph `body` run as one kernel; its value is the body's first output.
+    /// Its value is `body`'s first output.
     Fusion {
         name: String,
         label: &'static str,
         body: Graph,
     },
-    /// The fusion's `index`-th extra output (1-based; the fusion's own value is output 0).
+    /// 1-based extra output (output 0 is the fusion's own value).
     FusionOutput {
         index: usize,
         ty: TensorType,

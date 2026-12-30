@@ -1,9 +1,5 @@
-//! Finding (or compiling) the plan for a call's arguments, and its inputs.
-
 use super::*;
 
-/// The plan for `args` (`walked`: their `_walk`, when the caller has it) and its inputs: the graph, the plan, its
-/// workspace, what `fn` returns, and the plan's inputs.
 pub(super) fn prepare<'py>(
     c: &Bound<'py, Compiled>,
     args: &[Any<'py>],
@@ -34,7 +30,7 @@ pub(super) fn prepare<'py>(
     );
     let seen = get(c, "_seen")?;
 
-    // An int or bool seen with two values across calls is made runtime instead of recompiling per value.
+    // An int or bool seen with two values becomes runtime.
     let mut flags = Vec::new();
 
     for s in slots.try_iter()? {
@@ -245,8 +241,7 @@ pub(super) fn prepare<'py>(
     }
 
     let params = positions_of(&layout, &["weight"])?;
-    // Under CUDA graphs, runtime scalars are device inputs the kernels read; TPU kernels read every input from device
-    // memory too.
+    // CUDA graphs and TPU read runtime scalars from device memory.
     let by_value = !graphed(&target)? && device_type(&target)?.as_deref() != Some("tpu");
 
     let scalars = match by_value {
@@ -268,8 +263,7 @@ pub(super) fn prepare<'py>(
     let resolved = get(c, "_resolved")?;
     let logical = PyList::new(py, logical)?;
 
-    // The plan's inputs for this call, or None if a packed weight block cannot be read in place. A plan's placed
-    // weights and packed blocks are kept (`_resolved`) and reused while a call passes the same weights.
+    // Returns None if a packed weight block cannot be filled in place.
     let inputs_for = |plan: &Any<'py>| -> PyResult<Option<Bound<'py, PyList>>> {
         if let Some(r) = resolved.cast::<PyDict>()?.get_item(id(plan)?)?
             && r.get_item(0)?.is(plan)
@@ -332,7 +326,7 @@ pub(super) fn prepare<'py>(
             inputs.append(b)?;
         }
 
-        // The weights are kept too, so no other tensor can take their ids.
+        // Keep weights alive so no other tensor can reuse their ids.
         resolved.set_item(
             id(plan)?,
             (
@@ -379,7 +373,7 @@ pub(super) fn prepare<'py>(
     entries.append((&plan, &workspace))?;
     let mut inputs = inputs_for(&plan)?;
 
-    // Weights that cannot be packed in place get a plan without packing.
+    // Weights that cannot be packed in place fall back to an unpacked plan.
     if inputs.is_none() {
         let kwargs = PyDict::new(py);
         kwargs.set_item("donate_into", &donate)?;

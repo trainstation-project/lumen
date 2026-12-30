@@ -1,18 +1,5 @@
-"""lumen's Ampere attention backward (FlashAttention-2): dQ, dK and dV of O = softmax(scores(Q K^T)) V from O, dO and
-each query row's log-sum-exp, with warp-level tensor-core MMA (mma.sync), ldmatrix and cp.async.
-
-Ported from FlashAttention's CuTe DSL SM80 backward (https://github.com/Dao-AILab/flash-attention, commit f63c472c,
-BSD-3-Clause), the same three kernels: `FlashAttentionBackwardPreprocess` (`flash_bwd_preprocess.py`: dPsum = rowsum(dO
-* O), the LSE in log2 units and a zeroed float32 dQ accumulator, each padded to whole query tiles),
-`FlashAttentionBackwardSm80` (`flash_bwd.py`: one CTA per K/V block of a head computes its dK and dV over the query
-blocks that see it and adds each block's dQ atomically into the accumulator, in register order) and the SM80 path of
-`FlashAttentionBackwardPostprocess` (`flash_bwd_postprocess.py`: the accumulator, scaled, into dQ). The main kernel
-runs with the SM120 config FlashAttention runs it with (64 x 64 tiles, 4 warps) unless given another. lumen's traced
-score ops are applied to the scores (their scale `ds_scale` scales dK and dQ, as FlashAttention's softmax scale does)
-and the causal diagonal may be shifted; tiles of rows past the sequences are zeroed in shared memory once, so a P of 0
-there can't meet uninitialized NaNs. Dropped: grouped-query heads, score mods, local windows, variable lengths,
-deterministic mode, swapped-operand MMAs, PDL and the tile scheduler.
-"""
+"""Ported from FlashAttention's CuTe DSL SM80 backward (https://github.com/Dao-AILab/flash-attention, commit f63c472c,
+BSD-3-Clause)."""
 
 import math
 from functools import partial
@@ -33,20 +20,15 @@ from lumen.kernels.cuda import copy_utils, layout_utils
 
 @dsl_user_op
 def atomic_add_fp32(a: Float32, gmem_ptr: cute.Pointer, *, loc=None, ip=None) -> None:
-    """Adds `a` to the float32 at `gmem_ptr` atomically."""
     nvvm.atomicrmw(op=nvvm.AtomicOpKind.FADD, ptr=gmem_ptr.llvm_ptr, a=Float32(a).ir_value(loc=loc, ip=ip))
 
 
 @dsl_user_op
 def elem_pointer(x: cute.Tensor, coord: cute.Coord, *, loc=None, ip=None) -> cute.Pointer:
-    """The address of element `coord` of `x`."""
     return x.iterator + cute.crd2idx(coord, x.layout, loc=loc, ip=ip)
 
 
 class AmpereAttentionBackward:
-    """The FlashAttention-2 backward on SM80: one CTA per `tile_n` keys of a head, streaming query blocks through
-    shared memory (Q and dO `stages_q` and `stages_do` deep) and adding each block's dQ into a float32 dQ."""
-
     def __init__(
         self,
         dtype: type[cutlass.Numeric],
@@ -65,13 +47,6 @@ class AmpereAttentionBackward:
         atom_layout_n_dkv: int | None = None,
         atom_layout_m_dq: int | None = None,
     ):
-        """The backward for float16 or bfloat16 `dtype` Q, K, V, dO, dK and dV with `head_dim` (Q and K) and
-        `head_dim_v` (V, default `head_dim`), multiples of 8, causal or not (key `k` seen by query `q` when `k <= q +
-        causal_shift`, by default `seqlen_k - seqlen_q`), the traced score ops `scores` (as the forward's: `("round",
-        dtype)` or `("mul", c, dtype)`) with `ds_scale` their scale (dK and dQ scale by it). Each CTA of `num_threads`
-        threads takes `tile_n` keys and `tile_m` queries at a time; the warps are laid out `atom_layout_*` along the
-        rows of S and dP, of dK and dV, and of dQ; Q and dO run `stages_q` and `stages_do` deep. A config left out is
-        FlashAttention-2's for the head dim (`default_config`)."""
         self.dtype = dtype
         # Head dims padded to a multiple of 32 (FlashAttention's: dQ, dK and dV accumulate in 32-wide register
         # layouts).
@@ -111,12 +86,7 @@ class AmpereAttentionBackward:
 
     @staticmethod
     def default_config(head_dim: int) -> dict:
-        """FlashAttention-2's SM80 backward config for padded head dim `head_dim` (a multiple of 32) on a GPU of 144
-        KB or more of shared memory (`run_mha_bwd_hdim*` in `csrc/flash_attn/src/flash_bwd_launch_template.h`, its
-        head dims bucketed as there): 8 warps, Q double- and dO single-buffered; 128 x 128 tiles and warp layouts
-        4/4/4 up to head dim 64, 64 x 128 and 2/4/4 up to 96, 64 x 128 and 2/4/2 up to 128, 64 x 64 and 4/2/2 above
-        (4/4/4 where 64 doesn't divide the head dim; Q single-buffered above 192, where two stages don't fit an A100).
-        """
+        """FlashAttention-2's SM80 backward config for padded `head_dim` (>= 144 KB shared memory)."""
         if head_dim <= 64:
             tiles = (128, 128, 4, 4, 4)
         elif head_dim <= 96:
@@ -140,17 +110,12 @@ class AmpereAttentionBackward:
         )
 
     def shift(self, seqlen_q, seqlen_k):
-        """The causal diagonal's shift: key `k` is seen by query `q` when `k <= q + shift`."""
         return self.causal_shift if const_expr(self.causal_shift is not None) else seqlen_k - seqlen_q
 
-    # The forward's score ops and mask, which see the same S tiles.
     apply_scores = AmpereAttentionForward.apply_scores
     apply_mask = AmpereAttentionForward.apply_mask
 
     def _setup_attributes(self):
-        """Sets the shared-memory layouts (Q and dO staged, K, V, P and dS one tile each, the LSE and dPsum a column
-        per stage) and the global-memory tiled copies: cp.async 128-bit loads of Q, K, V, dO, the LSE and dPsum,
-        128-bit stores of dK and dV, and the dQ accumulator's one-float atomics."""
         sQ_layout_atom = smem_layout_atom(self.dtype, self.tile_hdim)
         sV_layout_atom = smem_layout_atom(self.dtype, self.tile_hdimv)
         self.sQ_layout = cute.tile_to_shape(sQ_layout_atom, (self.tile_m, self.tile_hdim, self.stages_q), (0, 1, 2))
@@ -206,12 +171,9 @@ class AmpereAttentionBackward:
         )
 
     def _get_tiled_mma(self):
-        """The m16n8k16 MMAs of S = Q K^T and dP = dO V^T, of dV = P^T dO and dK = dS^T Q, and of dQ = dS K, each with
-        the CTA's warps laid out by its `atom_layout_*`."""
         warps = self.num_threads // 32
 
         def tiled(rows):
-            """The MMA with `rows` warps along M and the rest along N."""
             layout = (rows, warps // rows, 1)
             return cute.make_tiled_mma(
                 warp.MmaF16BF16Op(self.dtype, Float32, (16, 8, 16)),
@@ -222,8 +184,6 @@ class AmpereAttentionBackward:
         return tiled(self.atom_layout_m_sdp), tiled(self.atom_layout_n_dkv), tiled(self.atom_layout_m_dq)
 
     def _get_shared_storage_cls(self):
-        """The CTA's shared memory: K, V, the Q and dO stages (1024-byte aligned), the LSE and delta columns, and P
-        and dS."""
         sK_struct, sV_struct, sQ_struct, sdO_struct = [
             cute.struct.Align[cute.struct.MemRange[self.dtype, cute.cosize(layout)], 1024]
             for layout in (self.sK_layout, self.sV_layout, self.sQ_layout, self.sdO_layout)
@@ -233,8 +193,6 @@ class AmpereAttentionBackward:
 
         @cute.struct
         class SharedStorage:
-            """K, V, the staged Q and dO, the LSE and delta, P and dS."""
-
             sK: sK_struct
             sV: sV_struct
             sQ: sQ_struct
@@ -260,10 +218,6 @@ class AmpereAttentionBackward:
         mdV: cute.Tensor,
         stream: cuda.CUstream,
     ):
-        """Launches the backward on `stream`: Q (batch, seqlen_q, heads, head_dim), K (batch, seqlen_k, heads,
-        head_dim), V (batch, seqlen_k, heads, head_dim_v) and dO (batch, seqlen_q, heads, head_dim_v); the
-        preprocess's float32 LSE (log2) and dPsum (batch, heads, seqlen_q padded to tile_m); it adds into its float32
-        dQ accumulator (batch, heads, padded seqlen_q * head_dim padded to 32) and writes dK and dV (as K and V)."""
         if const_expr(not (mQ.element_type == mK.element_type == mV.element_type == mdO.element_type == self.dtype)):
             raise TypeError("Q, K, V and dO must all be of the kernel's dtype")
 
@@ -335,8 +289,6 @@ class AmpereAttentionBackward:
         tiled_mma_dq: cute.TiledMma,
         SharedStorage: cutlass.Constexpr,
     ):
-        """One CTA: keys `n_block` of one head and batch (the block index), over every query block that sees them:
-        dV += P^T dO, dK += dS^T Q, and dQ += dS K added into the dQ accumulator; then dK and dV are stored."""
         tidx, _, _ = cute.arch.thread_idx()
         n_block, head_idx, batch_idx = cute.arch.block_idx()
         seqlen_q = mQ.shape[1]
@@ -643,14 +595,10 @@ class AmpereAttentionBackward:
         d_head: Int32,
         n_block: Int32,
     ):
-        """One query block `m_block`: S = Q K^T (score ops, mask), P = exp(S - LSE), dP = dO V^T, dS = P (dP - dPsum);
-        dV += P^T dO, dK += dS^T Q, and dQ = dS K added into the dQ accumulator; meanwhile the next Q and dO stages
-        load."""
         stage_q = smem_pipe_read_q if const_expr(self.stages_q > 1) else 0
         stage_do = smem_pipe_read_do if const_expr(self.stages_do > 1) else 0
 
         def load_Q_next():
-            """Starts loading the Q block (and its LSE) `stages_q` - 1 ahead (the next one when single-staged)."""
             m_block_next = m_block + (self.stages_q - 1 if const_expr(self.stages_q > 1) else 1)
 
             if m_block_next < m_block_max:
@@ -659,7 +607,6 @@ class AmpereAttentionBackward:
             cute.arch.cp_async_commit_group()
 
         def load_dO_next():
-            """Starts loading the dO block (and its delta) `stages_do` ahead."""
             if m_block + self.stages_do < m_block_max:
                 load_dO_dPsum(m_block + self.stages_do, smem_pipe_write_do)
 
@@ -752,8 +699,7 @@ class AmpereAttentionBackward:
         cute.arch.barrier()
 
         def dQ_mma(hook_fn):
-            """dQ = dS K for this query block, added into its tile of the dQ accumulator in register order (the
-            postprocess reads it back the same way)."""
+            # Added in register order; the postprocess reads it back in the same order.
             acc_dQ = cute.make_rmem_tensor(
                 mma_params.thr_mma_dq.partition_shape_C((self.tile_m, self.tile_hdim)), Float32
             )
@@ -816,8 +762,6 @@ class AmpereAttentionBackward:
         d_head: Int32,
         d_head_v: Int32,
     ):
-        """Stores the CTA's dK and dV rows (in the input dtype, through shared `sdK` and `sdV` for 16-byte stores),
-        skipping rows past seqlen_k."""
         rdV = cute.make_fragment_like(acc_dV, self.dtype)
         rdV.store(acc_dV.load().to(self.dtype))
         rdK = cute.make_fragment_like(acc_dK, self.dtype)
@@ -883,7 +827,6 @@ class AmpereAttentionBackward:
 
     @cute.jit
     def advance_pipeline(self, pipeline_index, stages: cutlass.Constexpr):
-        """The pipeline stage after `pipeline_index`, wrapping at `stages`."""
         return pipeline_index + 1 if pipeline_index < stages - 1 else 0
 
     @cute.jit
@@ -899,8 +842,6 @@ class AmpereAttentionBackward:
         check_hdim_oob: cutlass.Constexpr,
         is_even: cutlass.Constexpr,
     ):
-        """Starts loading K or V block `block` (`tXgX` into `tXsX`), skipping rows past `seqlen` and columns past
-        `headdim` (left zero)."""
         cX = cute.make_identity_tensor((self.tile_n, tile_hdim))
         tXcX = gmem_thr_copy.partition_S(cX)
         t0XcX = gmem_thr_copy.get_slice(0).partition_S(cX)
@@ -938,8 +879,6 @@ class AmpereAttentionBackward:
         smem_pipe_write: Int32,
         seqlen: Int32,
     ):
-        """Starts loading Q (or dO) block `block` into stage `smem_pipe_write`, skipping rows past `seqlen`, and its
-        rows' LSE (or dPsum) beside it, the whole tile (the preprocess padded them to whole tiles)."""
         stage = smem_pipe_write if const_expr(stages > 1) else 0
 
         for m in cutlass.range_constexpr(cute.size(tXsX.shape[1])):
@@ -959,13 +898,7 @@ class AmpereAttentionBackward:
 
 
 class AmpereAttentionBackwardPreprocess:
-    """FlashAttention's backward preprocess on SM80: per query tile of a head, dPsum = rowsum(dO * O), the LSE in log2
-    units, and its tile of the dQ accumulator zeroed, each padded to whole tiles."""
-
     def __init__(self, dtype: type[cutlass.Numeric], head_dim: int, head_dim_v: int, tile_m: int, num_threads: int):
-        """The preprocess for float16 or bfloat16 `dtype` O and dO of head dim `head_dim_v`, and a dQ accumulator of
-        `head_dim` (both padded to 32, as the main kernel's), `tile_m` query rows (the main kernel's) a CTA of
-        `num_threads` (at least `tile_m`) threads."""
         self.dtype = dtype
         self.tile_m = tile_m
         self.tile_hdim = int(math.ceil(head_dim / 32) * 32)
@@ -975,8 +908,6 @@ class AmpereAttentionBackwardPreprocess:
         assert num_threads >= tile_m, "a thread a row of the LSE"
 
     def _setup_attributes(self):
-        """The O and dO loads (128-bit vectors, a power of 2 threads a row so the row sums stay in a warp) and the dQ
-        accumulator's 128-bit zeroing stores."""
         gmem_k_block_size = (
             128
             if self.tile_hdimv % 128 == 0
@@ -1002,9 +933,6 @@ class AmpereAttentionBackwardPreprocess:
         mdQaccum: cute.Tensor,
         stream: cuda.CUstream,
     ):
-        """Launches the preprocess on `stream`: O and dO (batch, seqlen_q, heads, head_dim_v), the forward's float32
-        LSE (batch, heads, seqlen_q); writes float32 dPsum and LSE log2 (batch, heads, seqlen_q padded to tile_m) and
-        zeroes the float32 dQ accumulator (batch, heads, padded seqlen_q * padded head_dim)."""
         self._setup_attributes()
         grid_dim = (cute.ceil_div(cute.size(mO.shape[1]), self.tile_m), cute.size(mO.shape[2]), cute.size(mO.shape[0]))
         self.kernel(
@@ -1023,8 +951,6 @@ class AmpereAttentionBackwardPreprocess:
         gmem_tiled_copy_O: cute.TiledCopy,
         gmem_tiled_copy_dQaccum: cute.TiledCopy,
     ):
-        """One CTA: query tile `m_block` of one head and batch: its rows' dPsum (0 past the queries), LSE log2 (+inf
-        past the queries, 0 for a row that sees no key, so P is 0) and dQ accumulator tile (0)."""
         tidx, _, _ = cute.arch.thread_idx()
         m_block, head_idx, batch_idx = cute.arch.block_idx()
         seqlen_q = mO.shape[1]
@@ -1102,7 +1028,6 @@ class AmpereAttentionBackwardPreprocess:
 
 @cute.jit
 def warp_reduce_width(val: Float32, width: cutlass.Constexpr[int]) -> Float32:
-    """The sum of `val` over each aligned group of `width` lanes (a butterfly), every lane getting it."""
     for i in cutlass.range_constexpr(int(math.log2(width))):
         val = val + cute.arch.shuffle_sync_bfly(val, offset=1 << i)
 
@@ -1110,15 +1035,9 @@ def warp_reduce_width(val: Float32, width: cutlass.Constexpr[int]) -> Float32:
 
 
 class AmpereAttentionBackwardPostprocess:
-    """FlashAttention's backward postprocess on SM80: per query tile of a head, its dQ accumulator tile (in the main
-    kernel's register order) scaled into dQ in the input dtype, through shared memory for 16-byte stores."""
-
     def __init__(
         self, dtype: type[cutlass.Numeric], head_dim: int, tile_m: int, num_threads: int, atom_layout_m_dq: int
     ):
-        """The postprocess writing float16 or bfloat16 `dtype` dQ of `head_dim`, `tile_m` query rows a CTA of
-        `num_threads` threads with dQ's warp layout `atom_layout_m_dq`: all three the main kernel's, whose register
-        order the accumulator holds."""
         self.dtype = dtype
         self.tile_m = tile_m
         self.tile_hdim = int(math.ceil(head_dim / 32) * 32)
@@ -1126,8 +1045,6 @@ class AmpereAttentionBackwardPostprocess:
         self.atom_layout_m_dq = atom_layout_m_dq
 
     def _setup_attributes(self):
-        """The dQ MMA (only its accumulator layout is used), the accumulator's loads (16-byte cp.async into shared
-        memory, then one float a thread, as the main kernel added them), dQ's shared layout and its 16-byte stores."""
         warps = self.num_threads // 32
         layout = (self.atom_layout_m_dq, warps // self.atom_layout_m_dq, 1)
         self.tiled_mma = cute.make_tiled_mma(
@@ -1157,8 +1074,6 @@ class AmpereAttentionBackwardPostprocess:
 
     @cute.jit
     def __call__(self, mdQaccum: cute.Tensor, mdQ: cute.Tensor, scale: Float32, stream: cuda.CUstream):
-        """Launches the postprocess on `stream`: the float32 dQ accumulator (batch, heads, padded seqlen_q * padded
-        head_dim) times `scale` into dQ (batch, seqlen_q, heads, head_dim)."""
         self._setup_attributes()
         smem_size = max(
             cute.size_in_bytes(Float32, self.sdQaccum_layout), cute.size_in_bytes(self.dtype, self.sdQ_layout)
@@ -1193,9 +1108,6 @@ class AmpereAttentionBackwardPostprocess:
         s2r_tiled_copy_dQaccum: cute.TiledCopy,
         gmem_tiled_copy_dQ: cute.TiledCopy,
     ):
-        """One CTA: query tile `m_block` of one head and batch: its accumulator tile into shared memory, back into
-        registers in the dQ MMA's accumulator layout, scaled and rounded, through shared memory into dQ's rows (those
-        before seqlen_q)."""
         smem = cutlass.utils.SmemAllocator()
         sdQaccum = smem.allocate_tensor(Float32, sdQaccum_layout, byte_alignment=1024)
         sdQ = cute.make_tensor(cute.recast_ptr(sdQaccum.iterator, dtype=self.dtype), sdQ_layout)
@@ -1207,7 +1119,6 @@ class AmpereAttentionBackwardPostprocess:
         gdQaccum = cute.local_tile(mdQaccum[batch_idx, head_idx, None], (self.tile_m * self.tile_hdim,), (m_block,))
         gdQ = cute.local_tile(mdQ[batch_idx, None, head_idx, None], (self.tile_m, self.tile_hdim), (m_block, 0))
 
-        # The accumulator tile into shared memory.
         g2s_thr_copy_dQaccum = g2s_tiled_copy_dQaccum.get_slice(tidx)
         cute.copy(
             g2s_tiled_copy_dQaccum,

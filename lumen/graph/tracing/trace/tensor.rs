@@ -8,7 +8,6 @@ use crate::graph::ir::python::PyGraph;
 use crate::graph::{Primitive, UnaryOp, Var};
 use crate::tensor::python::dtype_name;
 
-/// A traced tensor, typed.
 pub(crate) type T<'py> = Bound<'py, TracedTensor>;
 
 #[pyclass(name = "TracedTensor", module = "lumen.graph.tracing._C", unsendable)]
@@ -36,7 +35,6 @@ pub(crate) struct TracedTensor {
     pub(crate) recipe: Py<PyAny>,
 }
 
-/// The dtype and shape of `var` in `graph` (a `Graph`, or a graph-like answering `type_of`).
 fn type_of(graph: &Any<'_>, var: Var) -> PyResult<(String, Vec<usize>)> {
     match graph.cast::<PyGraph>() {
         Ok(g) => {
@@ -56,7 +54,6 @@ fn type_of(graph: &Any<'_>, var: Var) -> PyResult<(String, Vec<usize>)> {
 }
 
 impl TracedTensor {
-    /// A traced value `var` of `graph` on `device` (default: the trace's).
     pub(crate) fn create<'py>(
         graph: &Any<'py>,
         var: Var,
@@ -95,32 +92,27 @@ impl TracedTensor {
     }
 }
 
-/// Its shape.
 pub(crate) fn shape(t: &T<'_>) -> Vec<usize> {
     t.borrow().shape.clone()
 }
 
-/// Its dtype.
 pub(crate) fn dtype(t: &T<'_>) -> String {
     t.borrow().dtype.clone()
 }
 
-/// Sets whether it is weakly typed.
 pub(crate) fn set_weak(t: &T<'_>, weak: bool) {
     t.borrow_mut().weak = weak;
 }
 
-/// Its names (None or a tuple).
 pub(crate) fn names<'py>(t: &T<'py>) -> Any<'py> {
     t.borrow().names.bind(t.py()).clone()
 }
 
-/// Its placement (None for a local value).
 pub(crate) fn placement<'py>(t: &T<'py>) -> Any<'py> {
     t.borrow().placement.bind(t.py()).clone()
 }
 
-/// Its value in the graph: a view's derived again from its base's once the base has been assigned since.
+/// Re-derives a view's var from its base if the base was assigned since.
 pub(crate) fn var_of(t: &T<'_>) -> PyResult<Var> {
     let Some(b) = r::base(t) else {
         return Ok(t.borrow().var);
@@ -141,7 +133,6 @@ pub(crate) fn var_of(t: &T<'_>) -> PyResult<Var> {
     Ok(var)
 }
 
-/// `x`'s operator `name` with `other`, or NotImplemented for a non-operand.
 fn operator<'py>(x: &T<'py>, other: Any<'py>, name: &str, reflected: bool) -> PyResult<Any<'py>> {
     let py = x.py();
 
@@ -151,17 +142,14 @@ fn operator<'py>(x: &T<'py>, other: Any<'py>, name: &str, reflected: bool) -> Py
     })
 }
 
-/// A Python int.
 fn int(py: Python<'_>, i: i64) -> Any<'_> {
     i.into_pyobject(py).expect("an int").into_any()
 }
 
-/// `dim` or its default.
 fn or<'py>(dim: Option<Any<'py>>, default: i64, py: Python<'py>) -> Any<'py> {
     dim.unwrap_or_else(|| int(py, default))
 }
 
-/// NotImplemented, for a non-operand.
 fn not_implemented(py: Python<'_>) -> Any<'_> {
     py.NotImplemented().into_bound(py)
 }
@@ -852,7 +840,6 @@ impl TracedTensor {
     }
 }
 
-/// `other`, times `alpha` unless it is 1 or None (`add_`'s and `sub_`'s scaling).
 fn scaled<'py>(other: Any<'py>, alpha: Option<Any<'py>>) -> PyResult<Any<'py>> {
     match alpha.filter(|a| !a.is_none()) {
         Some(a) if !a.eq(1)? => other.mul(a),
@@ -860,7 +847,6 @@ fn scaled<'py>(other: Any<'py>, alpha: Option<Any<'py>>) -> PyResult<Any<'py>> {
     }
 }
 
-/// `x` cast to `dtype`, itself if it has it.
 fn cast_to<'py>(x: &T<'py>, dtype: &str) -> PyResult<T<'py>> {
     r::to(x, Some(dtype.into_pyobject(x.py())?.into_any()), None)
 }

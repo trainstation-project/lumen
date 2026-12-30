@@ -1,5 +1,3 @@
-//! CUDA and Triton launches through the CUDA driver.
-
 use std::ffi::{CStr, c_char, c_uint, c_void};
 
 use crate::codegen::devices::cuda::Cuda;
@@ -8,20 +6,15 @@ use crate::runtime::kernel::Launch;
 
 use super::driver::{Compiled, PARAM_BYTES, Value, bytes, driver};
 
-/// One CUDA launch: a compiled kernel, its grid and its runtime parameters in order.
 pub(crate) struct CudaLaunch<'a> {
     pub(crate) kernel: &'a Compiled,
     pub(crate) grid: [usize; 3],
     pub(crate) values: &'a [Value],
 }
 
-/// CUDA enqueues a kernel on lumen's stream with `cuLaunchKernel`, straight from Rust.
 impl Launch for Cuda {
     type Args<'a> = CudaLaunch<'a>;
 
-    /// Launches its `kernel` on `grid` with `values` (its runtime parameters in order: scalars, or the structs
-    /// of a CuTe kernel's `tensor` parameters) on lumen's stream (a CUDA graph's capture stream while it
-    /// captures), then the two scratch pointers Triton appends, null since the kernel needs no scratch.
     fn launch(args: CudaLaunch<'_>) -> Result<(), String> {
         let CudaLaunch {
             kernel,
@@ -54,6 +47,7 @@ impl Launch for Cuda {
             storage.push(slot);
         }
 
+        // Triton appends two null scratch pointers.
         storage.extend([[0u8; PARAM_BYTES]; 2]);
         let mut params: Vec<*mut c_void> =
             storage.iter_mut().map(|b| b.as_mut_ptr().cast()).collect();
@@ -99,11 +93,9 @@ impl Launch for Cuda {
     }
 }
 
-/// Triton enqueues its compiled kernel on lumen's stream through CUDA's launch.
 impl Launch for Triton {
     type Args<'a> = CudaLaunch<'a>;
 
-    /// Launches the compiled kernel in `args` as a CUDA kernel.
     fn launch(args: CudaLaunch<'_>) -> Result<(), String> {
         Cuda::launch(args)
     }

@@ -1,6 +1,3 @@
-"""Tests of automatic differentiation: grad, value_and_grad, jvp/vjp, torch-style backward, custom
-autograd Functions, and the attention and merged-dot nodes autodiff differentiates as one."""
-
 import numpy as np
 import pytest
 from helpers import CPU, MPS, TPU, TRITON_CUDA
@@ -11,7 +8,6 @@ from lumen import prims
 
 
 def numeric_grad(f, xs, argnum, eps=1e-6):
-    """The gradient of ``f`` (on float64 arrays) by central differences."""
     x = xs[argnum]
     g = np.zeros_like(x)
     for i in np.ndindex(x.shape):
@@ -23,7 +19,6 @@ def numeric_grad(f, xs, argnum, eps=1e-6):
 
 
 def arrays(*shapes, seed=0):
-    """Standard normal float64 arrays of `shapes`."""
     rng = np.random.default_rng(seed)
     return [rng.standard_normal(s) for s in shapes]
 
@@ -63,14 +58,11 @@ CASES = {
 @pytest.mark.parametrize("argnum", [0, 1])
 @pytest.mark.parametrize("name", list(CASES))
 def test_grad_agrees_with_finite_differences(name, argnum):
-    """lumen.grad of each case, in float64 on the CPU, agrees with central
-    differences of the function, compiled."""
     f, shapes = CASES[name]
     xs = arrays(*shapes)
     run = lumen.compile(f)
 
     def value(*a):
-        """The compiled function's scalar value on float64 arrays."""
         return float(lumen.to_numpy(run(*map(lumen.from_numpy, a))))
 
     g = lumen.to_numpy(lumen.compile(lumen.grad(f, argnum))(*map(lumen.from_numpy, xs)))
@@ -81,8 +73,6 @@ def test_grad_agrees_with_finite_differences(name, argnum):
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA, TPU], indirect=True)
 @pytest.mark.parametrize("name", list(CASES))
 def test_torch_and_jax_styles_agree(name, device):
-    """loss.backward() and .grad (torch) give exactly lumen.grad's (jax)
-    gradients: the same transformation of the same program."""
     f, shapes = CASES[name]
     dtype = np.float64 if device == "cpu" else np.float32
     if device != "cpu" and name in ("dot_general", "cast"):
@@ -93,7 +83,6 @@ def test_torch_and_jax_styles_agree(name, device):
         pytest.skip(str(e))
 
     def torch_style(x, y):
-        """Calls `backward()` on the loss and returns the inputs' `.grad`."""
         f(x, y).backward()
         return x.grad, y.grad
 
@@ -105,8 +94,6 @@ def test_torch_and_jax_styles_agree(name, device):
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("name", ["matmul", "softmax", "rms_norm", "attention", "slice concatenate"])
 def test_grad_on_a_device_agrees_with_the_cpu(name, device):
-    """Gradients compiled for MPS and CUDA (fused, attention matched) agree
-    with the CPU's."""
     f, shapes = CASES[name]
     xs = [a.astype(np.float32) for a in arrays(*shapes)]
     grad = lumen.grad(f, (0, 1))
@@ -120,11 +107,9 @@ def test_grad_on_a_device_agrees_with_the_cpu(name, device):
 
 
 def test_value_and_grad_and_argnums():
-    """value_and_grad over both arguments returns the value and each argument's gradient."""
     x, y = arrays((3,), (3,))
 
     def f(x, y):
-        """Sum of `x * x * y`."""
         return F.sum(x * x * y)
 
     value, (gx, gy) = lumen.compile(lumen.value_and_grad(f, (0, 1)))(lumen.from_numpy(x), lumen.from_numpy(y))
@@ -134,18 +119,15 @@ def test_value_and_grad_and_argnums():
 
 
 def test_grad_of_grad():
-    """A derivative's derivative: the transformation of a transformation."""
     (x,) = arrays((4,))
     second = lumen.compile(lumen.grad(lambda x: F.sum(lumen.grad(lambda y: F.sum(y * y * y))(x))))
     np.testing.assert_allclose(lumen.to_numpy(second(lumen.from_numpy(x))), 6 * x)
 
 
 def test_jvp_and_vjp():
-    """Forward mode along a tangent; reverse mode of a non-scalar output."""
     x, t, c = arrays((4,), (4,), (4,))
 
     def f(x, t, c):
-        """Value, forward tangent and pullback cotangent of `exp(a) * a`."""
         out, tangent = lumen.jvp(lambda a: F.exp(a) * a, (x,), (t,))
         _, pullback = lumen.vjp(lambda a: F.exp(a) * a, x)
         (cotangent,) = pullback(c)
@@ -159,19 +141,14 @@ def test_jvp_and_vjp():
 
 
 class _MLP(lumen.nn.Module):
-    """Two-layer ReLU MLP whose call returns the sum of its outputs."""
-
     w1: lumen.Tensor
     w2: lumen.Tensor
 
     def __call__(self, x):
-        """Sum of the MLP's output on `x`."""
         return F.sum(F.matmul(F.relu(F.matmul(x, self.w1, "float32", "float32")), self.w2, "float32", "float32"))
 
 
 def test_grad_of_a_module_is_a_module():
-    """The gradient with respect to a module is a module of its class, its
-    weights the gradients (a compiled function returns it)."""
     model = _MLP(lumen.empty([4, 8], device="meta"), lumen.empty([8, 3], device="meta"))
     grad = lumen.compile(lumen.grad(lambda m, x: m(x)), device="cpu")
     grad(model, lumen.empty([2, 4], device="meta"))
@@ -185,15 +162,12 @@ def test_grad_of_a_module_is_a_module():
 
 
 def test_the_tangent_program_is_pruned():
-    """A gradient's graph is the program's and its transpose: the tangents
-    linearizing computes, and values only they read, are not in it."""
     graph = str(lumen.make_graph(lumen.grad(lambda x: F.sum(F.exp(x))))(lumen.empty([3], device="meta")))
     assert "exp" in graph and "reduce_sum" not in graph, graph
     assert graph.count("mul") == 1, graph
 
 
 def test_transforms_check_their_inputs():
-    """grad needs a float scalar output, and transforms run only while tracing."""
     x = lumen.empty([3], device="meta")
     with pytest.raises(TypeError, match="float scalar"):
         lumen.make_graph(lumen.grad(lambda x: x * 2.0))(x)
@@ -203,66 +177,49 @@ def test_transforms_check_their_inputs():
 
 
 class _Exp(lumen.autograd.Function):
-    """exp, its backward reading the output it saved."""
-
     @staticmethod
     def forward(ctx, x):
-        """`exp(x)`, saving the output."""
         y = F.exp(x)
         ctx.save_for_backward(y)
         return y
 
     @staticmethod
     def backward(ctx, grad):
-        """`grad * exp(x)` from the saved output."""
         (y,) = ctx.saved_tensors
         return grad * y
 
 
 class _ScaledSplit(lumen.autograd.Function):
-    """Two outputs, a non-tensor argument, and a backward that is not the
-    true derivative (to show it is the one used)."""
-
     @staticmethod
     def forward(ctx, x, scale):
-        """`x * scale` and `x + 1`, keeping `scale` on the context."""
         ctx.scale = scale
         return x * scale, x + 1.0
 
     @staticmethod
     def backward(ctx, ga, gb):
-        """A deliberately wrong gradient for `x`, and none for `scale`."""
         return ga * (2 * ctx.scale) + gb, None
 
 
 class _StraightThrough(lumen.autograd.Function):
-    """Rounding, its gradient the identity (a straight-through estimator)."""
-
     @staticmethod
     def forward(ctx, x):
-        """`x` truncated toward zero, in its own dtype."""
         return x.to(dtype="int32").to(dtype=x.dtype)
 
     @staticmethod
     def backward(ctx, grad):
-        """Passes the gradient through unchanged."""
         return grad
 
     @staticmethod
     def jvp(ctx, t):
-        """Passes the tangent through unchanged."""
         return t
 
 
 def test_function_has_its_own_derivative():
-    """lumen.autograd.Function: forward is not differentiated; backward is
-    its derivative, through the rest of the program, for each output."""
     x, y = arrays((5,), (5,))
     g = lumen.compile(lumen.grad(lambda x: F.sum(_Exp.apply(x) * x)))(lumen.from_numpy(x))
     np.testing.assert_allclose(lumen.to_numpy(g), np.exp(x) * x + np.exp(x))
 
     def f(x, y):
-        """Sum of the product of `_ScaledSplit`'s two outputs."""
         a, b = _ScaledSplit.apply(x * y, 3.0)
         return F.sum(a * b)
 
@@ -274,12 +231,9 @@ def test_function_has_its_own_derivative():
 
 
 def test_function_forward_mode_and_grad_of_grad():
-    """jvp calls Function.jvp; a backward written with ops is differentiated
-    in turn (grad of grad)."""
     x, t = arrays((4,), (4,))
 
     def f(x, t):
-        """Tangent of `2 * _StraightThrough(a)` along `t`."""
         return lumen.jvp(lambda a: _StraightThrough.apply(a) * 2.0, (x,), (t,))[1]
 
     np.testing.assert_allclose(lumen.to_numpy(lumen.compile(f)(lumen.from_numpy(x), lumen.from_numpy(t))), 2 * t)
@@ -288,22 +242,17 @@ def test_function_forward_mode_and_grad_of_grad():
 
 
 def test_function_runs_while_tracing_and_checks_backward():
-    """Functions apply only while tracing, and a backward returning the wrong shape is reported."""
     (x,) = arrays((3,))
     with pytest.raises(RuntimeError, match="only while tracing"):
         _Exp.apply(lumen.from_numpy(x))
 
     class Wrong(lumen.autograd.Function):
-        """A Function whose backward returns a scalar for a vector input."""
-
         @staticmethod
         def forward(ctx, x):
-            """`2 * x`."""
             return x * 2.0
 
         @staticmethod
         def backward(ctx, grad):
-            """The summed gradient, the wrong shape for `x`."""
             return F.sum(grad)
 
     with pytest.raises(TypeError, match=r"Wrong.backward: returned float64\[\] for float64\[3\]"):
@@ -311,38 +260,28 @@ def test_function_runs_while_tracing_and_checks_backward():
 
 
 class _Affine(lumen.autograd.Function):
-    """``(x * w + b) * scale``: keyword arguments, a default, keyword-only
-    ones (a tensor, a float)."""
-
     @staticmethod
     def forward(ctx, x, w, b=None, *, scale, shift=0.0):
-        """`(x * w + shift + b) * scale`, saving `x`, `w` and `scale`."""
         ctx.save_for_backward(x, w, scale)
         y = x * w + shift
         return (y if b is None else y + b) * scale
 
     @staticmethod
     def backward(ctx, grad):
-        """Gradients of `x` positionally, and of `w`, `b` and `scale` by name."""
         x, w, scale = ctx.saved_tensors
         g = grad * scale
         return g * w, {"w": g * x, "b": g, "scale": grad * (x * w)}
 
     @staticmethod
     def jvp(ctx, tx, tw, tb, *, scale, shift):
-        """Tangent along `x` only."""
         x, w, s = ctx.saved_tensors
         return tx * w * s
 
 
 def test_function_takes_keyword_arguments():
-    """Arguments bind to forward's parameters, however passed; backward
-    returns gradients positionally and by name (keyword-only ones too);
-    jvp takes tangents so."""
     x, w, b, s = arrays((4,), (4,), (4,), (4,))
 
     def f(x, w, b, s):
-        """Sum of `_Affine` with keyword arguments, times `x`."""
         return F.sum(_Affine.apply(x, b=b, w=w, scale=s, shift=2.0) * x)
 
     gx, gw, gb, gs = lumen.compile(lumen.grad(f, (0, 1, 2, 3)))(*map(lumen.from_numpy, (x, w, b, s)))
@@ -356,7 +295,6 @@ def test_function_takes_keyword_arguments():
     np.testing.assert_allclose(lumen.to_numpy(out), (x * w + 1.0) * s)
 
     def tangent(x, w, s, tx):
-        """Tangent of `_Affine` along `x` with keyword-only `scale`."""
         return lumen.jvp(lambda x: _Affine.apply(x, w, scale=s), (x,), (tx,))[1]
 
     t = lumen.compile(tangent)(*map(lumen.from_numpy, (x, w, s, b)))
@@ -364,14 +302,10 @@ def test_function_takes_keyword_arguments():
 
 
 def test_tensor_backward():
-    """loss.backward() inside a compiled function: the gradients of its
-    tensor arguments and weights in their .grad, as lumen.grad computes
-    them; a second backward adds to them; a non-scalar takes its gradient."""
     w1, w2, x = (a.astype(np.float32) for a in arrays((4, 8), (8, 3), (2, 4)))
     model = _MLP(lumen.empty([4, 8], device="meta"), lumen.empty([8, 3], device="meta"))
 
     def step(model, x):
-        """Runs the MLP, backpropagates its loss and returns the loss and every `.grad`."""
         loss = model(x)
         loss.backward()
         return loss, model.w1.grad, model.w2.grad, x.grad
@@ -385,7 +319,6 @@ def test_tensor_backward():
         np.testing.assert_allclose(lumen.to_numpy(got), lumen.to_numpy(w), rtol=1e-6, atol=1e-6)
 
     def twice(x, c):
-        """Backpropagates twice into `x.grad`: a scalar loss, then `exp(x)` with cotangent `c`."""
         y = F.exp(x)
         F.sum(y).backward()
         y.backward(c)
@@ -399,9 +332,6 @@ def test_tensor_backward():
 
 
 def test_named_parameters_of_compiled_results():
-    """A module a compiled function returns lists each of its weights,
-    though they share the function's workspace (named_parameters tells
-    tensors apart, not storages)."""
     model = _MLP(lumen.empty([4, 8], device="meta"), lumen.empty([8, 3], device="meta"))
     g = lumen.compile(lumen.grad(lambda m, x: m(x)), device="cpu")(model, lumen.empty([2, 4], device="meta"))
     assert [p for p, _ in g.named_parameters()] == ["w1", "w2"]
@@ -410,7 +340,6 @@ def test_named_parameters_of_compiled_results():
 
 
 def _written_attention(q, k, v):
-    """Attention written out ([B, S, N, H] in and out), as a model might."""
     q, k, v = (t.transpose(1, 2) for t in (q, k, v))
     s = F.matmul(q, k.transpose(-1, -2), "float32", "float32") * 0.125
     return F.matmul(F.softmax(s, -1), v, "float32", "float32").transpose(1, 2)
@@ -425,15 +354,9 @@ def _written_attention(q, k, v):
     ids=["written out", "causal grouped-query"],
 )
 def test_attention_gradient_is_flash_attentions(attention, shapes):
-    """Before autodiff, an attention written as primitives (out by hand,
-    F.naive_attention) becomes one node whose
-    backward is FlashAttention-2's (lumen/autograd/fused/attention.rs): its
-    log-sum-exp in the graph; the gradient agrees with autodiff of the
-    primitives as traced (``flash_attention`` off)."""
     xs = [a.astype(np.float32) for a in arrays(*shapes)]
 
     def loss(q, k, v):
-        """Sum of tanh of the attention."""
         return F.sum(F.tanh(attention(q, k, v)))
 
     grad = lumen.grad(loss, (0, 1, 2))
@@ -448,12 +371,9 @@ def test_attention_gradient_is_flash_attentions(attention, shapes):
 
 
 def test_attention_read_elsewhere_keeps_autodiff():
-    """An attention whose probabilities the program also returns is not one
-    node: its gradient is autodiff of the primitives."""
     q = lumen.empty([1, 6, 2, 8], device="meta")
 
     def loss(q):
-        """Attention output summed plus its probabilities summed, so the probabilities are read twice."""
         s = F.matmul(q.transpose(1, 2), q.transpose(1, 2).transpose(-1, -2), "float32", "float32")
         p = F.softmax(s, -1)
         return F.sum(F.matmul(p, q.transpose(1, 2), "float32", "float32")) + F.sum(p)
@@ -462,14 +382,11 @@ def test_attention_read_elsewhere_keeps_autodiff():
 
 
 class _QKV(lumen.nn.Module):
-    """Three projections of one input combined into a scalar, so their dots share `x`."""
-
     wq: lumen.Tensor
     wk: lumen.Tensor
     wv: lumen.Tensor
 
     def __call__(self, x):
-        """Sum of `relu(x wq) * (x wk) + x wv`."""
         return F.sum(
             F.relu(F.matmul(x, self.wq, "float32", "float32")) * F.matmul(x, self.wk, "float32", "float32")
             + F.matmul(x, self.wv, "float32", "float32")
@@ -477,7 +394,6 @@ class _QKV(lumen.nn.Module):
 
 
 def _equal(a, b, device):
-    """Asserts `a` and `b` are equal: exactly, or to float32 rounding on CUDA."""
     if device == "cuda":
         np.testing.assert_allclose(a, b, rtol=1e-5, atol=1e-6)
     else:
@@ -485,7 +401,6 @@ def _equal(a, b, device):
 
 
 def _qkv_step(m, x):
-    """Backpropagates `m`'s loss on `x` and returns the loss, `x`'s gradient and the weights'."""
     loss = m(x)
     loss.backward()
     return loss, x.grad, [p.grad for p in m.parameters()]
@@ -493,12 +408,6 @@ def _qkv_step(m, x):
 
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA, TPU], indirect=True)
 def test_dots_sharing_an_operand_are_differentiated_as_one(device):
-    """x @ wq, x @ wk, x @ wv run as one dot (merge_dots); before autodiff
-    they become one node (lumen/autograd/fused/dots.rs), differentiated as that
-    dot: x's gradient one dot of the cotangents side by side and the
-    weights' block, the weights' one dot. The weights' gradients and the
-    loss are exactly the unmerged ones; x's, one rounding instead of
-    three."""
     rng = np.random.default_rng(0)
     ws = [rng.standard_normal((32, 16)).astype(np.float32) * 0.1 for _ in range(3)]
     x = rng.standard_normal((8, 32)).astype(np.float32)
@@ -525,10 +434,6 @@ def test_dots_sharing_an_operand_are_differentiated_as_one(device):
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 def test_merged_dots_backward_plan(device):
-    """On MPS: the forward one dot of the packed weights; the cotangents
-    written side by side by the kernel writing them (the concatenate
-    fused, no copy); x's gradient one dot of the same block; the weights'
-    one dot. On CUDA too the weights are packed into one block."""
     model = _QKV(*(lumen.empty([256, 128], device="meta") for _ in range(3)))
     graph = lumen.make_graph(_qkv_step)(model, lumen.empty([64, 256], device="meta"))
     params = list(range(1, len(graph.inputs())))
@@ -545,15 +450,12 @@ def test_merged_dots_backward_plan(device):
 
 
 class _Projections(lumen.nn.Module):
-    """Attention's q, k, v projections of x into heads (no attention)."""
-
     wq: lumen.Tensor
     wk: lumen.Tensor
     wv: lumen.Tensor
     heads: int = 4
 
     def __call__(self, x):
-        """Sum of `tanh(q) * sigmoid(k) * v` over the heads of the three projections."""
         s, d = x.shape
         q, k, v = (
             F.matmul(x, w, "float32", "float32").reshape(s, self.heads, d // self.heads)
@@ -563,7 +465,6 @@ class _Projections(lumen.nn.Module):
 
 
 def _projections_step(m, x):
-    """Backpropagates `m`'s loss on `x` and returns the loss, `x`'s gradient and the weights'."""
     loss = m(x)
     loss.backward()
     return loss, x.grad, [p.grad for p in m.parameters()]
@@ -571,12 +472,6 @@ def _projections_step(m, x):
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 def test_projections_backward_writes_cotangents_side_by_side(device):
-    """q, k, v projections in training: the forward one dot of the packed
-    weights; their cotangents side by side ([dq | dk | dv], for x's and
-    the weights' dots) written by the kernel computing them, no
-    concatenate of its own (no copy); x's gradient and the weights' each
-    one dot. As the unmerged step: the loss and weights' gradients
-    exactly, x's to rounding (one sum instead of three)."""
     rng = np.random.default_rng(0)
     ws = [rng.standard_normal((64, 64)).astype(np.float32) * 0.1 for _ in range(3)]
     x = rng.standard_normal((32, 64)).astype(np.float32)

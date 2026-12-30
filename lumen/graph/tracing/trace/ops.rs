@@ -9,8 +9,6 @@ use super::rules;
 
 pub(crate) use super::rules::{Any, as_tensor, lift};
 
-/// `dot_general` of `lhs` and `rhs` accumulated in `accum_dtype`, then cast to `output_dtype` (the operands' or
-/// `accum_dtype`) if it differs.
 fn dot<'py>(
     lhs: Any<'py>,
     rhs: Any<'py>,
@@ -41,7 +39,6 @@ fn dot<'py>(
     }
 }
 
-/// `x` with each traced tensor in it (through modules, lists and tuples) replaced by `f(t)`.
 pub(crate) fn tree_map<'py>(
     x: &Any<'py>,
     f: &mut dyn FnMut(Any<'py>) -> PyResult<Any<'py>>,
@@ -79,7 +76,6 @@ pub(crate) fn tree_map<'py>(
     Ok(x.clone())
 }
 
-/// The traced tensors in `x`, in `tree_map`'s order.
 pub(crate) fn tree_leaves<'py>(x: &Any<'py>) -> PyResult<Vec<Any<'py>>> {
     let mut leaves = Vec::new();
 

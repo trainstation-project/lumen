@@ -1,8 +1,7 @@
 use crate::codegen::devices::tpu::Tpu;
 use crate::graph::Primitive;
 
-/// What TPU kernels run: no float16 (Mosaic's TPU kernels have no float16), no cumsum or random bits (no TPU kernel
-/// computes them yet), and the scatter-adds its kernel takes (`codegen::scatter_add::tpu::unsupported`).
+/// Mosaic's TPU kernels have no float16.
 impl super::Supports for Tpu {
     fn check(graph: &crate::graph::Graph) -> Result<(), String> {
         use crate::DType;

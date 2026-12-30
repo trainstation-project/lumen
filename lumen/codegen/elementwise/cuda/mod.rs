@@ -1,6 +1,3 @@
-//! CUDA elementwise kernels: every output of an elementwise fusion as the `BODY` of the fixed
-//! `ElementwiseKernel` (`kernel.py`), each tensor read and written at its own strides.
-
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -22,43 +19,26 @@ use crate::plan::step::Tensors;
 use crate::{DType, Tensor};
 use std::sync::Arc;
 
-/// The launch shape of an `ElementwiseKernel` (`kernel.py`): threads per block, and the bytes of its
-/// widest tensor each thread moves a step.
+/// `(threads, step_bytes)`.
 pub(crate) type Shape = (usize, usize);
 
-/// The shape kernels run with untuned (`kernel.py`'s `THREADS` and `STEP_BYTES`).
 pub(crate) const UNTUNED: Shape = (256, 16);
 
-/// The shapes autotuning times: 128 to 1024 threads, 16 to 64 bytes a thread.
 pub(crate) fn shapes() -> Vec<Shape> {
     let threads = (1..=8).map(|k| 128 * k);
     threads.flat_map(|t| [16, 32, 64].map(|b| (t, b))).collect()
 }
 
-/// The strides (in elements, from the first) a CUDA elementwise kernel reads each input and writes
-/// each output at: what its generated loads and stores index with; and the elements each tensor spans,
-/// inputs then outputs, the flat views its kernel builds from their pointers.
 pub(crate) struct Layouts {
     pub inputs: Vec<Vec<usize>>,
     pub outputs: Vec<Vec<usize>>,
     pub spans: Vec<usize>,
 }
 
-/// CUDA elementwise fusions: the fixed `ElementwiseKernel` (lumen.codegen.elementwise.cuda.kernel) walks
-/// the outputs and runs a generated `BODY` at each index; `lumen.codegen.devices.cuda` compiles and runs
-/// the generated module's `launch`.
 impl ElementwiseCodegen for Cuda {
-    /// The kernel's name and its generated module's Python source.
     type Code = (String, String);
     type Schedule = Layouts;
 
-    /// Generates `BODY(ins, outs, fins, fouts, j, v, SEGMENT)`, computing and storing every output of
-    /// segment `SEGMENT` (the outputs of one element count, in `segments`' order) at flat index `j`, each
-    /// output at its `layouts` strides, and `launch(in0, …, out0, …, blocks, stream, vectorized, threads, step_bytes)` running
-    /// it in `ElementwiseKernel`. Tensors read or written at `j` itself go through `fins`/`fouts` at `v`
-    /// (a thread's vector of consecutive elements, or the tensors themselves with `v = j`); each
-    /// segment's are listed for the kernel, with whether the segment reads every input in row-major
-    /// order (vectors pay only then). Inputs flagged in `by_value` arrive as scalars.
     fn elementwise(
         body: &Graph,
         by_value: &[bool],
@@ -91,7 +71,6 @@ impl ElementwiseCodegen for Cuda {
                 let v = body.outputs()[k];
                 let value = emitter.value(v, "j".into());
 
-                // A bool is stored as a byte.
                 let value = match body.type_of(v).dtype {
                     DType::Bool => format!("cutlass.Boolean({value}).to(cutlass.Uint8)"),
                     _ => value,
@@ -215,15 +194,11 @@ def launch(
     }
 }
 
-/// Blocks a kernel of launch shape `(threads, step_bytes)` over `n` elements whose widest tensor has
-/// `widest`-byte elements launches: one per tile of its threads' steps, so each block makes one pass
-/// (faster than fewer blocks looping).
 pub(crate) fn blocks(n: usize, widest: usize, (threads, step_bytes): Shape) -> usize {
     let per_thread = (step_bytes / widest).max(1);
     n.div_ceil(threads * per_thread).max(1)
 }
 
-/// The kernel generated for an elementwise fusion or an output's copy (a reshape), for its tensors' layouts.
 pub(crate) struct Elementwise;
 
 impl Kernel for Elementwise {
@@ -231,8 +206,6 @@ impl Kernel for Elementwise {
     type Buffers = Tensors;
     type Config = ();
 
-    /// Runs the kernel generated for the tensors' layouts (kept in the step's memo), launched by Python, over the
-    /// largest output's elements.
     fn run(
         &self,
         step: &CudaStep,
@@ -266,8 +239,6 @@ impl Kernel for Elementwise {
     }
 }
 
-/// The kernel `step` runs as for tensors laid out as `layouts` (a GEMM fusion's epilogue), generated once per layout
-/// and kept in the step's memo.
 pub(crate) fn generated(
     step: &StepBase,
     layouts: Layouts,
@@ -306,7 +277,6 @@ pub(crate) fn generated(
     })
 }
 
-/// Elements a tensor of `shape` laid out at `strides` spans, from its first to its last.
 pub(crate) fn extent(shape: &[usize], strides: &[usize]) -> usize {
     match shape.contains(&0) {
         true => 0,
@@ -321,7 +291,6 @@ pub(crate) fn extent(shape: &[usize], strides: &[usize]) -> usize {
     }
 }
 
-/// The body of a copy of `x` reshaped to `shape`: its input, reshaped, its output.
 pub(crate) fn copy_body(x: &TensorType, shape: &[usize]) -> Graph {
     let mut body = Graph::new();
     let input = body.input(x.clone());

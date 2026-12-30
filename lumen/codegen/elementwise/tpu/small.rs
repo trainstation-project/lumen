@@ -1,8 +1,3 @@
-//! TPU small fusions: a group of tiny values computed from inputs alone (a rotary's tables, the sign of its rotation),
-//! run as one kernel holding every value in VMEM. Each value is computed as a 2-D `(rows, columns)` plane, its last axis
-//! the columns and the rest the rows: elementwise ops, fills, iotas, broadcasts, reshapes that keep the plane and
-//! concatenations along the last axis. Inputs and outputs are read and written whole.
-
 use crate::DType;
 #[cfg(lumen_tpu_linked)]
 use crate::codegen::devices::tpu::{Kernel, Rows};
@@ -10,21 +5,16 @@ use crate::graph::{Graph, Node, Primitive, TensorType};
 #[cfg(lumen_tpu_linked)]
 use crate::plan::StepBase;
 
-/// The fusion name of a small fusion.
 pub(crate) const SMALL: &str = "small";
-
-/// Most bytes of any one value a small fusion holds.
 const VALUE_BYTES: usize = 64 << 10;
 
-/// The `(rows, columns)` plane a value of `shape` is computed as: its last axis the columns, the rest the rows; `None`
-/// for a scalar.
+/// `(rows, columns)` plane of `shape` (last axis as columns, rest as rows); `None` for a scalar.
 pub(crate) fn plane(shape: &[usize]) -> Option<(usize, usize)> {
     shape
         .split_last()
         .map(|(&n, rest)| (rest.iter().product(), n))
 }
 
-/// Whether a value of type `t` is small enough, of a dtype the kernel computes in.
 fn holds(t: &TensorType) -> bool {
     matches!(
         t.dtype,
@@ -32,7 +22,6 @@ fn holds(t: &TensorType) -> bool {
     ) && t.numel() * t.dtype.size_of().max(1) <= VALUE_BYTES
 }
 
-/// Whether `node` of `graph` can be computed in a small fusion, its values held as planes.
 pub(crate) fn takes(graph: &Graph, node: &Node) -> bool {
     let out = graph.type_of(node.output);
     let ins: Vec<&TensorType> = node.inputs.iter().map(|&v| graph.type_of(v)).collect();
@@ -82,8 +71,6 @@ pub(crate) fn takes(graph: &Graph, node: &Node) -> bool {
     }
 }
 
-/// Whether a small fusion can read or write `t` whole as its plane: a scalar of 32 bits read into scalar memory, or
-/// a tensor stored as its plane (a matrix, leading dims of 1 or rows of whole tiles, or a short 32-bit vector).
 pub(crate) fn buffer(t: &TensorType, written: bool) -> bool {
     let rank = t.shape.len();
     let wide = t.dtype.bits() == 32 && t.dtype != DType::Bool;
@@ -101,8 +88,6 @@ pub(crate) fn buffer(t: &TensorType, written: bool) -> bool {
     }
 }
 
-/// The kernel of the small fusion `step`: its inputs read whole into scalar memory or VMEM, its nodes computed as
-/// planes, its outputs written whole (`lumen.codegen.elementwise.tpu.small`).
 #[cfg(lumen_tpu_linked)]
 pub(crate) fn kernel(step: &StepBase) -> Result<Kernel, String> {
     let Primitive::Fusion { body, .. } = &step.primitive else {

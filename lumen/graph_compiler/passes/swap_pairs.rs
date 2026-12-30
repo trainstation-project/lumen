@@ -1,33 +1,15 @@
-//! Pass rewriting a swap of a last axis's partners written as slices and a concatenation into one `SwapPairs`:
-//! `concatenate([slice(p, [.., δ:2δ]), slice(p, [.., 0:δ])], last)` of a value `p` whose last axis has length `2δ`
-//! (`δ` a power of two) becomes `swap_pairs(p, distance=δ)`. With `δ` 1 that is an interleaved rotary embedding's
-//! `cat([x[..., 1:], x[..., :1]])` over its pairs; with `δ` `d / 2` a rotate-half rotary embedding's
-//! `cat([x[..., d/2:], x[..., :d/2]])` over its heads. When the first part is negated
-//! (`cat([-x[..., d/2:], x[..., :d/2]])`, rotate-half's sign), the swap is multiplied by `-1` on the first `δ` elements
-//! and `1` on the rest, an exact sign flip. A kernel then reads each element's partner at index `j ^ δ`, or, when the
-//! value is in registers (a GEMM accumulator), swaps the partners in place; slices and a concatenation would need the
-//! value in memory.
-//!
-//! Devices: it runs on every device but the CPU, right after the full `simplify`: MPS and Triton kernels read each
-//! element's partner at `j ^ distance` (a Triton GEMM accumulator swaps adjacent lanes), CuTe kernels too (in an
-//! elementwise kernel), TPU kernels swap pairs within a block's last axis (two lane rotations and a select, in
-//! `kernels::pallas::mosaic`). The CPU keeps the slices and concatenation.
-
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 use crate::{DType, Scalar};
 
-/// Compiler pass turning each pair swap written with slices and a concatenation into `SwapPairs`.
 pub(crate) struct SwapPairs;
 
 impl<D> CompilerPass<DeviceModule<'_, D>> for SwapPairs {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "swap_pairs"
     }
 
-    /// Rewrites every pair swap of the module's graph.
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
         if let Some(graph) = swapped(m.graph()) {
             *m.graph_mut() = graph;
@@ -37,9 +19,6 @@ impl<D> CompilerPass<DeviceModule<'_, D>> for SwapPairs {
     }
 }
 
-/// A swap `node` makes: the value whose partners it swaps, their distance `δ`, and whether the first part is negated
-/// (`concatenate([-slice(p, [.., δ:2δ]), slice(p, [.., 0:δ])])`), when it is one: a concatenation along the last axis of
-/// a `p` whose last axis has length `2δ` (`δ` a power of two), each slice whole on the other axes.
 fn swap_of(graph: &Graph, producer: &[Option<usize>], node: &Node) -> Option<(Var, usize, bool)> {
     let Primitive::Concatenate { dimension, .. } = node.primitive else {
         return None;
@@ -49,7 +28,6 @@ fn swap_of(graph: &Graph, producer: &[Option<usize>], node: &Node) -> Option<(Va
         return None;
     };
 
-    // The slice making `v` (through a negation when `negated` allows one): its value, part and whether negated.
     let part = |v: Var, negated: bool| {
         let mut slice = &graph.nodes()[producer[v]?];
         let mut sign = false;
@@ -90,8 +68,6 @@ fn swap_of(graph: &Graph, producer: &[Option<usize>], node: &Node) -> Option<(Va
     (p == q && high == 1 && low == 0).then_some((p, half, negated))
 }
 
-/// `graph` with each pair swap written as slices and a concatenation replaced by `SwapPairs` (the slices pruned when
-/// nothing else reads them), or `None` when it has none.
 pub(crate) fn swapped(graph: &Graph) -> Option<Graph> {
     let mut producer = vec![None; graph.types.len()];
 
@@ -144,14 +120,10 @@ pub(crate) fn swapped(graph: &Graph) -> Option<Graph> {
     Some(out.prune().0)
 }
 
-/// `x` (a swap) times `-1` on the first `distance` elements of its last axis and `1` on the rest: the negated part of
-/// `concatenate([-hi, lo])`, an exact sign flip. The sign is one row of the last axis broadcast over the others.
 fn signed(out: &mut Graph, x: Var, distance: usize) -> Var {
     let ty = out.type_of(x).clone();
     let last = ty.shape.len() - 1;
     let mut apply = |p: Primitive, args: &[Var]| out.apply(p, args).expect("the sign's nodes");
-
-    // One row: size 1 but along the last axis.
     let mut row = vec![1; last];
     row.push(ty.shape[last]);
 

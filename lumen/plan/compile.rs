@@ -1,6 +1,3 @@
-//! Compiling a graph into a plan: placing every value in caller inputs, fresh outputs or the shared
-//! workspace, and the steps that run it.
-
 use super::{
     ALIGNMENT, Buffer, CpuPlan, CpuStep, DevicePlan, Memo, PlanBase, PlanOptions, Staged,
     StagedPlan, StepBase, lcm,
@@ -9,17 +6,13 @@ use crate::graph::{Graph, NEURAL_ENGINE, Node, Primitive, TensorType, UPDATES, V
 use std::cmp::Reverse;
 
 impl CpuPlan {
-    /// Compiles `graph` with default options.
     pub fn compile(graph: &Graph) -> Self {
         Self::compile_with(graph, &PlanOptions::default())
     }
 
-    /// Compiles `graph`, keeping whichever schedule needs the smallest workspace and
-    /// rematerializing values when that still exceeds `options.memory_limit`.
     pub fn compile_with(graph: &Graph, options: &PlanOptions) -> Self {
         let mut best = (graph.clone(), Self::compile_in_order(graph, options));
 
-        // Try the traced order plus list and DFS schedules.
         for order in [
             crate::graph_compiler::schedule::list(graph),
             crate::graph_compiler::schedule::dfs(graph),
@@ -44,8 +37,6 @@ impl CpuPlan {
         }
     }
 
-    /// Compiles `graph` in its node order: aliases values onto shared buffers, assigns
-    /// inputs and outputs, and packs the rest into the workspace by live range.
     fn compile_in_order(graph: &Graph, options: &PlanOptions) -> Self {
         let graph = &graph.reordered(&crate::graph_compiler::schedule::overlap(graph));
         let n = graph.types.len();
@@ -63,7 +54,6 @@ impl CpuPlan {
             None => graph.type_of(v).numel() * graph.type_of(v).dtype.size_of(),
         };
 
-        // Liveness: values the outputs depend on.
         let mut live = vec![false; n];
 
         for &v in graph.outputs() {
@@ -78,8 +68,7 @@ impl CpuPlan {
             }
         }
 
-        // What each node reads: a `device_wait` also reads its collective's operands, which the collective
-        // reads asynchronously until the wait.
+        // A `device_wait` keeps its collective's operands live until the wait completes.
         let mut producer: Vec<Option<&Node>> = vec![None; n];
 
         for node in graph.nodes() {
@@ -99,7 +88,6 @@ impl CpuPlan {
             vars
         };
 
-        // For each value, the indices of the live nodes that read it.
         let mut readers: Vec<Vec<usize>> = vec![Vec::new(); n];
 
         for (t, node) in graph.nodes().iter().enumerate() {
@@ -118,14 +106,13 @@ impl CpuPlan {
             )
         };
 
-        // Operands of in-place concatenates are written straight into the result's buffer.
         let mut placed = vec![false; n];
 
         for node in graph.nodes().iter().filter(|node| in_place(node)) {
             node.inputs.iter().for_each(|&v| placed[v] = true);
         }
 
-        // `root[v]` is the value whose buffer `v` lives in; reshapes, waits and in-place writes alias it.
+        // `root[v]` is the value whose buffer `v` lives in.
         let mut root: Vec<Var> = (0..n).collect();
         let mut view: Vec<Option<View>> = vec![None; n];
         let mut written_at: Vec<Option<View>> = vec![None; n];
@@ -137,7 +124,6 @@ impl CpuPlan {
                 root[node.output] = root[node.inputs[0]];
             }
 
-            // Outputs an updating op writes over one of its operands, with that operand's position.
             let written: Vec<(Var, usize)> = match &node.primitive {
                 p if updates_operand(p) => vec![(node.output, 0)],
                 Primitive::CustomCall { mutated, .. } => {
@@ -166,7 +152,6 @@ impl CpuPlan {
                     continue;
                 }
 
-                // Reuse the mutated operand's buffer, or one it may overlap, if nothing else needs it.
                 let candidates = std::iter::once(position).chain(
                     overlappable
                         .iter()
@@ -198,7 +183,6 @@ impl CpuPlan {
                 }
             }
 
-            // Whether this node becomes a kernel step that writes its own output buffer.
             let neural_engine = matches!(&node.primitive, Primitive::Fusion { name, .. } if name.starts_with(NEURAL_ENGINE));
 
             let step = !neural_engine
@@ -214,7 +198,6 @@ impl CpuPlan {
                         | Primitive::FusionOutput { .. }
                 );
 
-            // Donated outputs are placed later, in the donor's buffer.
             let donated = graph.outputs().iter().enumerate().any(|(k, &o)| {
                 o == node.output
                     && (options
@@ -224,7 +207,6 @@ impl CpuPlan {
                         || options.donate_into.iter().any(|&(_, j)| j == k))
             });
 
-            // Write over an operand whose buffer dies here, when the kernel reads it elementwise.
             if step && live[node.output] && !donated {
                 for &u in &node.inputs {
                     let r = root[u];
@@ -255,7 +237,6 @@ impl CpuPlan {
                 }
             }
 
-            // A view slice reads its operand's buffer at an offset instead of copying.
             if let Primitive::Slice { view: true, .. } = node.primitive {
                 let x = node.inputs[0];
                 assert!(view[x].is_none(), "a view of a view");
@@ -267,7 +248,6 @@ impl CpuPlan {
         let is_view = |v: Var| view[v].is_some();
         let is_fusion_output = |p: &Primitive| matches!(p, Primitive::FusionOutput { .. });
 
-        // The nodes that become steps.
         let nodes: Vec<_> = graph
             .nodes()
             .iter()
@@ -280,8 +260,6 @@ impl CpuPlan {
             })
             .collect();
 
-        // Inputs live in caller buffers; outputs of non-owned plans in fresh ones, and an
-        // output whose buffer is already taken gets a copy step.
         let owned = options.parameters.as_ref();
         let mut buffer: Vec<Option<Buffer>> = vec![None; n];
 
@@ -307,7 +285,6 @@ impl CpuPlan {
             }
         }
 
-        // Live range of each buffer root, in step indices.
         let mut first = vec![usize::MAX; n];
         let mut last = vec![0; n];
 
@@ -324,7 +301,6 @@ impl CpuPlan {
             last[root[v]] = nodes.len();
         }
 
-        // Extra outputs of multi-output fusions are written by the fusion's step.
         let mut extra: Vec<Vec<(usize, Var)>> = vec![Vec::new(); n];
 
         for node in graph.nodes().iter().filter(|n| live[n.output]) {
@@ -343,7 +319,6 @@ impl CpuPlan {
             }
         }
 
-        // Place outputs in donated inputs that are not read after the output is first written.
         let mut aliases = vec![None; graph.outputs().len()];
         let paired = |i: usize| options.donate_into.iter().any(|&(j, _)| j == i);
         let mut donors: Vec<usize> = options.donate.clone();
@@ -385,7 +360,6 @@ impl CpuPlan {
             }
         }
 
-        /// Something that needs room in the workspace.
         enum Region {
             Value(Var),
             Scratch(usize),
@@ -396,7 +370,6 @@ impl CpuPlan {
             None => ALIGNMENT,
         };
 
-        // Workspace regions: `(bytes, first step, last step, what)`.
         let mut regions: Vec<(usize, usize, usize, Region)> = (0..n)
             .filter(|&r| root[r] == r && buffer[r].is_none() && first[r] != usize::MAX)
             .map(|r| (bytes(r), first[r], last[r], Region::Value(r)))
@@ -415,8 +388,7 @@ impl CpuPlan {
             }
         }
 
-        // Largest first, each at the lowest aligned offset that doesn't overlap a placed
-        // region whose live range intersects its own.
+        // Largest first, at the lowest aligned offset not overlapping live ranges.
         regions.sort_by_key(|&(size, ..)| Reverse(size));
         let mut placed: Vec<(usize, usize, usize, usize)> = Vec::new();
         let mut scratch_at = vec![None; nodes.len()];
@@ -515,7 +487,6 @@ impl CpuPlan {
             })
             .collect();
 
-        // Outputs that alias another buffer are copied out at the end.
         for (k, v) in copies {
             steps.push(StepBase {
                 primitive: Primitive::Reshape {
@@ -556,7 +527,6 @@ impl CpuPlan {
 }
 
 impl StagedPlan {
-    /// Builds a staged plan whose stages run in order on the host or device.
     pub(crate) fn new(
         inputs: Vec<TensorType>,
         outputs: Vec<TensorType>,
@@ -584,7 +554,6 @@ impl StagedPlan {
     }
 }
 
-/// Whether the primitive writes its result over its first operand.
 fn updates_operand(p: &Primitive) -> bool {
     match p {
         Primitive::DynamicUpdateSlice | Primitive::ScatterAdd { .. } => true,
@@ -593,8 +562,6 @@ fn updates_operand(p: &Primitive) -> bool {
     }
 }
 
-/// Whether `node` can write `out` into buffer `r` while reading it: every read of `r`
-/// happens at the element being written.
 fn reads_in_place(graph: &Graph, node: &Node, out: Var, r: Var, root: &[Var]) -> bool {
     use Primitive::*;
 
@@ -621,7 +588,6 @@ fn reads_in_place(graph: &Graph, node: &Node, out: Var, r: Var, root: &[Var]) ->
     match &node.primitive {
         p if updates_operand(p) => node.inputs[1..].iter().all(|&v| root[v] != r),
         Fusion { body, .. } => {
-            // The body output `out` is: the first, or a `FusionOutput`'s.
             let k = graph.nodes().iter().find_map(|n| match n.primitive {
                 FusionOutput { index, .. } if n.output == out && n.inputs[0] == node.output => {
                     Some(index)
@@ -631,8 +597,7 @@ fn reads_in_place(graph: &Graph, node: &Node, out: Var, r: Var, root: &[Var]) ->
 
             let written = body.outputs()[k.unwrap_or(0)];
 
-            // An update making `out` from the operand (an epilogue writing a KV cache's slot) leaves the
-            // rest of it as it is.
+            // An update making `out` leaves untouched elements alone.
             let updates = |n: &Node, v: Var| {
                 matches!(n.primitive, DynamicUpdateSlice)
                     && n.output == written
@@ -644,7 +609,6 @@ fn reads_in_place(graph: &Graph, node: &Node, out: Var, r: Var, root: &[Var]) ->
                 .iter()
                 .zip(body.inputs())
                 .filter(|&(&v, _)| root[v] == r)
-                // Every use of the operand inside the body must be elementwise, or that update.
                 .all(|(_, &b)| {
                     let (mut stack, mut seen) = (vec![b], vec![false; body.types.len()]);
 
@@ -675,7 +639,6 @@ fn reads_in_place(graph: &Graph, node: &Node, out: Var, r: Var, root: &[Var]) ->
                 _ => None,
             });
 
-            // Only the mutated operand may live in `r`.
             let position = mutated[k.unwrap_or(0)];
 
             node.inputs
@@ -687,7 +650,6 @@ fn reads_in_place(graph: &Graph, node: &Node, out: Var, r: Var, root: &[Var]) ->
     }
 }
 
-/// Appends the unique source locations of `node` and, for fusions, of its body.
 fn sources_of(node: &Node, sources: &mut Vec<(&'static str, u32)>) {
     for &s in node.sources {
         if !sources.contains(&s) {

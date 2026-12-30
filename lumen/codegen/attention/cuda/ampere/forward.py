@@ -1,15 +1,5 @@
-"""lumen's Ampere attention forward (FlashAttention-2): O = softmax(Q K^T * scale) V, with warp-level tensor-core MMA
-(mma.sync), ldmatrix and cp.async loads, and the row log-sum-exp.
-
-Ported from FlashAttention's CuTe DSL SM80 forward (https://github.com/Dao-AILab/flash-attention, commit f63c472c,
-BSD-3-Clause): `FlashAttentionForwardSm80` and its base in `flash_attn/cute/flash_fwd.py`, the SM80 GEMMs of
-`ampere_helpers.py`, `Softmax` of `softmax.py`, the SM80 path of `AttentionMask.apply_mask` in `mask.py` and the
-causal block range of `BlockInfo` in `block_info.py`. Kept: causal masking (bottom-right aligned, as FlashAttention's),
-sequence lengths that aren't tile multiples, head dims that aren't multiples of 16, grouped-query attention by head
-index, the K/V cp.async pipeline (`num_stages`), `Q_in_regs` and the LSE output. Dropped: score and mask mods,
-local windows, variable lengths, paged KV, learnable sinks, block sparsity, pack-GQA and the tile scheduler (one CTA
-per (m block, head, batch) of the grid).
-"""
+"""Ported from FlashAttention's CuTe DSL SM80 forward (https://github.com/Dao-AILab/flash-attention, commit f63c472c,
+BSD-3-Clause)."""
 
 import math
 import operator
@@ -34,8 +24,7 @@ LOG2_E = math.log2(math.e)
 
 
 def smem_layout_atom(dtype: type[cutlass.Numeric], k_dim: int) -> cute.ComposedLayout:
-    """The swizzled shared-memory layout atom of a `dtype` tile whose rows hold `k_dim` elements: rows of the widest
-    of 128, 64, 32 or 16 bytes dividing a row, swizzled so ldmatrix reads them without bank conflicts."""
+    """Swizzled shared-memory atom so ldmatrix reads rows without bank conflicts."""
     dtype_byte = dtype.width // 8
     bytes_per_row = k_dim * dtype_byte
     smem_k_block_size = (
@@ -68,9 +57,6 @@ def gemm(
     A_in_regs: cutlass.Constexpr[bool] = False,
     hook_fn: Callable | None = None,
 ) -> None:
-    """acc += A B over the k blocks of shared-memory tiles `tCsA` and `tCsB`, loading each k block into registers
-    (`tCrA`, `tCrB`) with ldmatrix one block ahead of its MMA; with `A_in_regs`, A is already in `tCrA`. `hook_fn`,
-    when given, runs after the first k block's MMA (the backward issues its next tile's loads there)."""
     tCrA_copy_view = smem_thr_copy_A.retile(tCrA)
     tCrB_copy_view = smem_thr_copy_B.retile(tCrB)
 
@@ -110,7 +96,6 @@ def gemm_rs(
     tCsB: cute.Tensor,
     smem_thr_copy_B: cute.TiledCopy,
 ) -> None:
-    """acc += A B with A already in registers (`tCrA`) and B's k blocks loaded from shared `tCsB` one ahead."""
     tCrB_copy_view = smem_thr_copy_B.retile(tCrB)
     cute.copy(smem_thr_copy_B, tCsB[None, None, 0], tCrB_copy_view[None, None, 0])
 
@@ -127,7 +112,6 @@ def gemm_rs(
 
 @cute.jit
 def fmax_reduce(x: cute.TensorSSA, init_val: Float32 | None = None) -> Float32:
-    """The max of `x` (and `init_val`, when given), over four independent chains for instruction-level parallelism."""
     res = cute.make_rmem_tensor(x.shape, Float32)
     res.store(x)
     local_max = [res[0], res[1], res[2], res[3]]
@@ -147,9 +131,6 @@ def fmax_reduce(x: cute.TensorSSA, init_val: Float32 | None = None) -> Float32:
 
 @dataclass
 class Softmax(ParamsBase):
-    """The online softmax state of a thread's accumulator rows: each row's running max (of the unscaled scores) and
-    running sum of exp2(score * scale_log2 - max * scale_log2) over this thread's columns."""
-
     scale_log2: Float32
     num_rows: cutlass.Constexpr[int]
     row_max: cute.Tensor
@@ -157,13 +138,11 @@ class Softmax(ParamsBase):
 
     @staticmethod
     def create(scale_log2: Float32, num_rows: cutlass.Constexpr[int]) -> "Softmax":
-        """The state of `num_rows` rows, with scores scaled by `scale_log2` (the softmax scale times log2(e))."""
         row_max = cute.make_rmem_tensor(num_rows, Float32)
         row_sum = cute.make_rmem_tensor(num_rows, Float32)
         return Softmax(scale_log2, num_rows, row_max, row_sum)
 
     def reset(self) -> None:
-        """Starts every row with no columns seen: max -inf, sum 0."""
         self.row_max.fill(-Float32.inf)
         self.row_sum.fill(0.0)
 
@@ -174,8 +153,6 @@ class Softmax(ParamsBase):
         is_first: cutlass.Constexpr[bool] = False,
         check_inf: cutlass.Constexpr[bool] = True,
     ) -> cute.Tensor:
-        """Folds the scores `acc_S` of one n block into the state, overwriting them with their exponentials, and
-        returns each row's factor to rescale the output accumulated so far by (1 on the first block)."""
         acc_S_mn = layout_utils.reshape_acc_to_mn(acc_S)
         row_scale = cute.make_fragment_like(self.row_max, Float32)
         row_max = self.row_max
@@ -212,8 +189,6 @@ class Softmax(ParamsBase):
 
     @cute.jit
     def finalize(self) -> cute.Tensor:
-        """Returns each row's factor to normalize the output by (1 / its sum), and turns `row_sum` into the row's
-        natural log-sum-exp of the scaled scores (-inf for a row with no unmasked column, whose output stays 0)."""
         row_sum = self.row_sum
         row_max = self.row_max
         scale_log2 = self.scale_log2
@@ -235,7 +210,6 @@ class Softmax(ParamsBase):
 
     @cute.jit
     def rescale_O(self, acc_O: cute.Tensor, row_scale: cute.Tensor) -> None:
-        """Multiplies each row of accumulator `acc_O` by its factor in `row_scale`."""
         acc_O_mn = layout_utils.reshape_acc_to_mn(acc_O)
 
         for r in cutlass.range(cute.size(row_scale), unroll_full=True):
@@ -243,9 +217,6 @@ class Softmax(ParamsBase):
 
 
 class AmpereAttentionForward:
-    """The FlashAttention-2 forward on SM80: one CTA per `tile_m` query rows of a head, streaming K/V blocks through
-    shared memory with an online softmax."""
-
     def __init__(
         self,
         dtype: type[cutlass.Numeric],
@@ -262,15 +233,6 @@ class AmpereAttentionForward:
         num_threads: int = 128,
         Q_in_regs: bool = False,
     ):
-        """The forward for float16 or bfloat16 `dtype` Q, K, V and O with `head_dim` (Q and K) and `head_dim_v` (V and
-        O, default `head_dim`), both multiples of 8, `qhead_per_kvhead` query heads per K/V head, causal or not, scores
-        scaled by `softmax_scale` (default 1 / sqrt(head_dim)). Causal keeps key `k` for query `q` when
-        `k <= q + causal_shift`, by default `seqlen_k - seqlen_q` (FlashAttention's bottom-right diagonal). `scores`
-        are ops applied to each float32 score of Q K^T before the softmax, in order: `("round", dtype)` rounds to
-        CuTe type `dtype`, `("mul", c, dtype)` rounds to `dtype` and multiplies by `c` (already of that type) there.
-        Each CTA of `num_threads` threads computes `tile_m`
-        query rows, over K/V blocks of `tile_n` rows double-buffered `num_stages` deep; `Q_in_regs` holds Q in
-        registers, letting V reuse Q's shared memory."""
         self.dtype = dtype
         # Head dims padded to a multiple of 16, the MMA's k.
         self.tile_hdim = int(math.ceil(head_dim / 16) * 16)
@@ -302,8 +264,6 @@ class AmpereAttentionForward:
         num_threads,
         Q_in_regs=False,
     ) -> bool:
-        """Whether these parameters make a valid kernel: float16 or bfloat16, head dims multiples of 8, `tile_n` a
-        multiple of 16, whole warps, tiles fitting in SM80 shared memory and `2 * tile_m` threads' multiple."""
         if dtype not in [cutlass.Float16, cutlass.BFloat16]:
             return False
 
@@ -321,8 +281,6 @@ class AmpereAttentionForward:
         return (tile_m * 2) % num_threads == 0
 
     def _setup_attributes(self):
-        """Sets the shared-memory layouts of Q, K, V (`num_stages` each) and O, and the global-memory tiled copies:
-        cp.async 128-bit loads of Q, K and V and 128-bit stores of O."""
         sQ_layout_atom = smem_layout_atom(self.dtype, self.tile_hdim)
         sK_layout_atom = sQ_layout_atom
         sV_layout_atom = smem_layout_atom(self.dtype, self.tile_hdimv)
@@ -364,7 +322,6 @@ class AmpereAttentionForward:
         self.gmem_tiled_copy_O = cute.make_tiled_copy_tv(atom_universal_copy, tVO_layout, vQKVO_layout)
 
     def _get_tiled_mma(self):
-        """The m16n8k16 MMAs of S = Q K^T and O = P V: the CTA's warps stacked along m, 16 rows each."""
         tiled_mma_qk = cute.make_tiled_mma(
             warp.MmaF16BF16Op(self.dtype, Float32, (16, 8, 16)),
             (self.num_threads // 32, 1, 1),
@@ -378,8 +335,6 @@ class AmpereAttentionForward:
         return tiled_mma_qk, tiled_mma_pv
 
     def _get_shared_storage_cls(self):
-        """The CTA's shared memory: Q, K and V each 1024-byte aligned, or with `Q_in_regs` K and one region Q and V
-        share."""
         sQ_struct, sK_struct, sV_struct = [
             cute.struct.Align[cute.struct.MemRange[self.dtype, cute.cosize(layout)], 1024]
             for layout in (self.sQ_layout, self.sK_layout, self.sV_layout)
@@ -389,16 +344,12 @@ class AmpereAttentionForward:
 
         @cute.struct
         class SharedStorageQKV:
-            """Separate Q, K and V tiles."""
-
             sV: sV_struct
             sQ: sQ_struct
             sK: sK_struct
 
         @cute.struct
         class SharedStorageSharedQV:
-            """K's tiles and one region for Q, then V."""
-
             sQ: sQV_struct
             sK: sK_struct
 
@@ -419,12 +370,7 @@ class AmpereAttentionForward:
         is_first_n_block: cutlass.Constexpr = False,
         check_inf: cutlass.Constexpr = True,
     ):
-        """S = Q K^T of K/V block `n_block` (in pipeline stage `smem_pipe_read`), masked by `mask_fn`, folded into the
-        online softmax, and O += P V; meanwhile it loads the V block `num_stages` - 1 ahead and the next K block into
-        stage `smem_pipe_write`."""
-
         def sync():
-            """Waits for this block's K (or V) tile and for every thread to be past the stage it overwrites next."""
             cute.arch.cp_async_wait_group(self.num_stages * 2 - 2)
             cute.arch.barrier()
 
@@ -434,8 +380,6 @@ class AmpereAttentionForward:
         sync()
 
         def load_V_next():
-            """Starts loading the V block `num_stages` - 1 ahead (this block's when single-staged, then the only load
-            of a partial block that needs predicates)."""
             if self.num_stages == 1 or n_block - self.num_stages + 1 >= 0:
                 load_V(
                     n_block - self.num_stages + 1,
@@ -466,7 +410,6 @@ class AmpereAttentionForward:
         smem_pipe_write = self.advance_pipeline(smem_pipe_write)
 
         def load_K_next():
-            """Starts loading the K block `num_stages` ahead (the next one when single-staged)."""
             if n_block - self.num_stages >= 0:
                 load_K(n_block - self.num_stages, smem_pipe_write, need_predicates=False)
 
@@ -506,12 +449,10 @@ class AmpereAttentionForward:
         )
 
     def shift(self, seqlen_q, seqlen_k):
-        """The causal diagonal's shift: key `k` is seen by query `q` when `k <= q + shift`."""
         return self.causal_shift if const_expr(self.causal_shift is not None) else seqlen_k - seqlen_q
 
     @cute.jit
     def apply_scores(self, acc_S: cute.Tensor) -> None:
-        """Applies the traced score ops (`scores`) to the float32 scores `acc_S` in place."""
         for op in self.scores:
             dtype = op[-1]
 
@@ -523,8 +464,6 @@ class AmpereAttentionForward:
 
     @cute.jit
     def get_n_block_min_max(self, seqlen_q: Int32, seqlen_k: Int32, m_block: Int32):
-        """The K/V blocks [min, max) query block `m_block` attends to: all of them, or (causal) up to the diagonal of
-        its last row."""
         n_block_max = cute.ceil_div(seqlen_k, self.tile_n)
 
         if const_expr(self.is_causal):
@@ -537,8 +476,6 @@ class AmpereAttentionForward:
     def get_n_block_min_causal_mask(
         self, seqlen_q: Int32, seqlen_k: Int32, m_block: Int32, n_block_min: Int32
     ) -> Int32:
-        """The first K/V block (at least `n_block_min`) crossing query block `m_block`'s diagonal: blocks before it
-        need no causal mask."""
         n_idx = m_block * self.tile_m + self.shift(seqlen_q, seqlen_k)
         return cutlass.max(n_block_min, n_idx // self.tile_n)
 
@@ -554,8 +491,6 @@ class AmpereAttentionForward:
         mask_seqlen: cutlass.Constexpr[bool],
         mask_causal: cutlass.Constexpr[bool],
     ) -> None:
-        """Sets to -inf the scores of block (`m_block`, `n_block`) past seqlen_k (`mask_seqlen`) or above the causal
-        diagonal (`mask_causal`)."""
         acc_S_mn = layout_utils.reshape_acc_to_mn(acc_S)
         cS = cute.make_identity_tensor((self.tile_m, self.tile_n))
         tScS_mn = layout_utils.reshape_acc_to_mn(thr_mma.partition_C(cS))
@@ -581,7 +516,6 @@ class AmpereAttentionForward:
             causal_row_offset = 1 + self.shift(seqlen_q, seqlen_k) - n_block * self.tile_n - thr_col_offset
 
             for r in cutlass.range(cute.size(tScS_mn.shape[0]), unroll_full=True):
-                # The row's columns past its diagonal (and past seqlen_k) are masked.
                 row_idx = tScS_mn[r, 0][0] + m_block * self.tile_m
                 col_limit_right = row_idx + causal_row_offset
 
@@ -607,8 +541,6 @@ class AmpereAttentionForward:
         head_idx: Int32,
         batch_idx: Int32,
     ):
-        """Stores the CTA's output rows (in the input dtype, through shared `sO` for 16-byte stores) and their LSE,
-        skipping rows past seqlen_q."""
         rO = cute.make_fragment_like(acc_O, self.dtype)
         rO.store(acc_O.load().to(self.dtype))
         # Every thread has finished reading V (and Q) before O overwrites Q's shared memory.
@@ -662,7 +594,6 @@ class AmpereAttentionForward:
 
     @cute.jit
     def advance_pipeline(self, pipeline_index):
-        """The pipeline stage after `pipeline_index`, wrapping at `num_stages`."""
         return pipeline_index + 1 if pipeline_index < self.num_stages - 1 else 0
 
     @cute.jit
@@ -675,8 +606,6 @@ class AmpereAttentionForward:
         seqlen: Int32,
         headdim: Int32,
     ):
-        """Starts loading query tile `gQ` (block `block`) into `sQ`, skipping rows past `seqlen` (left unwritten: their
-        outputs are never stored)."""
         tQsQ, tQgQ = gmem_thr_copy.partition_D(sQ), gmem_thr_copy.partition_S(gQ)
         cQ = cute.make_identity_tensor((self.tile_m, self.tile_hdim))
         tQcQ = gmem_thr_copy.partition_S(cQ)
@@ -707,9 +636,6 @@ class AmpereAttentionForward:
         seqlen: Int32,
         need_predicates: cutlass.Constexpr,
     ):
-        """Starts loading K block `block` into pipeline stage `smem_pipe_write`, skipping rows past `seqlen` when
-        `need_predicates` (left stale: their scores are masked)."""
-        # Whether the copy's rows tile tile_n evenly, or its last pass overshoots.
         is_even_n_smem_k = self.tile_n % gmem_tiled_copy.tiler_mn[0].shape == 0
 
         if const_expr(need_predicates or not is_even_n_smem_k):
@@ -763,8 +689,7 @@ class AmpereAttentionForward:
         seqlen: Int32,
         need_predicates: cutlass.Constexpr,
     ):
-        """Starts loading V block `block` into pipeline stage `smem_pipe_write`, zero-filling rows past `seqlen` when
-        `need_predicates` (P is 0 there, but stale V could hold NaN or inf)."""
+        """Zero-fills OOB rows when `need_predicates` (P is 0 there, but stale V could hold NaN or inf)."""
         is_even_n_smem_v = self.tile_n % gmem_tiled_copy.tiler_mn[0].shape == 0
 
         if const_expr(need_predicates or not is_even_n_smem_v):
@@ -828,8 +753,6 @@ class AmpereAttentionForward:
         tiled_mma_pv: cute.TiledMma,
         SharedStorage: cutlass.Constexpr,
     ):
-        """One CTA: query rows `m_block` of one head and batch (the block index), attended over K/V blocks from the
-        last to the first, then normalized and stored with their LSE."""
         tidx, _, _ = cute.arch.thread_idx()
         m_block, head_idx, batch_idx = cute.arch.block_idx()
         seqlen_q = mQ.shape[0]
@@ -838,9 +761,6 @@ class AmpereAttentionForward:
         # A CTA whose rows see no key (causal, seqlen_q > seqlen_k) still runs one fully masked block 0.
         n_block = cutlass.max(n_block_max - 1, 0)
 
-        # ///////////////////////////////////////////////////////////////////////////////
-        # This CTA's tiles of Q, K and V.
-        # ///////////////////////////////////////////////////////////////////////////////
         blkQ_shape = (self.tile_m, self.tile_hdim)
         blkK_shape = (self.tile_n, self.tile_hdim)
         blkV_shape = (self.tile_n, self.tile_hdimv)
@@ -852,9 +772,6 @@ class AmpereAttentionForward:
         gK = cute.local_tile(mK_cur, blkK_shape, (None, 0))
         gV = cute.local_tile(mV_cur, blkV_shape, (None, 0))
 
-        # ///////////////////////////////////////////////////////////////////////////////
-        # Shared memory.
-        # ///////////////////////////////////////////////////////////////////////////////
         smem = cutlass.utils.SmemAllocator()
         storage = smem.allocate(SharedStorage)
         sQ = storage.sQ.get_tensor(sQ_layout)
@@ -874,9 +791,6 @@ class AmpereAttentionForward:
         tKsK, tKgK = gmem_thr_copy_K.partition_D(sK), gmem_thr_copy_K.partition_S(gK)
         tVsV, tVgV = gmem_thr_copy_V.partition_D(sV), gmem_thr_copy_V.partition_S(gV)
 
-        # ///////////////////////////////////////////////////////////////////////////////
-        # MMA partitions and the output accumulator.
-        # ///////////////////////////////////////////////////////////////////////////////
         thr_mma_qk = tiled_mma_qk.get_slice(tidx)
         thr_mma_pv = tiled_mma_pv.get_slice(tidx)
         tSrQ = thr_mma_qk.make_fragment_A(thr_mma_qk.partition_A(sQ))
@@ -886,9 +800,6 @@ class AmpereAttentionForward:
         acc_O = cute.make_rmem_tensor(acc_shape_O, Float32)
         acc_O.fill(0.0)
 
-        # ///////////////////////////////////////////////////////////////////////////////
-        # ldmatrix copies from shared memory to the MMA's registers (V's transposed).
-        # ///////////////////////////////////////////////////////////////////////////////
         smem_copy_atom_QK = cute.make_copy_atom(warp.LdMatrix8x8x16bOp(transpose=False, num_matrices=4), self.dtype)
         smem_copy_atom_V = cute.make_copy_atom(warp.LdMatrix8x8x16bOp(transpose=True, num_matrices=4), self.dtype)
         smem_thr_copy_Q = cute.make_tiled_copy_A(smem_copy_atom_QK, tiled_mma_qk).get_slice(tidx)
@@ -898,9 +809,7 @@ class AmpereAttentionForward:
         tSsK = smem_thr_copy_K.partition_S(sK)
         tOsVt = smem_thr_copy_V.partition_S(sVt)
 
-        # ///////////////////////////////////////////////////////////////////////////////
-        # Bounds: head-dim predicates in registers, sequence bounds checked with `if` per row (fewer registers).
-        # ///////////////////////////////////////////////////////////////////////////////
+        # Head-dim predicates stay in registers; sequence bounds use per-row `if` to save registers.
         cK = cute.make_identity_tensor((self.tile_n, self.tile_hdim))
         tKcK = gmem_thr_copy_K.partition_S(cK)
         t0KcK = gmem_thr_copy_K.get_slice(0).partition_S(cK)
@@ -980,15 +889,11 @@ class AmpereAttentionForward:
             load_V=load_V,
         )
 
-        # ///////////////////////////////////////////////////////////////////////////////
-        # Prologue: Q, then the last K/V blocks (the only ones that can be partial).
-        # ///////////////////////////////////////////////////////////////////////////////
         gmem_thr_copy_Q = gmem_tiled_copy_Q.get_slice(tidx)
         self.load_Q(gmem_thr_copy_Q, gQ, sQ, m_block, seqlen=seqlen_q, headdim=mQ.shape[1])
         cute.arch.cp_async_commit_group()
 
         def preprocess_Q():
-            """Waits for Q and, with `Q_in_regs`, loads it into the MMA's registers."""
             # Q's group is followed by every K and V stage's (2 * num_stages - 1), or with Q_in_regs by K's first
             # stage's alone (upstream waits for 2 * num_stages - 1 there too, reading Q early past one stage).
             cute.arch.cp_async_wait_group(1 if const_expr(self.Q_in_regs) else self.num_stages * 2 - 1)
@@ -1031,10 +936,6 @@ class AmpereAttentionForward:
         if const_expr(not self.Q_in_regs):
             preprocess_Q()
 
-        # ///////////////////////////////////////////////////////////////////////////////
-        # Mainloop: the last block masked to seqlen_k, then (causal) the blocks crossing the diagonal, then the rest
-        # unmasked.
-        # ///////////////////////////////////////////////////////////////////////////////
         smem_pipe_read = Int32(0)
         smem_pipe_write = Int32(self.num_stages - 1)
         compute_one_n_block(
@@ -1072,13 +973,9 @@ class AmpereAttentionForward:
             smem_pipe_read = self.advance_pipeline(smem_pipe_read)
             smem_pipe_write = self.advance_pipeline(smem_pipe_write)
 
-        # Normalize the output by the row sums, which become the LSE.
         row_scale = softmax.finalize()
         softmax.rescale_O(acc_O, row_scale)
 
-        # ///////////////////////////////////////////////////////////////////////////////
-        # Epilogue, staging O in Q's shared memory.
-        # ///////////////////////////////////////////////////////////////////////////////
         sO = cute.make_tensor(sQ.iterator, sO_layout)
         self.epilogue(
             acc_O,
@@ -1105,9 +1002,6 @@ class AmpereAttentionForward:
         mLSE: cute.Tensor | None,
         stream: cuda.CUstream,
     ):
-        """Launches the forward on `stream`: Q (batch, seqlen_q, heads, head_dim), K (batch, seqlen_k, kv_heads,
-        head_dim), V (batch, seqlen_k, kv_heads, head_dim_v) and O (batch, seqlen_q, heads, head_dim_v), each with a
-        contiguous last dimension, and float32 LSE (batch, heads, seqlen_q) or None."""
         if const_expr(not (mQ.element_type == mK.element_type == mV.element_type == mO.element_type == self.dtype)):
             raise TypeError("Q, K, V and O must all be of the kernel's dtype")
 

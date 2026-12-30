@@ -1,5 +1,3 @@
-//! Encodes row gathers from `[vocab, width]` tables on TPU, on the SparseCore when the layout allows.
-
 use crate::DType;
 use crate::codegen::devices::tpu::Tpu;
 use crate::codegen::devices::tpu::{Kernel, Pallas, Rows};
@@ -14,19 +12,11 @@ use crate::runtime::kernel::Launch as _;
 use crate::runtime::kernel::tpu::{Indices, SparseCore, Values};
 use crate::runtime::kernel::tpu::{Operand, TpuLaunch};
 
-/// Most bytes of fetched tiles per output block.
 const BLOCK_BYTES: usize = 8 << 20;
-
-/// Most indices loaded into scalar memory at once.
 const WINDOW: usize = 8192;
-
-/// Most output rows per block.
 const ROWS: usize = 64;
-
-/// Most bytes one SparseCore chunk of gathered rows may take.
 const SPARSE_CORE_CHUNK: usize = 128 << 10;
 
-/// Rejects gathers the kernels don't cover: only table rows at int32 indices along axis 0.
 fn checked(step: &StepBase) -> Result<(), String> {
     let (table, ids) = (&step.inputs[0].1, &step.inputs[1].1);
     let failed = |what: &str| Err(format!("{what} does not run on TPU yet: {table} at {ids}"));
@@ -46,7 +36,6 @@ fn checked(step: &StepBase) -> Result<(), String> {
     Ok(())
 }
 
-/// The TensorCore kernel gathering table rows at int32 indices along axis 0, rejecting layouts it doesn't cover.
 pub(crate) fn kernel(step: &StepBase) -> Result<Kernel, String> {
     checked(step)?;
 
@@ -55,7 +44,6 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Kernel, String> {
     let (vocab, width) = (table.shape[0], table.shape[1]);
 
     let tile = Layout::new(table.dtype, &[1, 1])?.rows;
-    // `tile` table rows share one TPU tile; output blocks hold whole tiles of rows.
     let rank = ids.shape.len();
     let s = ids.shape[rank - 1];
     let r = if rank >= 2 { ids.shape[rank - 2] } else { 1 };
@@ -65,7 +53,6 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Kernel, String> {
         _ => vec![ids.shape[..rank - 2].iter().product(), r, s],
     };
 
-    // Index windows read `rw` rows of `cw` indices; they must tile the index array.
     let rw = match r {
         _ if rank == 1 => 1,
         r if r.is_multiple_of(8) => 8,
@@ -81,7 +68,6 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Kernel, String> {
 
     let whole = |b: &usize| s.is_multiple_of(*b) && cw.is_multiple_of(*b);
 
-    // Else one block of every index of a window that spans the last dim (a block of the output's whole rows).
     let bm = match (1..=ROWS / tile).rev().map(|k| k * tile).find(whole) {
         Some(bm) => bm,
         None if s < tile || (cw == s && s <= ROWS) => s,
@@ -112,9 +98,6 @@ pub(crate) fn kernel(step: &StepBase) -> Result<Kernel, String> {
     Ok(kernel)
 }
 
-/// The kernel of the `take_along_axis` step: a 32-bit operand of rank 2 or more at int32 indices, each viewed at its
-/// tile-padded shape (`lumen.codegen.gather.tpu.take_along_axis`, by the axis: the last, the second-last or an earlier
-/// one); rejects others.
 pub(crate) fn take_along_axis(step: &StepBase) -> Result<Kernel, String> {
     let Primitive::TakeAlongAxis { axis } = step.primitive else {
         unreachable!("a take_along_axis step")
@@ -149,7 +132,6 @@ pub(crate) fn take_along_axis(step: &StepBase) -> Result<Kernel, String> {
     let (xv, iv) = (operand.padded(), indices.padded());
     let lead = &ids.shape[..rank - 2];
 
-    // The operand's row-major strides over its leading dims, in slabs.
     let mut strides = vec![1; rank - 2];
 
     for d in (0..(rank - 2).saturating_sub(1)).rev() {
@@ -189,8 +171,7 @@ pub(crate) fn take_along_axis(step: &StepBase) -> Result<Kernel, String> {
     Ok(kernel)
 }
 
-/// Encodes the gather on the SparseCore when rows are 32-bit, whole lanes and tile-aligned in the shared region;
-/// returns whether it did. Rejects gathers no kernel covers.
+/// Runs on the SparseCore if rows are 32-bit, whole lanes, and tile-aligned; returns whether it ran.
 pub(crate) fn sparse_core(
     index: usize,
     step: &StepBase,
@@ -199,7 +180,6 @@ pub(crate) fn sparse_core(
 ) -> Result<bool, String> {
     checked(step)?;
 
-    // A chip without SparseCores runs it on the TensorCore.
     let Some(mesh) = crate::device::tpu::chip::chip().sparse_core else {
         return Ok(false);
     };
@@ -213,8 +193,6 @@ pub(crate) fn sparse_core(
     };
 
     let column = words / lanes();
-    // The SparseCore views the table's and the output's buffers as rows `width` wide: each a whole number of tiles
-    // of those rows, the table and output starting at one.
     let operands = [inputs[1].clone(), inputs[0].clone(), output.clone()];
     let located = crate::runtime::kernel::tpu::locate(&operands)?;
 
@@ -235,7 +213,6 @@ pub(crate) fn sparse_core(
         return Ok(false);
     }
 
-    // A chunk of `k` rows is written whole into the output's view, so it fits there.
     let Some(k) = [256, 128, 64, 32, 16, 8]
         .into_iter()
         .find(|k| k * words * 4 <= SPARSE_CORE_CHUNK && *k <= out.rows() * lanes() / words)
@@ -253,7 +230,7 @@ pub(crate) fn sparse_core(
 
     let n = ids.numel();
     let s = ids.shape[ids.shape.len() - 1];
-    // Indices map to consecutive output rows unless padding of a ragged last index dim breaks that.
+    // Ragged last index dim padding breaks contiguous output-row mapping.
     let linear = n == s || s.is_multiple_of(8);
     let workers = mesh[0] * mesh[1];
     let count = n.next_multiple_of(k * workers);
@@ -308,7 +285,6 @@ pub(crate) fn sparse_core(
     Ok(true)
 }
 
-/// A gather: on the SparseCore when its buffers' rows allow (known only at launch), else its TensorCore kernel.
 pub(crate) struct Gather;
 
 impl crate::codegen::kernel::Kernel for Gather {
@@ -316,8 +292,6 @@ impl crate::codegen::kernel::Kernel for Gather {
     type Buffers = Pointers;
     type Config = ();
 
-    /// Runs the gather on the SparseCore if it takes it, else its Pallas kernel; with neither, fails with the
-    /// TensorCore kernel's error.
     fn run(&self, step: &TpuStep, config: Option<&()>, p: &Pointers) -> Result<(), String> {
         if sparse_core(p.index, step, &p.inputs, &p.output)? {
             return Ok(());

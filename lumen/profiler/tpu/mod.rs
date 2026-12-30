@@ -1,5 +1,3 @@
-//! TPU kernel timing: records launches during a session, then matches them to the custom-call runs
-//! in the device profile (an XSpace protobuf) and records each as a device event.
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
@@ -13,13 +11,11 @@ unsafe extern "C" {
     fn lumen_tpu_profiler_free();
 }
 
-/// Recorded launches: `(device index, context, kernel name, host time it was launched or last seen running)`.
+/// `(device_index, context, kernel_name, host_ns_launched_or_last_seen)`
 type Launches = Vec<(usize, GpuContext, String, u64)>;
 
-/// Launches recorded in the running session, if any.
 static SESSION: Mutex<Option<Launches>> = Mutex::new(None);
 
-/// Waits for every TPU to go idle, then starts the device profiler.
 pub(crate) fn start() -> Result<(), String> {
     for index in 0..TPU.device_count() {
         crate::runtime::stream::tpu::wait(index)?;
@@ -33,7 +29,6 @@ pub(crate) fn start() -> Result<(), String> {
     Ok(())
 }
 
-/// Records a launch of `kernel` on TPU `index`, when TPUs are being profiled.
 pub(crate) fn launched(index: usize, kernel: &str) {
     let Some(context) = super::gpu_context(Device::Tpu(index)) else {
         return;
@@ -44,7 +39,6 @@ pub(crate) fn launched(index: usize, kernel: &str) {
     }
 }
 
-/// Marks the last `count` launches on TPU `index` as having run by now.
 pub(crate) fn ran(index: usize, count: usize) {
     let now = super::now_ns();
 
@@ -55,7 +49,6 @@ pub(crate) fn ran(index: usize, count: usize) {
     }
 }
 
-/// Stops the device profiler and records each launch with its device run, named after its op via `name_of`.
 pub(crate) fn stop(name_of: impl Fn(u64) -> Option<String>) -> Result<(), String> {
     let Some(launches) = SESSION.lock().unwrap_or_else(|e| e.into_inner()).take() else {
         return Ok(());
@@ -115,10 +108,9 @@ pub(crate) fn stop(name_of: impl Fn(u64) -> Option<String>) -> Result<(), String
     Ok(())
 }
 
-/// Each device's custom-call runs as `(start, end)` nanoseconds on the device clock, in order.
+/// Device `(start_ns, end_ns)` per custom-call run, in order.
 type Runs = VecDeque<(u64, u64)>;
 
-/// Reads `Runs` per TPU out of a serialized XSpace.
 fn runs(space: &[u8]) -> Vec<(usize, Runs)> {
     let mut out = Vec::new();
 
@@ -173,17 +165,13 @@ fn runs(space: &[u8]) -> Vec<(usize, Runs)> {
     out
 }
 
-/// A decoded protobuf field value.
 #[derive(Clone, Copy)]
 enum Value<'a> {
-    /// A varint or fixed-width integer.
     Int(u64),
-    /// A length-delimited payload.
     Bytes(&'a [u8]),
 }
 
 impl<'a> Value<'a> {
-    /// The integer, or 0 for a payload.
     fn int(self) -> u64 {
         match self {
             Value::Int(v) => v,
@@ -191,7 +179,6 @@ impl<'a> Value<'a> {
         }
     }
 
-    /// The payload, or empty for an integer.
     fn bytes(self) -> &'a [u8] {
         match self {
             Value::Bytes(b) => b,
@@ -200,11 +187,9 @@ impl<'a> Value<'a> {
     }
 }
 
-/// Iterator over the `(field number, value)` pairs of a protobuf message; stops at an unsupported wire type.
 struct Fields<'a>(&'a [u8]);
 
 impl<'a> Fields<'a> {
-    /// Reads a base-128 varint.
     fn varint(&mut self) -> Option<u64> {
         let mut v = 0u64;
 
@@ -221,7 +206,6 @@ impl<'a> Fields<'a> {
         None
     }
 
-    /// Takes the next `n` bytes.
     fn take(&mut self, n: usize) -> Option<&'a [u8]> {
         let (taken, rest) = self.0.split_at_checked(n)?;
         self.0 = rest;
@@ -232,7 +216,6 @@ impl<'a> Fields<'a> {
 impl<'a> Iterator for Fields<'a> {
     type Item = (u64, Value<'a>);
 
-    /// Decodes the next field from its key's wire type (varint, 64-bit, length-delimited or 32-bit).
     fn next(&mut self) -> Option<Self::Item> {
         let key = self.varint()?;
         let fixed = |b: &[u8]| b.iter().rev().fold(0u64, |v, &x| v << 8 | u64::from(x));
@@ -255,7 +238,6 @@ impl<'a> Iterator for Fields<'a> {
     }
 }
 
-/// The first field numbered `number` in `message`.
 fn field(message: &[u8], number: u64) -> Option<Value<'_>> {
     Fields(message).find_map(|(n, v)| (n == number).then_some(v))
 }

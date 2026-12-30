@@ -1,6 +1,3 @@
-//! Launching Triton kernels from Rust: Triton compiles each kernel once (from Python) for its launch's
-//! argument classes, then every launch is a `cuLaunchKernel` from here, without Python or the GIL.
-
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -9,31 +6,25 @@ use half::{bf16, f16};
 
 use crate::{DType, Tensor};
 
-/// A runtime argument of a Triton kernel launch.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Value {
-    /// A tensor's device address, with its element dtype (part of the kernel's signature).
     Pointer(u64, DType),
     Int(i128),
     Float(f64),
     Bool(bool),
-    /// A struct passed by value, its first `.1` bytes (a CuTe tensor: see `cuda_gemm`).
+    /// By-value struct; only the first `.1` bytes are valid.
     Struct([u8; PARAM_BYTES], usize),
 }
 
-/// Bytes of the widest parameter a launch passes (a rank-3 CuTe tensor's struct).
 pub(crate) const PARAM_BYTES: usize = 40;
 
 impl Value {
-    /// Tensor `t` passed by its device address.
     pub(crate) fn of(t: &Tensor) -> Self {
         Value::Pointer(t.data_ptr() as u64, t.dtype())
     }
 
-    /// One-element host tensor `t` passed by value as `lumen.codegen.devices.triton.scalar` passes it: a float64
-    /// as its bits, another float as a float, an int or bool as itself.
+    /// Reads a 1-element host tensor as a launch scalar (f64 as raw bits).
     pub(crate) fn scalar(t: &Tensor) -> Self {
-        /// The element at `t`'s address, read where it sits in host memory.
         fn read<T: Copy>(t: &Tensor) -> T {
             assert!(
                 matches!(t.device(), crate::Device::Cpu(_)),
@@ -61,8 +52,6 @@ impl Value {
         }
     }
 
-    /// What Triton specializes this value on: a pointer's dtype and 16-byte alignment, an int's type (by
-    /// range) and divisibility by 16 (and whether it is 1), a float, a bool.
     pub(crate) fn class(&self) -> Class {
         match *self {
             Value::Pointer(at, dtype) => Class::Pointer(dtype, at % 16 == 0),
@@ -82,7 +71,6 @@ impl Value {
     }
 }
 
-/// An int's Triton type, by its value's range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Width {
     I32,
@@ -90,21 +78,18 @@ pub(crate) enum Width {
     U64,
 }
 
-/// The class Triton specializes a launch's value on; launches of one class reuse one compiled kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Class {
-    /// A pointer's dtype and whether it is 16-byte aligned.
+    /// `(dtype, 16-byte aligned)`.
     Pointer(DType, bool),
-    /// An int's type, whether 16 divides it and whether it is 1.
+    /// `(width, divisible by 16, equals 1)`.
     Int(Width, bool, bool),
     Float,
     Bool,
-    /// A struct of this many bytes.
     Struct(usize),
 }
 
 impl Class {
-    /// Triton's name for this class in a signature (`*fp32D`, `i32D`, `i641`, `fp32`, `i1`).
     fn name(self) -> String {
         match self {
             Class::Pointer(dtype, aligned) => {
@@ -130,27 +115,22 @@ impl Class {
     }
 }
 
-/// A kernel Triton compiled for one class of launches, as this module launches it.
 pub(crate) struct Compiled {
-    /// The loaded `CUfunction`, kept alive by Triton's cache.
+    /// Kept alive by Triton's cache.
     pub(crate) function: usize,
     pub(crate) warps: u32,
-    /// Dynamic shared memory in bytes.
     pub(crate) shared: u32,
-    /// Whether a plain `cuLaunchKernel` launches it; otherwise Python's launcher must.
     pub(crate) plain: bool,
-    /// Each runtime parameter's Triton type, in order; `constexpr` where Triton specialized it away.
+    /// `constexpr` where Triton specialized the parameter away.
     pub(crate) types: Vec<String>,
 }
 
-/// The cache key of a launch of kernel `identity` (its source, constexprs and launch options) on CUDA
-/// device `device` with `values`.
 pub(crate) fn key(identity: &str, device: usize, values: &[Value]) -> String {
     let classes: Vec<String> = values.iter().map(|v| v.class().name()).collect();
     format!("{identity}|cuda:{device}|{}", classes.join(","))
 }
 
-/// The compiled kernel for `key`, made by `compile` on first use; compilation errors aren't cached.
+/// Compilation errors are not cached.
 pub(crate) fn compiled(
     key: &str,
     compile: impl FnOnce() -> Result<Compiled, String>,
@@ -177,7 +157,6 @@ pub(crate) fn compiled(
     Ok(c)
 }
 
-/// `dlopen` flag: resolve every symbol now.
 const RTLD_NOW: c_int = 2;
 
 #[link(name = "dl")]
@@ -187,7 +166,6 @@ unsafe extern "C" {
     fn dlerror() -> *const c_char;
 }
 
-/// `cuLaunchKernel`: function, grid, block, dynamic shared bytes, stream, parameters, extra.
 pub(crate) type LaunchKernel = unsafe extern "C" fn(
     *mut c_void,
     c_uint,
@@ -202,10 +180,8 @@ pub(crate) type LaunchKernel = unsafe extern "C" fn(
     *mut *mut c_void,
 ) -> c_int;
 
-/// `cuGetErrorString`: a driver error's message.
 pub(crate) type ErrorString = unsafe extern "C" fn(c_int, *mut *const c_char) -> c_int;
 
-/// `cuStreamGetCaptureInfo_v2`: stream, status, capture id, graph, dependencies, their count.
 type CaptureInfo = unsafe extern "C" fn(
     *mut c_void,
     *mut c_int,
@@ -215,19 +191,14 @@ type CaptureInfo = unsafe extern "C" fn(
     *mut usize,
 ) -> c_int;
 
-/// `cuGraphGetNodes`: graph, nodes (null to count them), their count.
 type GraphNodes = unsafe extern "C" fn(*mut c_void, *mut *mut c_void, *mut usize) -> c_int;
 
-/// `cuDeviceGet`: the device handle of an ordinal.
 type DeviceGet = unsafe extern "C" fn(*mut c_int, c_int) -> c_int;
 
-/// `cuDeviceGetAttribute`: value, attribute, device.
 type DeviceAttribute = unsafe extern "C" fn(*mut c_int, c_int, c_int) -> c_int;
 
-/// `CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT`.
 const MULTIPROCESSOR_COUNT: c_int = 16;
 
-/// The CUDA driver entry points this module calls.
 pub(crate) struct Driver {
     pub(crate) launch: LaunchKernel,
     pub(crate) error: ErrorString,
@@ -237,7 +208,6 @@ pub(crate) struct Driver {
     device_attribute: DeviceAttribute,
 }
 
-/// Loads `libcuda.so.1` once and resolves the driver entry points.
 pub(crate) fn driver() -> Result<&'static Driver, String> {
     static DRIVER: OnceLock<Result<Driver, String>> = OnceLock::new();
 
@@ -292,7 +262,6 @@ pub(crate) fn driver() -> Result<&'static Driver, String> {
         .map_err(Clone::clone)
 }
 
-/// The SM count of CUDA device `device` (its ordinal), read from the driver once.
 pub(crate) fn sm_count(device: usize) -> Result<usize, String> {
     static COUNTS: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
 
@@ -321,7 +290,6 @@ pub(crate) fn sm_count(device: usize) -> Result<usize, String> {
     }
 }
 
-/// Nodes in the graph lumen's capture stream is capturing, or `None` while none captures.
 fn captured_nodes() -> Option<usize> {
     let stream = crate::runtime::stream::cuda::launch_stream();
 
@@ -349,8 +317,6 @@ fn captured_nodes() -> Option<usize> {
         .then_some(count)
 }
 
-/// Runs `run`, `step`'s launches; while a CUDA graph captures, records that each node they add to it is
-/// `step`'s, so a profiled replay names its kernels and gives them its types.
 pub(crate) fn counted<R>(step: &crate::plan::StepBase, run: impl FnOnce() -> R) -> R {
     let Some(before) = captured_nodes() else {
         return run();
@@ -363,7 +329,6 @@ pub(crate) fn counted<R>(step: &crate::plan::StepBase, run: impl FnOnce() -> R) 
     result
 }
 
-/// The bytes Triton type `ty` passes `value` as, or `None` for a parameter specialized away.
 pub(crate) fn bytes(ty: &str, value: Value) -> Result<Option<[u8; 8]>, String> {
     let mut out = [0u8; 8];
 

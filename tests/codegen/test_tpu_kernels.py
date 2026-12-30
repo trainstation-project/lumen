@@ -1,5 +1,3 @@
-"""Tests for TPU kernels: dots and their merging and epilogues, flash attention, row and reduction kernels, elementwise fusions, gathers and code dumps."""
-
 import numpy as np
 import pytest
 
@@ -12,14 +10,12 @@ pytestmark = pytest.mark.tpu
 
 
 def floats(t):
-    """Copies ``t`` to the host as a float32 numpy array."""
     return lumen.to_numpy(t.to("cpu").to(dtype="float32"))
 
 
 @pytest.mark.parametrize("dtype, tol", [("float32", 1e-5), ("bfloat16", 1e-2)])
 @pytest.mark.parametrize("g, x", [([128, 256], [128, 512]), ([4096, 1024], [4096, 2048])])
 def test_a_transposed_lhs(g, x, dtype, tol):
-    """A dot with a transposed left operand matches numpy in float32 and bfloat16."""
     rng = np.random.default_rng(0)
     a, b = (tpu(rng.standard_normal(s, dtype=np.float32), dtype) for s in (g, x))
     y = lumen.compile(lambda a, b: F.matmul(a.t(), b, "float32", a.dtype))(a, b)
@@ -36,7 +32,6 @@ def test_a_transposed_lhs(g, x, dtype, tol):
     ],
 )
 def test_bfloat16_dots_split_their_words_by_parity(lhs, rhs):
-    """bfloat16 dots, 2-D and batched, give bfloat16 results matching numpy."""
     rng = np.random.default_rng(0)
     x, w = (tpu(rng.standard_normal(s, dtype=np.float32), "bfloat16") for s in (lhs, rhs))
     y = lumen.compile(lambda x, w: F.matmul(x, w, "float32", x.dtype))(x, w)
@@ -46,16 +41,12 @@ def test_bfloat16_dots_split_their_words_by_parity(lhs, rhs):
 
 
 def test_a_dot_the_kernel_cannot_run_says_why():
-    """An int32 dot fails to compile, saying the kernel needs float32 accumulation."""
     x, w = lumen.zeros([8, 128], "int32").to("tpu"), lumen.zeros([128, 128], "int32").to("tpu")
     with pytest.raises(RuntimeError, match="accumulating in float32"):
         lumen.compile(lambda x, w: F.matmul(x, w, "int32", "int32"))(x, w)
 
 
 def test_programs_of_other_primitives_say_they_do_not_run_yet():
-    """Outside a kernel, a TPU program runs dots, elementwise primitives,
-    reductions and Pallas kernels: another primitive (a cumulative sum) fails
-    to compile, saying it does not run on a TPU yet."""
     x = lumen.ones([8, 128]).to("tpu")
     with pytest.raises(RuntimeError, match="cumsum does not run on TPU yet"):
         lumen.compile(lambda a: lumen.functional.cumsum(a, 0), device="tpu")(x)
@@ -63,9 +54,6 @@ def test_programs_of_other_primitives_say_they_do_not_run_yet():
 
 @pytest.mark.all_devices
 def test_the_profiler_times_each_tpu_program():
-    """``ProfilerActivity.TPU``: each step's kernel run, timed by libtpu's
-    profiler, on its device's row, inside the op that launched it: its
-    kernel named and typed as an MPS kernel is."""
     from lumen.profiler import ProfilerActivity, profile
 
     if lumen.tpu.device_count() < 2:
@@ -90,26 +78,21 @@ def test_the_profiler_times_each_tpu_program():
 
 
 def test_a_sum_over_a_middle_dimension_says_so():
-    """A sum over a middle axis fails to compile, saying it does not run on TPU yet."""
     x = lumen.ones([4, 64, 128]).to("tpu")
     with pytest.raises(RuntimeError, match="reduce_sum does not run on TPU yet"):
         lumen.compile(lambda x: lumen.functional.sum(x, 1))(x)
 
 
 class Projections(lumen.nn.Module):
-    """Several projections of one input, each negated."""
-
     ws: list
 
     def __call__(self, x):
-        """Returns ``-(x @ w.T)`` for each weight."""
         return [-F.matmul(x, w.t(), "float32", x.dtype) for w in self.ws]
 
 
 @pytest.mark.parametrize("dtype, tol", [("float32", 1e-5), ("bfloat16", 1e-2)], ids=["float32", "bfloat16"])
 @pytest.mark.parametrize("sizes", [[256, 128, 128], [512, 512], [1024, 2048]], ids=["qkv", "pair", "wide"])
 def test_dots_of_one_input_merge_into_one_matmul(sizes, dtype, tol):
-    """Dots sharing an input and packable weights merge into one matmul with their epilogues, and match numpy."""
     d, m = 256, 64
     meta = lambda *shape: lumen.empty(list(shape), dtype, "meta")
     make = lambda: Projections([meta(h, d) for h in sizes])
@@ -134,25 +117,17 @@ def test_dots_of_one_input_merge_into_one_matmul(sizes, dtype, tol):
 
 
 class CastProjections(lumen.nn.Module):
-    """Projections of one input by float32 weights rounded to bfloat16 on the way to the matmul."""
-
     ws: list
 
     def __call__(self, x):
-        """Returns ``x @ w.T.bfloat16()`` for each weight, in bfloat16."""
         return [F.matmul(x, w.t().bfloat16(), "float32", "bfloat16") for w in self.ws]
 
 
 def test_cast_weights_an_update_also_reads_merge_into_one_matmul():
-    """Projections whose float32 weights are cast to bfloat16 for the matmul
-    and also updated in the same step (as an optimizer does) merge into one
-    matmul: each weight is whole tile rows of the packed block, read and
-    written in place. The products and the updated weights match numpy."""
     d, h, m = 640, 640, 1024
     meta = lambda *shape, dtype="float32": lumen.empty(list(shape), dtype, "meta")
 
     def step(model, x):
-        """The projections negated, then each weight halved in place."""
         ys = [-y for y in model(x)]
         for w in model.ws:
             w.copy_(w * 0.5)
@@ -176,7 +151,6 @@ def test_cast_weights_an_update_also_reads_merge_into_one_matmul():
 
 
 def tpu(a, dtype="float32"):
-    """Returns numpy array ``a`` as a ``dtype`` tensor on the TPU."""
     return lumen.from_numpy(a).to(dtype=dtype).to("tpu")
 
 
@@ -205,7 +179,6 @@ def tpu(a, dtype="float32"):
     ids=["relu", "residual and cast", "the dot's value read too"],
 )
 def test_a_dots_elementwise_consumers_are_its_epilogue(f, expected, labels):
-    """Elementwise consumers of a dot (also when the dot's value is read too) run as its kernel's epilogue."""
     rng = np.random.default_rng(0)
     a, b = rng.standard_normal([256, 512], dtype=np.float32), rng.standard_normal([512, 384], dtype=np.float32) / 16
     c = rng.standard_normal([256, 384], dtype=np.float32)
@@ -220,24 +193,18 @@ def test_a_dots_elementwise_consumers_are_its_epilogue(f, expected, labels):
 
 
 class GatedPair(lumen.nn.Module):
-    """SwiGLU gate ``silu(x @ w1.T) * (x @ w2.T)``."""
-
     w1: lumen.Tensor
     w2: lumen.Tensor
 
     def __call__(self, x):
-        """Returns the gated product of the two projections of ``x``."""
         g, u = F.matmul(x, self.w1.t(), "float32", x.dtype), F.matmul(x, self.w2.t(), "float32", x.dtype)
         return g * lumen.functional.sigmoid(g) * u
 
 
 class Product(lumen.nn.Module):
-    """The elementwise product of three projections of one input."""
-
     ws: list
 
     def __call__(self, x):
-        """Returns ``(x @ w0.T) * (x @ w1.T) * (x @ w2.T)``."""
         q, k, v = (F.matmul(x, w.t(), "float32", x.dtype) for w in self.ws)
         return q * k * v
 
@@ -260,7 +227,6 @@ class Product(lumen.nn.Module):
     ids=["swiglu", "three"],
 )
 def test_merged_members_combined_are_one_epilogue(make, steps, expected, dtype, tol):
-    """Merged dots whose results combine elementwise run as one kernel with one epilogue, and match numpy."""
     d, h, m = 256, 512, 64
     meta = lambda *shape: lumen.empty(list(shape), dtype, "meta")
     model = make(meta, h, d)
@@ -287,26 +253,17 @@ def test_merged_members_combined_are_one_epilogue(make, steps, expected, dtype, 
 
 
 class QKV(lumen.nn.Module):
-    """Query, key and value projections of one input."""
-
     ws: list
 
     def __call__(self, x):
-        """Returns ``x @ w.T`` for each weight."""
         return [F.matmul(x, w.t(), "float32", x.dtype) for w in self.ws]
 
 
 @pytest.mark.parametrize("d, h, m", [(256, 256, 128), (640, 640, 1024)], ids=["one column block", "five"])
 def test_projections_backward_merges_into_two_dots(d, h, m):
-    """The backward of three projections merges into one dot for the weight
-    gradients and one for the input's, without concatenates. The weight
-    gradients' dot splits its rows into the three weights' and writes each
-    weight's column blocks only on its own rows' steps (with several, a
-    weight's later steps once wrote blocks it never computed)."""
     meta = lambda *shape: lumen.empty(list(shape), "float32", "meta")
 
     def step(model, x, g):
-        """Backpropagates ``g`` through ``q * k * v`` and returns the weight and input gradients."""
         q, k, v = model(x)
         (q * k * v).backward(g)
         return [w.grad for w in model.ws] + [x.grad]
@@ -334,25 +291,20 @@ def test_projections_backward_merges_into_two_dots(d, h, m):
 
 
 class SwiGLU(lumen.nn.Module):
-    """SwiGLU MLP ``(silu(x @ w1.T) * (x @ w3.T)) @ w2.T``."""
-
     w1: lumen.Tensor
     w3: lumen.Tensor
     w2: lumen.Tensor
 
     def __call__(self, x):
-        """Returns the SwiGLU MLP of ``x``."""
         g, u = F.matmul(x, self.w1.t(), "float32", x.dtype), F.matmul(x, self.w3.t(), "float32", x.dtype)
         return F.matmul(g * lumen.functional.sigmoid(g) * u, self.w2.t(), "float32", x.dtype)
 
 
 def test_a_swiglu_backward_merges_its_gate_and_up():
-    """A SwiGLU backward merges the gate and up projections' dots, without concatenates, and matches numpy."""
     d, h, m = 256, 512, 128
     meta = lambda *shape: lumen.empty(list(shape), "float32", "meta")
 
     def step(model, x, dy):
-        """Backpropagates ``dy`` through the MLP and returns the gradients of its weights and ``x``."""
         model(x).backward(dy)
         return [model.w1.grad, model.w3.grad, model.w2.grad, x.grad]
 
@@ -380,7 +332,6 @@ def test_a_swiglu_backward_merges_its_gate_and_up():
 
 
 def _attention_reference(q, k, v, causal):
-    """Numpy attention over ``[batch, seq, heads, head_dim]`` inputs, repeating key/value heads for grouped queries."""
     b, s, n, h = q.shape
     group = n // k.shape[2]
     k, v = np.repeat(k, group, axis=2), np.repeat(v, group, axis=2)
@@ -396,21 +347,16 @@ def _attention_reference(q, k, v, causal):
 @pytest.mark.parametrize("causal", [False, True], ids=["full", "causal"])
 @pytest.mark.parametrize("n, nkv", [(4, 4), (4, 2)], ids=["mha", "gqa"])
 def test_flash_attention_is_one_kernel_each_way(causal, n, nkv, dtype, tol):
-    """Flash attention forward is one kernel and its backward two, for full and causal, MHA and GQA, with no step
-    moving heads between them (`layout_assignment`: the forward writes its output as the backward and the caller read
-    it); gradients match finite differences."""
     b, s, h = 2, 256, 128
     rng = np.random.default_rng(0)
     q, g = (tpu(rng.standard_normal([b, s, n * h], dtype=np.float32), dtype) for _ in range(2))
     k, v = (tpu(rng.standard_normal([b, s, nkv * h], dtype=np.float32), dtype) for _ in range(2))
 
     def attention(q, k, v):
-        """Returns flash attention over ``q``, ``k``, ``v`` split into heads of size ``h``, heads merged back."""
         heads = [t.reshape(b, s, -1, h) for t in (q, k, v)]
         return F.flash_attention(*heads, is_causal=causal).reshape(b, s, n * h)
 
     def step(q, k, v, g):
-        """Returns the attention output and the gradients of ``q``, ``k`` and ``v`` for cotangent ``g``."""
         o = attention(q, k, v)
         o.backward(g)
         return o, q.grad, k.grad, v.grad
@@ -439,13 +385,11 @@ def test_flash_attention_is_one_kernel_each_way(causal, n, nkv, dtype, tol):
 
 
 def _softmax(x):
-    """Numpy softmax over the last axis."""
     e = np.exp(x - x.max(-1, keepdims=True))
     return e / e.sum(-1, keepdims=True)
 
 
 def _layer_norm(x, w, b):
-    """Layer norm over the last axis with weight ``w`` and bias ``b``, in lumen ops."""
     mean = F.mean(x, -1, keepdim=True)
     centered = x - mean
     return centered / F.sqrt(F.mean(centered * centered, -1, keepdim=True) + 1e-5) * w + b
@@ -474,9 +418,6 @@ def _layer_norm(x, w, b):
     ids=["softmax", "rms_norm", "layer_norm", "rms_norm bfloat16"],
 )
 def test_a_normalization_is_one_row_kernel(f, expected, rounded):
-    """A normalization diamond (XLA's ``SoftmaxRewriterTriton``: a row's
-    reductions and the elementwise work around them) runs as one kernel
-    over blocks of whole rows, its weight read once for every row."""
     rng = np.random.default_rng(0)
     x = rng.standard_normal([4, 64, 512], dtype=np.float32)
     w, b = rng.standard_normal([512], dtype=np.float32), rng.standard_normal([512], dtype=np.float32)
@@ -490,12 +431,10 @@ def test_a_normalization_is_one_row_kernel(f, expected, rounded):
 
 
 def test_a_softmax_backward_is_one_row_kernel():
-    """A softmax's backward runs as one row kernel and matches the analytic gradient."""
     rng = np.random.default_rng(0)
     x, dy = (rng.standard_normal([256, 512], dtype=np.float32) for _ in range(2))
 
     def grad(x, dy):
-        """Returns the gradient of ``sum(softmax(x) * dy)`` with respect to ``x``."""
         return lumen.grad(lambda x: F.sum(F.softmax(x, -1) * dy))(x)
 
     meta = lumen.empty([256, 512], "float32", "meta")
@@ -522,9 +461,6 @@ def test_a_softmax_backward_is_one_row_kernel():
 )
 @pytest.mark.parametrize("op", ["sum", "max"])
 def test_a_reduction_is_one_kernel(op, shape, dims, dtype):
-    """A reduction over the last axis (rows), every other axis (columns),
-    leading axes (slabs) or all of them (total) runs as the reduce template,
-    one kernel with its operand's cast."""
     rng = np.random.default_rng(0)
     a = rng.standard_normal(shape, dtype=np.float32)
     if op == "sum":
@@ -560,10 +496,6 @@ def test_a_reduction_is_one_kernel(op, shape, dims, dtype):
     ids=["shared scalar", "shared column", "column into a sum", "flat row into a sum", "max then logsumexp"],
 )
 def test_a_broadcast_fuses_into_every_kernel_reading_it(f, ref, shapes):
-    """A broadcast is never a kernel of its own: one read by several
-    kernels is copied into each, and a reduction reading a per-row value
-    (a column, or a flat row reshaped to one) runs as a row kernel, which
-    reads and writes per-row values flat. Each result matches numpy."""
     rng = np.random.default_rng(0)
     args = [rng.standard_normal(s).astype(np.float32) for s in shapes]
     graph = lumen.make_graph(f)(*[lumen.empty(s, "float32", "meta") for s in shapes])
@@ -578,10 +510,6 @@ def test_a_broadcast_fuses_into_every_kernel_reading_it(f, ref, shapes):
 @pytest.mark.parametrize("dtype", ["int32", "uint32"])
 @pytest.mark.parametrize("shape, dims", [([512, 1024], (0, 1)), ([4096], 0)], ids=["total", "total 1d"])
 def test_an_integer_maximum_over_everything_is_exact(shape, dims, dtype):
-    """A 32-bit integer's maximum over every axis is exact, though the
-    kernel reduces through float32 (each 16-bit half of a value exact in
-    float32): 16777217 is not taken for 16777216, nor the largest value
-    for a neighbour; an unsigned maximum starts from 0."""
     info = np.iinfo(dtype)
     rng = np.random.default_rng(0)
     for low, high in [(info.min, info.max), (0, 1 << 20)]:
@@ -604,12 +532,6 @@ def test_an_integer_maximum_over_everything_is_exact(shape, dims, dtype):
     ids=["last", "second-last", "outer", "rows", "columns"],
 )
 def test_take_along_axis_reads_the_tiles_in_place(shape, indices, axis, dtype):
-    """``take_along_axis`` (``F.gather``) on TPU reads the operand where it
-    lies in its tiles, never flattened: along the last axis a register of
-    128 columns at a time (300 and 1000 columns, three and eight
-    registers), along the second-last a register of 8 rows at a time (40
-    and 300 rows), along an earlier axis one block per position; each
-    value exactly NumPy's."""
     rng = np.random.default_rng(0)
     x = rng.standard_normal(shape).astype(np.float32)
     x = x if dtype == "float32" else (x * 1000).astype(np.int32)
@@ -623,20 +545,12 @@ def test_take_along_axis_reads_the_tiles_in_place(shape, indices, axis, dtype):
 
 
 def test_a_strided_view_into_a_compiled_call_says_why():
-    """A transposed TPU tensor passed to a compiled program fails with an
-    error saying strided TPU views aren't supported (its tiles are laid out
-    by the shape it was made with, which a view doesn't keep), not a
-    crash."""
     x = lumen.from_numpy(np.ones((6, 5, 4), np.float32)).to("tpu").transpose(0, 2)
     with pytest.raises(ValueError, match="a strided view on tpu is not supported"):
         lumen.compile(lambda x: x * 2.0)(x)
 
 
 def test_an_integer_power_keeps_its_exponents_parity():
-    """``x ** n`` of a bfloat16 or float32 ``x`` and an int32 ``n`` takes
-    its sign from ``n``'s parity: ``(-1) ** 257`` is -1 (257 is 256 in
-    bfloat16), ``(-0.0) ** -1`` is -inf; its magnitude ``|x| ** n``
-    rounded once."""
     n = np.array([257, 256, 3, 2, -1, -3, 0, 1 << 25 | 1] * 128, dtype=np.int32)
     x = np.array([-1.0, -1.0, -2.0, -2.0, -0.0, -0.5, -3.0, -1.0] * 128, dtype=np.float32)
     for dtype in ("float32", "bfloat16"):
@@ -648,8 +562,6 @@ def test_an_integer_power_keeps_its_exponents_parity():
 
 
 def test_a_reductions_prologue_and_epilogue_are_its_kernel():
-    """``mean(x * x) * 2`` over rows: the product read in blocks, the mean's
-    division and the scale on the results, one kernel."""
     rng = np.random.default_rng(0)
     a = rng.standard_normal([512, 1024], dtype=np.float32)
     f = lambda x: F.mean(x.float() * x.float(), -1) * 2.0  # noqa: E731
@@ -676,9 +588,6 @@ def test_a_reductions_prologue_and_epilogue_are_its_kernel():
     ids=["a value a row", "a value a column", "slice", "transpose", "iota"],
 )
 def test_layout_is_an_elementwise_fusions_index_maps(f, expected, shapes):
-    """Broadcasts, slices at whole blocks, transposes of major dimensions
-    and iota in an elementwise fusion: each operand read in blocks of its own (where the
-    layout puts them), one kernel."""
     rng = np.random.default_rng(0)
     x, v = (rng.standard_normal(s, dtype=np.float32) for s in shapes)
     metas = [lumen.empty(s, "float32", "meta") for s in shapes]
@@ -688,13 +597,10 @@ def test_layout_is_an_elementwise_fusions_index_maps(f, expected, shapes):
 
 
 def test_independent_small_elementwise_fusions_are_one_kernel():
-    """Horizontal fusion: elementwise fusions of one shape that don't read each other run
-    as one kernel writing each its output."""
     rng = np.random.default_rng(0)
     xs = [rng.standard_normal([256, 512], dtype=np.float32) for _ in range(4)]
 
     def f(a, b, c, d):
-        """Returns four independent elementwise results of ``a``, ``b``, ``c`` and ``d``."""
         return a * 2.0 + 1.0, F.exp(b), c - d, d * d
 
     metas = [lumen.empty([256, 512], "float32", "meta")] * 4
@@ -707,22 +613,16 @@ def test_independent_small_elementwise_fusions_are_one_kernel():
 
 @pytest.mark.parametrize("training", [False, True], ids=["inference", "training"])
 def test_an_attentions_elementwise_consumers_are_its_epilogue(training):
-    """A cast and a scale of attention's output are its kernel's epilogue,
-    applied to each output block: one kernel in inference; in training the
-    kernel also writes the raw output (heads merged) its backward reads.
-    The same values as unfused."""
     b, s, n, h = 2, 256, 4, 128
     rng = np.random.default_rng(0)
     q, k, v, g = (tpu(rng.standard_normal([b, s, n * h], dtype=np.float32), "bfloat16") for _ in range(4))
     g = g.to(dtype="float32")
 
     def attention(q, k, v):
-        """Returns causal flash attention over ``q``, ``k``, ``v``, heads merged, cast to float32 and halved."""
         heads = [t.reshape(b, s, n, h) for t in (q, k, v)]
         return F.flash_attention(*heads, is_causal=True).reshape(b, s, n * h).float() * 0.5
 
     def step(q, k, v, g):
-        """Returns the attention output, and in training also the input gradients for cotangent ``g``."""
         e = attention(q, k, v)
         if not training:
             return (e,)
@@ -742,9 +642,6 @@ def test_an_attentions_elementwise_consumers_are_its_epilogue(training):
 
 @pytest.mark.parametrize("h", [64, 128])
 def test_attention_writes_its_heads_where_the_output_projection_reads_them(h):
-    """Attention writes its heads in token order, where the output projection reads them: 128-wide heads a lane
-    block each, 64-wide ones two to a block, written one after the other. No transpose or reshape kernel runs
-    between attention and the projection. The same values as numpy."""
     b, s, n, nkv = 1, 256, 4, 2
     rng = np.random.default_rng(0)
     q = tpu(rng.standard_normal([b, s, n * h], dtype=np.float32), "bfloat16")
@@ -752,7 +649,6 @@ def test_attention_writes_its_heads_where_the_output_projection_reads_them(h):
     wo = tpu(rng.standard_normal([256, n * h], dtype=np.float32) / np.sqrt(n * h), "bfloat16")
 
     def block(q, k, v, wo):
-        """Returns causal flash attention over ``q``, ``k``, ``v`` split into heads, heads merged and projected."""
         heads = [t.reshape(b, s, -1, h) for t in (q, k, v)]
         a = F.flash_attention(*heads, is_causal=True).reshape(b, s, n * h)
         return F.matmul(a, wo.t(), "float32", "bfloat16")
@@ -769,8 +665,6 @@ def test_attention_writes_its_heads_where_the_output_projection_reads_them(h):
 
 @pytest.mark.parametrize("h", [64, 128])
 def test_decode_attention_writes_its_heads_as_the_output_projections_row(h):
-    """A decode step's attention (one query a head) writes its heads side by side in the row the output projection
-    reads, not as the rows of a matrix: no reshape kernel between attention and the projection. The CPU's values."""
     n, nkv, tokens, pos = 4, 2, 32, 5
     rng = np.random.default_rng(0)
     q = rng.standard_normal([1, 1, n, h], dtype=np.float32)
@@ -778,12 +672,10 @@ def test_decode_attention_writes_its_heads_as_the_output_projections_row(h):
     wo = rng.standard_normal([256, n * h], dtype=np.float32) / np.sqrt(n * h)
 
     def step(q, cache_k, cache_v, wo, pos):
-        """Returns decode attention of ``q`` over the caches' keys up to ``pos``, heads merged and projected."""
         a = F.attention_decode(q, cache_k.transpose(1, 2), cache_v.transpose(1, 2), pos)
         return F.matmul(a.reshape(1, 1, n * h), wo.t(), "float32", "bfloat16")
 
     def run(device):
-        """``step``'s result on ``device``, and its compiled function."""
         f = lumen.compile(step, device=device)
         args = [lumen.from_numpy(a).to(dtype="bfloat16").to(device) for a in (q, *caches, wo)]
         return f, floats(f(*args, lumen.tensor(pos, dtype=lumen.int32, device=device)))
@@ -796,8 +688,6 @@ def test_decode_attention_writes_its_heads_as_the_output_projections_row(h):
 
 
 def test_dump_code_writes_each_launchs_pallas_and_mosaic(tmp_path):
-    """``dump_code`` writes each launch's Mosaic MLIR and a Pallas script that rebuilds it: an elementwise fusion's script
-    is its generated program."""
     x = lumen.ones([256, 512]).to("tpu")
     f = lumen.compile(lambda x: F.exp(x) * x)
     f(x)
@@ -819,7 +709,6 @@ def test_dump_code_writes_each_launchs_pallas_and_mosaic(tmp_path):
     [(1000, 256, [64]), (20000, 512, [4, 256]), (300, 128, [2, 3]), (2048, 8192, [8, 128]), (100, 384, [3, 8, 16])],
 )
 def test_an_embeddings_lookup_is_its_rows_exactly(vocab, width, ids, dtype):
-    """An embedding lookup returns the table's rows bit for bit, NaNs, infinities and subnormals included."""
     rng = np.random.default_rng(0)
     table = rng.standard_normal([vocab, width], dtype=np.float32)
     table[:4, :2] = [[np.nan, -0.0], [np.inf, 0.0], [-np.inf, -1.0], [1e-40, -1e-40]]
@@ -838,7 +727,6 @@ def test_an_embeddings_lookup_is_its_rows_exactly(vocab, width, ids, dtype):
 
 
 def test_the_transformers_embedding_runs_on_tpu():
-    """A transformer's token-plus-position embedding runs on TPU and matches numpy exactly."""
     batch, seq, vocab, dim = 4, 128, 512, 256
     rng = np.random.default_rng(0)
     tokens, positions = rng.standard_normal([vocab, dim], dtype=np.float32), rng.standard_normal(
@@ -847,7 +735,6 @@ def test_the_transformers_embedding_runs_on_tpu():
     ids = rng.integers(0, vocab, [batch, seq]).astype(np.int32)
 
     def embed(t, p, i):
-        """Returns the embedded tokens ``i`` plus positions, flattened to ``[batch * seq, dim]``."""
         return (t[i] + p).reshape(batch * seq, dim)
 
     got = lumen.compile(embed)(tpu(tokens), tpu(positions), lumen.from_numpy(ids).to("tpu"))
@@ -865,7 +752,6 @@ def test_the_transformers_embedding_runs_on_tpu():
     ],
 )
 def test_32_bit_tables_are_gathered_on_the_sparse_core(dtype, width, ids, kernel, tmp_path):
-    """32-bit tables of moderate width are gathered by the SparseCore kernel, others by the TensorCore gather; values exact."""
     rng = np.random.default_rng(0)
     table = rng.standard_normal([2000, width], dtype=np.float32)
     index = rng.integers(0, 2000, ids).astype(np.int32)
@@ -880,7 +766,6 @@ def test_32_bit_tables_are_gathered_on_the_sparse_core(dtype, width, ids, kernel
 
 
 def _rms(x, w):
-    """Numpy RMS norm over the last axis with weight ``w``."""
     return x / np.sqrt((x * x).mean(-1, keepdims=True) + np.finfo(np.float32).eps) * w
 
 
@@ -888,9 +773,6 @@ def _rms(x, w):
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
 @pytest.mark.parametrize("ids", [[1, 1], [1, 42], [1, 64]])
 def test_an_embedding_lookup_joins_the_norm_reading_it(ids, dtype, flat):
-    """An embedding lookup feeding an RMS norm (a transformer's first) runs in the norm's row kernel, which fetches
-    the table's rows itself: one step, the looked-up rows still returned bit for bit (the residual stream) and the
-    norm as numpy's. A lookup at flattened ids reshaped back (Llama's) joins too."""
     vocab, width = 1000, 256
     rng = np.random.default_rng(len(ids) + ids[-1])
     table = rng.standard_normal([vocab, width], dtype=np.float32)
@@ -900,7 +782,6 @@ def test_an_embedding_lookup_joins_the_norm_reading_it(ids, dtype, flat):
     weight = rng.standard_normal([width], dtype=np.float32)
 
     def f(t, i, w):
-        """The looked-up rows and their RMS norm in float32."""
         h = t[i.reshape(-1)].reshape(*i.shape, -1) if flat else t[i]
         return h, F.rms_norm(h.float(), width, w)
 
@@ -946,7 +827,6 @@ def test_an_embedding_lookup_joins_the_norm_reading_it(ids, dtype, flat):
     ids=["rms_norm", "softmax", "layer_norm bfloat16"],
 )
 def test_a_dots_row_diamond_is_its_epilogue(f, expected, dtype, shapes):
-    """A row normalization of a dot's result runs as the dot's epilogue and matches numpy."""
     rng = np.random.default_rng(0)
     arrays = [rng.standard_normal(s, dtype=np.float32) / (8 if i == 1 else 1) for i, s in enumerate(shapes)]
     metas = [lumen.empty(s, dtype, "meta") for s in shapes]
@@ -958,10 +838,7 @@ def test_a_dots_row_diamond_is_its_epilogue(f, expected, dtype, shapes):
 
 
 def test_a_dot_read_elsewhere_keeps_its_own_kernel():
-    """A dot whose result is also read by another consumer is not fused into the row kernel's epilogue."""
-
     def f(x, a, w):
-        """Returns the RMS norm of ``x @ a`` and the doubled product."""
         y = F.matmul(x, a, "float32", "float32")
         return F.rms_norm(y, 1024, w), y * 2.0
 
@@ -977,21 +854,14 @@ def test_a_dot_read_elsewhere_keeps_its_own_kernel():
     ids=["targets", "flatten", "unflatten", "last dim"],
 )
 def test_a_small_reshape_between_tiles_moves_each_value(shape, to, dtype):
-    """A small 32-bit reshape the tiled copy can't do (it moves values
-    between tiles: to or from one dimension, or changing the last one)
-    copies each value to its row-major place through SMEM, exactly."""
     x = np.arange(np.prod(shape)).reshape(shape).astype(dtype)
     got = lumen.compile(lambda a: (a + 1).reshape(*to))(lumen.from_numpy(x).to("tpu"))
     np.testing.assert_array_equal(lumen.to_numpy(got.to("cpu")), (x + 1).reshape(to))
 
 
 class _GatedMLP(lumen.autograd.Function):
-    """``(sigmoid(x @ wg.T) * (x @ wu.T)) @ wd.T`` with a hand-written backward that saves bfloat16 activations
-    (the transformer example's MLP)."""
-
     @staticmethod
     def forward(ctx, x, wg, wu, wd):
-        """The gated MLP of ``x``, saving the gate and up activations in bfloat16."""
         g = F.matmul(x, wg.t().bfloat16(), accum_dtype="float32", output_dtype="float32")
         u = F.matmul(x, wu.t().bfloat16(), accum_dtype="float32", output_dtype="float32")
         g_sig = F.sigmoid(g)
@@ -1002,7 +872,6 @@ class _GatedMLP(lumen.autograd.Function):
 
     @staticmethod
     def backward(ctx, dy):
-        """Gradients of ``x`` and of the weights, recomputing ``h`` from the saved activations."""
         x, g_sig, u, wg, wu, wd = ctx.saved_tensors
         g_sig_f32, u_f32 = g_sig.float(), u.float()
         h = (g_sig_f32 * u_f32).bfloat16()
@@ -1019,11 +888,6 @@ class _GatedMLP(lumen.autograd.Function):
 
 
 def test_a_gated_mlp_backward_writes_each_output_it_fuses():
-    """The gated MLP's hand-written backward leaves a constant nothing reads
-    (its ``1 - g``'s ones, which the dot's epilogue makes again): horizontal
-    fusion drops it rather than merging it as an output no step writes,
-    which once wrote it over the gate's gradient. Each weight's gradient is
-    the CPU's."""
     rng = np.random.default_rng(0)
     x = rng.standard_normal((1024, 640)).astype(np.float32)
     wg, wu = (rng.standard_normal((256, 640)).astype(np.float32) / 25 for _ in range(2))
@@ -1031,7 +895,6 @@ def test_a_gated_mlp_backward_writes_each_output_it_fuses():
     c = rng.standard_normal((1024, 640)).astype(np.float32)
 
     def step(x, wg, wu, wd, c):
-        """The weights' gradients of ``sum(mlp(x) * c)``."""
         F.sum(_GatedMLP.apply(x.bfloat16(), wg, wu, wd) * c).backward()
         return [wg.grad, wu.grad, wd.grad]
 
@@ -1047,16 +910,12 @@ def test_a_gated_mlp_backward_writes_each_output_it_fuses():
 
 
 class _SelfAttention(lumen.nn.Module):
-    """Causal self-attention written as math on ``[batch * seq, dim]`` with bfloat16 matmuls (the transformer
-    example's), then its output projection."""
-
     wq: lumen.Tensor
     wk: lumen.Tensor
     wv: lumen.Tensor
     wo: lumen.Tensor
 
     def __call__(self, x, batch, heads):
-        """Attends ``x`` of ``batch`` sequences with ``heads`` heads."""
         tokens, dim = x.shape
         q, k, v = (
             F.matmul(x.bfloat16(), w.t().bfloat16(), accum_dtype="float32", output_dtype="bfloat16")
@@ -1071,14 +930,10 @@ class _SelfAttention(lumen.nn.Module):
 
 
 def test_a_trained_attention_writes_its_heads_where_the_projection_reads_them():
-    """Trained, an attention's forward kernel writes its output where the output projection reads it (heads side by
-    side in each token's row) and its backward kernels read it there too (`layout_assignment`): no step moves heads
-    between them. The weights' gradients are the CPU's."""
     tokens, dim, batch, heads = 64, 640, 2, 5
     meta = lambda *shape: lumen.empty(list(shape), "float32", "meta")
 
     def step(m, x, c):
-        """The weights' gradients of ``sum(attention(x) * c)``."""
         F.sum(m(x, batch, heads) * c).backward()
         return [m.wq.grad, m.wk.grad, m.wv.grad, m.wo.grad]
 
@@ -1102,15 +957,11 @@ def test_a_trained_attention_writes_its_heads_where_the_projection_reads_them():
 
 @pytest.mark.parametrize("transposed", [False, True], ids=["w", "w.T"])
 def test_a_weights_cast_runs_in_the_prologue_of_each_matmul_reading_it(transposed):
-    """A float32 weight cast to bfloat16 for two matmuls (a forward and an input gradient's) is cast in each matmul's
-    prologue, block by block as fetched (cheaper, by `codegen::devices::tpu::cost`, than a cast kernel and bfloat16
-    reads): the matmuls read float32 and no step casts alone. The products match numpy's of the rounded operands."""
     rng = np.random.default_rng(0)
     x, g = (rng.standard_normal([1024, 640]).astype(np.float32) for _ in range(2))
     w = rng.standard_normal([640, 640]).astype(np.float32) / 25
 
     def f(x, g, w):
-        """``x @ w.T`` and ``g @ w`` (or ``x @ w`` and ``g @ w.T``), the weight cast once."""
         wb = w.bfloat16()
         a, b = (wb.t(), wb) if transposed else (wb, wb.t())
         return [F.matmul(x.bfloat16(), a, "float32", "float32"), F.matmul(g.bfloat16(), b, "float32", "float32")]
@@ -1131,14 +982,11 @@ def test_a_weights_cast_runs_in_the_prologue_of_each_matmul_reading_it(transpose
 
 @pytest.mark.parametrize("m, d, dtype", [(8, 2048, "bfloat16"), (256, 1024, "float32")])
 def test_a_matmul_reads_the_weight_block_the_kernel_before_it_started(m, d, dtype):
-    """Each matmul after the first takes its first weight block from the window the matmul before it started
-    (``prefetch_weights``): the results match numpy and are the same bits as without it."""
     rng = np.random.default_rng(0)
     x = rng.standard_normal([m, d], dtype=np.float32)
     ws = [rng.standard_normal([d, d], dtype=np.float32) / np.sqrt(d) for _ in range(3)]
 
     def f(x, w1, w2, w3):
-        """Three matmuls, each reading the one before's output."""
         h = F.relu(F.matmul(x, w1, "float32", x.dtype))
         h = F.exp(F.matmul(h, w2, "float32", x.dtype) * 0.01)
         return F.matmul(h, w3, "float32", x.dtype)

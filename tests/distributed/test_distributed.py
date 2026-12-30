@@ -1,6 +1,3 @@
-"""Tests of lumen.distributed: device meshes, the TCP store, process groups, collectives and multi-process
-launches."""
-
 import os
 import subprocess
 import sys
@@ -32,19 +29,16 @@ LAUNCHER = ("RANK", "WORLD_SIZE", "MASTER_ADDR", "MASTER_PORT")
 
 @pytest.fixture(autouse=True)
 def one_process(monkeypatch):
-    """Runs every test as a single process, without the launcher's variables."""
     for name in LAUNCHER:
         monkeypatch.delenv(name, raising=False)
 
 
 def test_rank_and_world_size_default_to_one_process():
-    """Without a launcher, lumen sees rank 0 of a world of one, uninitialized."""
     assert (get_rank(), get_world_size()) == (0, 1)
     assert not is_initialized()
 
 
 def test_a_mesh_of_one_process():
-    """A 1x1 mesh needs no process group and answers its shape, names, rank and coordinate queries."""
     mesh = init_device_mesh("cuda", (1, 1), mesh_dim_names=("dp", "tp"))
     assert mesh.mesh == [[0]]
     assert (mesh.device_type, mesh.shape, mesh.ndim, mesh.size()) == ("cuda", (1, 1), 2, 1)
@@ -72,13 +66,11 @@ def test_a_mesh_of_one_process():
     ],
 )
 def test_invalid_meshes(device_type, mesh, names, error):
-    """Malformed meshes raise naming what is wrong."""
     with pytest.raises(ValueError, match=error):
         DeviceMesh(device_type, mesh, mesh_dim_names=names)
 
 
 def test_equality_and_repr():
-    """Meshes compare and hash by device type, layout and names, and repr as their constructor call."""
     mesh = DeviceMesh("cpu", [[0]], mesh_dim_names=("dp", "tp"))
     assert mesh == init_device_mesh("cpu", (1, 1), mesh_dim_names=("dp", "tp"))
     assert hash(mesh) == hash(init_device_mesh("cpu", (1, 1), mesh_dim_names=("dp", "tp")))
@@ -89,7 +81,6 @@ def test_equality_and_repr():
 
 @pytest.mark.mps
 def test_an_mps_mesh_is_the_one_device_without_a_rendezvous():
-    """An MPS mesh is the single local device and starts no process group."""
     mesh = init_device_mesh("mps", (1,), mesh_dim_names=("dp",))
     assert (mesh.get_coordinate(), mesh.get_local_rank()) == ([0], 0)
     with pytest.raises(RuntimeError, match="the 1 MPS device, got 2"):
@@ -99,7 +90,6 @@ def test_an_mps_mesh_is_the_one_device_without_a_rendezvous():
 
 @pytest.mark.mps
 def test_an_mps_mesh_runs_in_one_process(monkeypatch):
-    """An MPS mesh rejects a world of several processes."""
     monkeypatch.setenv("RANK", "0")
     monkeypatch.setenv("WORLD_SIZE", "2")
     with pytest.raises(RuntimeError, match="MPS runs in one process, but WORLD_SIZE is 2"):
@@ -108,7 +98,6 @@ def test_an_mps_mesh_runs_in_one_process(monkeypatch):
 
 
 def test_a_mesh_of_several_processes_needs_the_launcher(monkeypatch):
-    """A multi-process mesh outside a launcher reports the missing rendezvous variable."""
     monkeypatch.setenv("RANK", "0")
     monkeypatch.setenv("WORLD_SIZE", "2")
     with pytest.raises(RuntimeError, match="MASTER_PORT is not set"):
@@ -117,7 +106,6 @@ def test_a_mesh_of_several_processes_needs_the_launcher(monkeypatch):
 
 
 def test_store_set_get_add_wait():
-    """A master and a client share keys: set, get, add, and wait with a timeout."""
     master = TCPStore("127.0.0.1", 0, is_master=True, timeout=timedelta(seconds=10))
     client = TCPStore("127.0.0.1", master.port, timeout=10)
     master.set("text", "hello")
@@ -130,7 +118,6 @@ def test_store_set_get_add_wait():
 
 
 def test_a_world_of_one_process(monkeypatch):
-    """A process group of one initializes once, and destroying it restores the env rank."""
     monkeypatch.setenv("RANK", "3")
     store = TCPStore("127.0.0.1", 0, is_master=True, timeout=10)
     lumen.distributed.init_process_group(store=store, rank=0, world_size=1)
@@ -146,7 +133,6 @@ def test_a_world_of_one_process(monkeypatch):
 
 
 def test_env_rendezvous_needs_the_launchers_variables():
-    """Env rendezvous without the launcher's variables, or a TCP init without a rank, fails clearly."""
     with pytest.raises(ValueError, match="MASTER_PORT is not set"):
         lumen.distributed.init_process_group(rank=0, world_size=1)
     with pytest.raises(ValueError, match="needs rank"):
@@ -171,7 +157,6 @@ print(json.dumps({
 
 
 def test_processes_meet_through_env_rendezvous():
-    """Four processes rendezvous and each sees its row of a 2x2 mesh."""
     results = launch(INIT_PROGRAM, 4)
     assert [r["world_size"] for r in results] == [4] * 4
     assert [r["tp"] for r in results] == [[0, 1], [0, 1], [2, 3], [2, 3]]
@@ -207,7 +192,6 @@ print(json.dumps({
 
 
 def test_a_mesh_meets_its_processes_and_compiles_with_them():
-    """Eight processes build a 2x4 mesh, slice it by name, and compiled functions read their mesh ranks."""
     results = launch(MESH_PROGRAM, 8)
     for rank, r in enumerate(results):
         dp, tp = divmod(rank, 4)
@@ -241,7 +225,6 @@ print(json.dumps({
 
 
 def test_tpu_launch_env(monkeypatch):
-    """`set_tpu_launch_env` derives the topology and slice-builder addresses for a process per chip."""
     monkeypatch.setattr(os, "environ", {"LUMEN_TPU_SLICEBUILDER_ADDRESSES": "h:1,h:2,h:3,h:4"})
     env = lumen.distributed.set_tpu_launch_env(nproc_per_node=4)
     assert env == {
@@ -258,7 +241,6 @@ def test_tpu_launch_env(monkeypatch):
 
 
 def tpu_launch_env():
-    """Variables `python -m lumen.distributed` prints for launching a process per TPU chip."""
     out = subprocess.run(
         [sys.executable, "-m", "lumen.distributed"], capture_output=True, text=True, check=True
     ).stdout
@@ -268,7 +250,6 @@ def tpu_launch_env():
 @pytest.mark.tpu
 @pytest.mark.all_devices
 def test_a_process_per_tpu_chip_in_one_slice():
-    """On a 4-chip host, a process per chip sees one chip and its coordinate in a 2x2 mesh."""
     count = "import lumen; print(lumen.tpu.device_count())"
     chips = int(subprocess.run([sys.executable, "-c", count], capture_output=True, text=True, check=True).stdout)
     if chips != 4:
@@ -284,8 +265,6 @@ def test_a_process_per_tpu_chip_in_one_slice():
 
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA, TPU], indirect=True)
 def test_collectives_of_one_process_are_its_values(device):
-    """In a world of one process, every collective is its operand (gathered and scattered along any dim) and
-    compiles to no collective step, on any device."""
     x = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
     try:
         X = lumen.from_numpy(x).to(device)
@@ -293,7 +272,6 @@ def test_collectives_of_one_process_are_its_values(device):
         pytest.skip(str(e))
 
     def f(t):
-        """Every collective of ``t``, over the whole (one-process) world."""
         return (
             all_reduce(t),
             all_reduce(t, "max"),
@@ -314,8 +292,6 @@ def test_collectives_of_one_process_are_its_values(device):
 
 
 def test_collective_primitives_type_and_print():
-    """A collective records its group's ranks: ``all_gather`` stacks a leading axis of one row per process,
-    ``reduce_scatter`` takes one off, and the graph prints the op and ranks."""
     graph = lumen.make_graph(
         lambda x, y: (
             prims.all_reduce(x, "max", [0, 2]),
@@ -332,9 +308,6 @@ def test_collective_primitives_type_and_print():
 
 
 def test_rooted_and_point_to_point_primitives_type_and_print():
-    """``all_to_all`` keeps its operand's type (a row per process), ``gather_to`` stacks a leading axis and
-    ``scatter_from`` takes one off, ``broadcast`` and ``reduce`` keep the type, a ``send`` returns an empty
-    token and a ``recv`` its own dtype and shape; each prints its root or peer, which must be in its group."""
     graph = lumen.make_graph(
         lambda x, y: (
             prims.all_to_all(y, [0, 2]),
@@ -363,11 +336,7 @@ def test_rooted_and_point_to_point_primitives_type_and_print():
 
 
 def test_a_send_runs_though_nothing_reads_it():
-    """``send`` returns nothing, yet the trace keeps it: its token is an output after the returned ones, and
-    two equal sends (or receives) stay two messages."""
-
     def f(x):
-        """Sends ``x`` twice and receives two tensors like it, returning their sum."""
         dist.send(x, 1, group=[0, 1])
         dist.send(x, 1, group=[0, 1])
         return dist.recv(x, 1, group=[0, 1]) + dist.recv(x, 1, group=[0, 1])
@@ -382,13 +351,9 @@ def test_a_send_runs_though_nothing_reads_it():
 
 @pytest.mark.parametrize("device", [CPU, MPS, CUDA], indirect=True)
 def test_collectives_overlap_the_work_independent_of_them(device):
-    """``lumen.distributed``'s collectives end in a ``device_wait``. The plan starts the collective as soon as
-    its operand exists and waits for it just before the first op that reads the result, with the work
-    independent of it in between. Until then it keeps the operand's buffer (which NCCL reads) to itself."""
     import lumen.functional as F
 
     def f(x, y):
-        """An all-reduce of ``2 x`` plus one, and ``sum(3 exp y)``, which doesn't need it."""
         return prims.device_wait(prims.all_reduce(x * 2.0, "sum", [0, 1])) + 1.0, F.sum(F.exp(y) * 3.0)
 
     # CUDA's collectives run on the Triton backend (the CuTe one has no collective kernels).
@@ -473,10 +438,6 @@ print(json.dumps(out))
 @pytest.mark.parametrize("device", [CPU, CUDA], indirect=True)
 @pytest.mark.parametrize("world_size", [2, 4, 8])
 def test_collectives_across_processes_match_numpy(device, world_size, tmp_path):
-    """A process per device (each GPU, or CPU processes over the store) reduces, gathers, scatters, exchanges
-    and broadcasts each other's tensors, in float32, bfloat16 and int32, along any dim; their gradients
-    transpose into one another; sends and receives pair in program order around a ring; a barrier holds
-    every process until the last arrives; with 8 processes, a 2x4 mesh's slices reduce over their own ranks."""
     if device == "cuda":
         gpus = "import lumen; print(lumen.cuda.device_count())"
         out = subprocess.run([sys.executable, "-c", gpus], capture_output=True, text=True, check=True).stdout

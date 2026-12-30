@@ -1,19 +1,13 @@
-//! The kinds of fused body the GPU backends' code generators tell apart, read from the body alone: a
-//! GEMM, a reduction with its prologue and epilogue, or a normalization row (reductions over the last
-//! axis whose results feed back into their rows), and the column partials riding along a row.
-
 use crate::graph::{Graph, Node, Primitive};
 use crate::graph_compiler::{constant, elementwise};
 
-/// The body's `DotGeneral` node, if any.
 pub(crate) fn gemm_dot(body: &Graph) -> Option<&Node> {
     body.nodes()
         .iter()
         .find(|n| matches!(n.primitive, Primitive::DotGeneral { .. }))
 }
 
-/// The body's only reduction when the first output reaches it through elementwise or reshape
-/// nodes alone, else `None`.
+/// Body's only reduction if reachable from output 0 through elementwise/reshape nodes alone.
 pub(crate) fn reduction_root(body: &Graph) -> Option<&Node> {
     use Primitive::*;
     let nodes = body.nodes();
@@ -23,8 +17,6 @@ pub(crate) fn reduction_root(body: &Graph) -> Option<&Node> {
         producer[node.output] = Some(i);
     }
 
-    // Walk back from the first output; any non-elementwise node other than the one reduction
-    // rules the body out.
     let (mut found, mut stack) = (None, vec![body.outputs()[0]]);
 
     while let Some(v) = stack.pop() {
@@ -50,8 +42,7 @@ pub(crate) fn reduction_root(body: &Graph) -> Option<&Node> {
     found.filter(|_| reductions == 1).map(|i| &nodes[i])
 }
 
-/// The body's split-K combine: its only reduction, a sum over axis 0 (at most `MAX_SPLIT` K chunks) of a
-/// body input (the chunks' products), which every body output is computed from; else `None`.
+/// Body's only reduction if it sums axis 0 (≤ `MAX_SPLIT` chunks) of an input and feeds all outputs.
 pub(crate) fn combine_root(body: &Graph) -> Option<&Node> {
     use crate::graph_compiler::passes::dot::split_k::MAX_SPLIT;
 
@@ -73,7 +64,6 @@ pub(crate) fn combine_root(body: &Graph) -> Option<&Node> {
 
     let products = body.type_of(root.inputs[0]);
 
-    // Every output is the sum or computed from it, through the body's nodes.
     let mut from = vec![false; body.types.len()];
     from[root.output] = true;
 
@@ -89,13 +79,12 @@ pub(crate) fn combine_root(body: &Graph) -> Option<&Node> {
     .then_some(root)
 }
 
-/// Body reductions over the last axis, excluding the first output; empty for plain reductions.
+/// Last-axis reductions excluding the first output; empty for plain reductions.
 pub(crate) fn row_reductions(body: &Graph) -> Vec<&Node> {
     reductions_of_rows(body, true)
 }
 
-/// Body reductions that keep the last axis (per-column partial sums written per row group),
-/// present only alongside row reductions.
+/// Reductions keeping the last axis, present only alongside row reductions.
 pub(crate) fn row_partials(body: &Graph) -> Vec<&Node> {
     match row_reductions(body).is_empty() {
         true => Vec::new(),
@@ -103,7 +92,6 @@ pub(crate) fn row_partials(body: &Graph) -> Vec<&Node> {
     }
 }
 
-/// Body reductions other than the first output that include (`last`) or exclude the last axis.
 fn reductions_of_rows(body: &Graph, last: bool) -> Vec<&Node> {
     if reduction_root(body).is_some() {
         return Vec::new();

@@ -1,6 +1,5 @@
 use super::*;
 
-/// Runs `fn`'s plan for `args`, compiling one for a new signature.
 pub(super) fn call<'py>(c: &Bound<'py, Compiled>, args: Vec<Any<'py>>) -> PyResult<Any<'py>> {
     let py = c.py();
     let latest = get(c, "_latest")?.cast_into::<PyList>()?;
@@ -12,7 +11,6 @@ pub(super) fn call<'py>(c: &Bound<'py, Compiled>, args: Vec<Any<'py>>) -> PyResu
         Ok(())
     };
 
-    // Fast path: plain tensor arguments whose signature already has a plan with nothing to write back.
     let plain_tensors = args.iter().all(exactly_tensor);
 
     if plain_tensors {
@@ -187,7 +185,6 @@ pub(super) fn call<'py>(c: &Bound<'py, Compiled>, args: Vec<Any<'py>>) -> PyResu
         }
     }
 
-    // Write assigned weights, scalars and arguments back, and advance the random stream.
     if ran {
         let nn = module(py, "lumen.nn")?;
         let weights = walked.get_item(2)?;

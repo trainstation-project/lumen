@@ -1,7 +1,3 @@
-//! Running `scatter_add` steps: by default one kernel adding each update element atomically; with
-//! `deterministic`, or a dtype Triton has no atomic add for, a counting sort of the picks by position,
-//! then a program a block of each position's entries adding its updates in pick order (as MPS's).
-
 use crate::codegen::devices::triton::{Kernel, Template};
 use crate::codegen::elementwise::triton::LoopConfig;
 use crate::codegen::elementwise::triton::fill;
@@ -9,26 +5,17 @@ use crate::codegen::scatter_add::triton::{ELEMENTS, SEGMENT, STARTS, rows};
 use crate::runtime::kernel::triton::{Launches, launch};
 use crate::{DType, Scalar, Tensor, TensorOptions};
 
-/// A Triton scatter-add kernel (lumen.codegen.scatter_add.triton.kernel).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Scatter {
-    /// An update element a lane, added atomically.
     Atomic,
-    /// A pick a lane, counting the picks at each position.
     Count,
-    /// One program: each position's segment start, a prefix sum of the counts.
     Starts,
-    /// A pick a lane, written into its position's segment.
     Place,
-    /// A position a program, its segment sorted.
     Sort,
-    /// A block of a position's entries off the axis a program, adding its updates in pick order; a step
-    /// running it sorts its picks by position first (`Count`, `Starts`, `Place`, `Sort`).
     Rows,
 }
 
 impl Scatter {
-    /// The kernel's name in lumen.codegen.scatter_add.triton.kernel.
     pub fn name(self) -> &'static str {
         match self {
             Scatter::Atomic => "scatter_add_atomic_kernel",
@@ -41,8 +28,6 @@ impl Scatter {
     }
 }
 
-/// Adds the updates of `inputs` (`[operand, indices, updates]`) into `out`, which already holds the operand,
-/// with step kernel `kernel`: its atomic kernel, or its picks sorted by position then its rows kernel.
 pub(crate) fn run(
     kernel: &Kernel,
     launches: &Launches,
@@ -68,7 +53,6 @@ pub(crate) fn run(
         return Ok(());
     }
 
-    // One launch of `scatter` with `config` over `n` (picks, positions, ...), `lanes` a program's elements.
     let stage = |scatter: Scatter,
                  config: &LoopConfig,
                  lanes: usize,
@@ -98,7 +82,6 @@ pub(crate) fn run(
 
     let options = TensorOptions::new().dtype(DType::I32).device(out.device());
 
-    // Each position's pick count (then its place cursor) and segment start, and the picks by position.
     let (counts, starts, order) = unsafe {
         (
             Tensor::empty(&[length], options),
@@ -145,7 +128,6 @@ pub(crate) fn run(
         length,
     )?;
 
-    // A program a block of each position's entries off the axis (outer and inner indices).
     let config = rows(outer * after);
     let programs = length * (outer * after).div_ceil(config.block_size);
 

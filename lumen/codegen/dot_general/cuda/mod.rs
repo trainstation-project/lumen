@@ -1,9 +1,3 @@
-//! The CUDA (CuTe DSL) GEMM: which matmuls it runs, its launch configs, and the epilogue it runs fused after one. The
-//! kernel and its launcher are Python (`ampere.py`, `launch.py`).
-//!
-//! The CUDA (CuTe DSL) GEMM kernel: its autotuning candidates, the tile it launches with untuned, and its launch on
-//! matmul steps and GEMM fusions (their epilogue generated for the tensors' layouts).
-
 use std::fmt::Write;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -23,13 +17,8 @@ use crate::plan::CudaStep;
 use crate::plan::step::Tensors;
 use crate::runtime::kernel::Output;
 
-/// Bytes of the vectors the GEMM's epilogue moves the product by, from shared memory to its outputs.
 const VECTOR_BYTES: usize = 16;
 
-/// Whether `node` is a matmul the GEMM runs: float16 or bfloat16 operands of rank 2, or 3 with a leading batch dim,
-/// contracting one dim each, accumulated in float32 and written as float16, bfloat16 or float32, of any extents (its
-/// tiles move the widest vectors each tensor's address, contiguous extent and strides allow, 16 bytes down to one
-/// element).
 pub(crate) fn matmul(graph: &Graph, node: &Node) -> bool {
     use crate::DType::{BF16, F16, F32};
 
@@ -67,16 +56,10 @@ pub(crate) fn matmul(graph: &Graph, node: &Node) -> bool {
         && extents.into_iter().all(|&d| d > 0)
 }
 
-/// Elements of `dot`'s product (of `dtype`) in one of the epilogue's vectors.
 fn lanes(dtype: DType) -> usize {
     VECTOR_BYTES / dtype.size_of()
 }
 
-/// Whether the GEMM runs an epilogue after `dot` in `graph`: a matmul it runs whose readers, when they split its
-/// product into column regions, each take whole vectors of it (the epilogue reads the product a 16-byte vector at a
-/// time): regions along its last axis, each a plain slice or the interleaved members of a reshape (as many as divide a
-/// vector), not the two halves of the product (which would need both halves' tiles in one CTA), and a product whose
-/// rows aren't whole vectors has none (its epilogue skips the lanes past each row instead).
 pub(crate) fn epilogue(graph: &Graph, dot: &Node) -> bool {
     if !matmul(graph, dot) {
         return false;
@@ -106,13 +89,11 @@ pub(crate) fn epilogue(graph: &Graph, dot: &Node) -> bool {
     })
 }
 
-/// Whether `v` is one of `on` or is computed from any of them in `body`.
 fn depends(body: &Graph, v: Var, on: &[Var]) -> bool {
     let producer = body.nodes().iter().find(|n| n.output == v);
     on.contains(&v) || producer.is_some_and(|n| n.inputs.iter().any(|&u| depends(body, u, on)))
 }
 
-/// `value`, of `dtype`, as it is stored: a bool as a byte.
 fn stored(value: String, dtype: DType) -> String {
     match dtype {
         DType::Bool => format!("cutlass.Boolean({value}).to(cutlass.Uint8)"),
@@ -120,23 +101,10 @@ fn stored(value: String, dtype: DType) -> String {
     }
 }
 
-/// CUDA GEMM epilogues: the Ampere GEMM computes the product and stages each subtile of it in shared memory, then
-/// each thread hands a generated `EPILOGUE` its vectors of it, which computes the fusion's outputs from them and
-/// stores each at its strides.
 impl GemmCodegen for Cuda {
-    /// The generated module's name and Python source.
     type Code = (String, String);
     type Options = Layouts;
 
-    /// Generates `EPILOGUE(ins, outs, acc, l, m, n, aligned)`: the fusion's outputs at the `VECTOR` consecutive
-    /// product elements `acc` of batch `l`, row `m` and columns `n` on, read and written in the fusion's tensors
-    /// `ins` (its inputs) and `outs` (its outputs) at their `layouts`. Without regions, its outputs are the
-    /// product's shape: each read or written where the product is moves by one vector when `aligned` (every tensor
-    /// 16-byte aligned) and the product's rows are whole vectors; a row that isn't skips the last vector's lanes past
-    /// it. With regions, each vector lies in one; each of its member tuples' values computes the
-    /// outputs reading the region at their own index. An expansion (the product's shape twice, concatenated) stores
-    /// its two halves' values into their slots of it. The module also names each tensor's CuTe type and span
-    /// (`TYPES`, `SPANS`, its inputs first: `INPUTS`) and the product's elements a vector (`VECTOR`).
     fn gemm(
         body: &Graph,
         dot: &Node,
@@ -226,7 +194,6 @@ impl GemmCodegen for Cuda {
                     false => "cutlass.const_expr(aligned)",
                 };
 
-                // The tensors read or written where the product is: a vector each, moved whole when aligned.
                 let read: Vec<usize> = emitter.fragments.iter().copied().collect();
                 writeln!(code, "    j0 = ({} * {rows} + m) * {cols} + n", at("l")).unwrap();
                 writeln!(code, "    if {moved}:").unwrap();
@@ -405,28 +372,16 @@ def EPILOGUE(ins, outs, acc, l, m, n, aligned: cutlass.Constexpr):
     }
 }
 
-/// CTA tile, warps and pipeline stages of one Ampere GEMM (`ampere.py`'s `AmpereGemm`) candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
-    /// Output rows per CTA.
     pub tile_m: usize,
-    /// Output columns per CTA.
     pub tile_n: usize,
-    /// Reduction-axis slice each pipeline stage holds.
     pub tile_k: usize,
-    /// Warps per CTA (4 or 8), laid out 2 along M by `warps / 2` along N.
     pub warps: usize,
-    /// A/B pipeline stages in shared memory, 0 for as many as fit at the CTAs per SM `warps` allows (two with 4
-    /// warps, one with 8); a count only one CTA per SM fits runs one.
+    /// 0 for as many pipeline stages as fit at `warps`' default occupancy.
     pub stages: usize,
 }
 
-/// GEMM candidates the autotuner benchmarks, largest tiles first, each with 3 to 5 stages where they fit (a 64-deep
-/// k-tile's A/B stage is twice a 32-deep one's), and the 32-deep ones also with as many as fit (6 to 9, the stages
-/// they ran with before stages were tuned). On an H100 (bf16) 128 x 256 of 64 x 64 warp tiles leads from 4096³
-/// up (457 vs 405 TFLOPS for 128 x 128), and the 64-row tiles at 128 x 4096 x 4096 (142 vs 70), where bigger tiles
-/// leave SMs idle; on an A100 128 x 128 x 64 at 1000 x 4096 x 1000, where 64 CTAs leave SMs idle (80 vs 86 us for
-/// 128 x 128 x 32).
 pub(crate) const CONFIGS: [Config; 24] = [
     Config {
         tile_m: 128,
@@ -598,11 +553,9 @@ pub(crate) const CONFIGS: [Config; 24] = [
     },
 ];
 
-/// Fewest multiply-adds a matmul is autotuned at (1024³): below, the GEMM takes tens of microseconds whatever its
-/// tile, while timing every candidate costs a CuTe compile each.
+/// Below this, compile time per candidate dwarfs kernel runtime.
 pub(crate) const TUNED_MACS: usize = 1 << 30;
 
-/// The untuned tile for outputs it fills the GPU with: 128 x 256, 8 warps, as many stages as fit.
 const WIDE: Config = Config {
     tile_m: 128,
     tile_n: 256,
@@ -611,7 +564,6 @@ const WIDE: Config = Config {
     stages: 0,
 };
 
-/// The untuned tile otherwise: 128 x 128, 4 warps, two CTAs an SM.
 const NARROW: Config = Config {
     tile_m: 128,
     tile_n: 128,
@@ -620,8 +572,6 @@ const NARROW: Config = Config {
     stages: 0,
 };
 
-/// The config used untuned for a `batch` x (`m`, `n`) output on a GPU of `sms` SMs: the wide tile once its CTAs
-/// alone make a wave, else the narrow one so smaller outputs still spread over every SM.
 pub(crate) fn untuned(batch: usize, m: usize, n: usize, sms: usize) -> Config {
     let tiles = batch * m.div_ceil(WIDE.tile_m) * n.div_ceil(WIDE.tile_n);
 
@@ -632,8 +582,6 @@ pub(crate) fn untuned(batch: usize, m: usize, n: usize, sms: usize) -> Config {
 }
 
 crate::autotune::python::config_class! {
-    /// `lumen.autotune.CudaGemmConfig`: a tile of the CUDA backend's SM80 GEMM, one of its autotuning candidates or
-    /// any other (`stages` 0 for as many as fit).
     PyCudaGemmConfig(Config) = "CudaGemmConfig" {
         tile_m: usize,
         tile_n: usize,
@@ -642,15 +590,12 @@ crate::autotune::python::config_class! {
         stages: usize = 0,
     }
 
-    /// Every config the autotuner times, in its order.
     #[staticmethod]
     fn candidates() -> Vec<Self> {
         CONFIGS.iter().copied().map(PyCudaGemmConfig).collect()
     }
 }
 
-/// The Ampere GEMM, running a matmul step or a GEMM fusion (its epilogue writing the fusion's outputs from the
-/// product).
 pub(crate) struct Gemm;
 
 impl Kernel for Gemm {
@@ -658,7 +603,6 @@ impl Kernel for Gemm {
     type Buffers = Tensors;
     type Config = Config;
 
-    /// Every GEMM tile for a step of at least `TUNED_MACS` multiply-adds, none otherwise.
     fn configs(&self, step: &CudaStep) -> Vec<Config> {
         match macs(step) {
             Some(macs) if macs >= TUNED_MACS => CONFIGS.to_vec(),
@@ -666,16 +610,12 @@ impl Kernel for Gemm {
         }
     }
 
-    /// Runs the matmul on the GEMM with `config`'s tile, A as (.., m, k) and B as (.., k, n) whichever of their dims
-    /// contract; a GEMM fusion's epilogue, generated for its tensors' layouts (kept in the step's memo), writes its
-    /// outputs from the product.
     fn run(
         &self,
         step: &CudaStep,
         config: Option<&Config>,
         (inputs, out, outs, _scratch): &Tensors,
     ) -> Result<(), String> {
-        // A GEMM fusion's matmul, and the body it runs in.
         let fused = match &step.primitive {
             Primitive::Fusion { body, .. } => gemm_dot(body).map(|dot| (body, dot)),
             _ => None,
@@ -753,7 +693,6 @@ impl Kernel for Gemm {
     }
 }
 
-/// The multiply-adds of the matmul `step` runs on the GEMM: a matmul step's, or a GEMM fusion's.
 fn macs(step: &CudaStep) -> Option<usize> {
     let (dot, lhs, product) = match &step.primitive {
         p @ Primitive::DotGeneral { .. } => (p, &step.inputs[0].1, step.output.1.numel()),

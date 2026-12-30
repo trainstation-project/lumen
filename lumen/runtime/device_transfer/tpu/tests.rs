@@ -1,5 +1,3 @@
-//! TPU device-to-host copy tests, run only with the TPU runtime linked.
-
 use std::sync::Arc;
 
 use crate::allocator::tpu::buffer::Buffer;
@@ -8,19 +6,16 @@ use crate::device::tpu::tests::ONE_AT_A_TIME;
 use crate::runtime::event::Event as _;
 use crate::{DType, Device, Tensor, TensorOptions};
 
-/// Holds the TPU for one test at a time.
 fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// `nbytes` at byte `offset` of `buffer`, waited for.
 fn read_now(buffer: &Buffer, offset: usize, nbytes: usize) -> Result<Vec<u8>, String> {
     let (event, tiles) = super::read(0, buffer, offset, nbytes)?;
     event.synchronize()?;
     Ok(tiles.bytes().to_vec())
 }
 
-/// `nbytes` at byte `offset` of `data`'s buffer.
 fn read(data: &DataPtr, offset: usize, nbytes: usize) -> Vec<u8> {
     read_now(data.buffer().unwrap(), offset, nbytes).unwrap()
 }
@@ -56,7 +51,6 @@ fn a_tpu_tensor_copies_to_the_host() {
     let host = t.to(Device::Cpu(0));
     assert_eq!(host.shape(), &[64, 3]);
 
-    // The copy is its raw device bytes untiled.
     let layout = crate::device::tpu::layout::Layout::new(DType::F32, &[64, 3]).unwrap();
     let data = t.storage();
     let raw = read_now(data.buffer().unwrap(), 0, layout.bytes()).unwrap();

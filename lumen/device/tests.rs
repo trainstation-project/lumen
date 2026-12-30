@@ -1,8 +1,5 @@
-//! Tests for device naming, availability checks and the TPU tiled layout.
-
 use super::{Device, DeviceBackend};
 
-/// Every device prints with its backend's name, and availability checks agree with device counts.
 #[test]
 fn every_device_has_a_backend() {
     for device in [
@@ -38,7 +35,6 @@ fn every_device_has_a_backend() {
     assert!(super::cpu::Cpu.check(1).is_err());
 }
 
-/// CPU tensors and storage always allocate.
 #[test]
 fn cpu_is_always_available() {
     assert!(Device::Cpu(0).allocator().is_ok());
@@ -50,7 +46,6 @@ fn cpu_is_always_available() {
     );
 }
 
-/// CUDA reports available exactly when it has devices, and one past the last is rejected.
 #[test]
 fn cuda_availability_matches_the_device_count() {
     assert_eq!(
@@ -65,7 +60,6 @@ fn cuda_availability_matches_the_device_count() {
     );
 }
 
-/// TPU reports available exactly when it has devices, and one past the last is rejected.
 #[test]
 fn tpu_availability_matches_the_device_count() {
     let tpu: &dyn DeviceBackend = super::tpu::TPU;
@@ -74,7 +68,6 @@ fn tpu_availability_matches_the_device_count() {
     assert!(missing.is_some_and(|e| e.starts_with("TPU device")));
 }
 
-/// Storage on MPS reports that device.
 #[cfg(lumen_mps_linked)]
 #[test]
 fn reports_mps_device() {
@@ -84,7 +77,6 @@ fn reports_mps_device() {
     );
 }
 
-/// Storage on the last CUDA device reports that device.
 #[cfg(lumen_cuda_linked)]
 #[test]
 fn reports_cuda_devices() {
@@ -96,7 +88,6 @@ fn reports_cuda_devices() {
     );
 }
 
-/// Storage on the last TPU reports that device, and TPU devices parse and print.
 #[cfg(lumen_tpu_linked)]
 #[test]
 fn reports_tpu_devices() {
@@ -114,12 +105,10 @@ fn reports_tpu_devices() {
     assert_eq!(Device::Tpu(1).to_string(), "tpu:1");
 }
 
-/// Tests of the TPU tiled memory layout.
 mod tpu_layout {
     use crate::DType;
     use crate::device::tpu::layout::Layout;
 
-    /// Each dtype and rank gets the tiling attribute Mosaic expects.
     #[test]
     fn the_layouts_mosaic_reads() {
         let attr = |dtype, shape: &[usize]| Layout::new(dtype, shape).unwrap().mosaic();
@@ -152,7 +141,6 @@ mod tpu_layout {
         );
     }
 
-    /// Storage size rounds every tensor up to whole tiles.
     #[test]
     fn tensors_take_whole_tiles() {
         let bytes = |dtype, shape: &[usize]| Layout::new(dtype, shape).unwrap().bytes();
@@ -167,7 +155,6 @@ mod tpu_layout {
         assert!(Layout::new(DType::F64, &[2, 2]).is_err());
     }
 
-    /// Tiling then untiling returns the original host bytes for many dtypes and shapes.
     #[test]
     fn tiles_round_trip() {
         for (dtype, shape) in [
@@ -200,7 +187,6 @@ mod tpu_layout {
         }
     }
 
-    /// Bfloat16 tiles pack rows 2k and 2k+1 of a column into one 32-bit word.
     #[test]
     fn a_bfloat16_word_holds_two_rows_of_a_column() {
         let layout = Layout::new(DType::BF16, &[16, 128]).unwrap();
@@ -218,11 +204,9 @@ mod tpu_layout {
     }
 }
 
-/// The TPU generations' numbers.
 mod tpu_chip {
     use crate::device::tpu::chip::Chip;
 
-    /// A v6e has SparseCores and gives kernels 100 MiB of its 128 MiB VMEM and GEMMs 88 MiB.
     #[test]
     fn a_v6e_is_measured() {
         let chip = Chip::of("TPU v6 lite");
@@ -233,7 +217,6 @@ mod tpu_chip {
         );
     }
 
-    /// The attached TPU reports its name, HBM and generation's numbers.
     #[cfg(lumen_tpu_linked)]
     #[test]
     fn the_attached_tpu_has_properties() {
@@ -244,7 +227,6 @@ mod tpu_chip {
         assert!(crate::device::tpu::chip::properties(1 << 20).is_err());
     }
 
-    /// Another TPU plans with half a v6e's VMEM and no SparseCore.
     #[test]
     fn an_unmeasured_tpu_is_planned_conservatively() {
         let chip = Chip::of("TPU v7");

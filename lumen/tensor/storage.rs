@@ -11,7 +11,6 @@ pub struct Storage {
     id: usize,
     data: DataPtr,
     device: Device,
-    /// Parameter state, used when the storage backs a meta parameter.
     pub(crate) parameter: Parameter,
 }
 
@@ -21,7 +20,6 @@ impl Storage {
         Self::with_allocator(nbytes, alignment, allocator, device)
     }
 
-    /// Allocates `nbytes` at a multiple of `alignment` with `allocator`, recording the storage as on `device`.
     pub fn with_allocator(
         nbytes: usize,
         alignment: usize,
@@ -36,7 +34,6 @@ impl Storage {
         }
     }
 
-    /// Unique id of this allocation.
     pub fn id(&self) -> usize {
         self.id
     }
@@ -49,12 +46,10 @@ impl Storage {
         self.device
     }
 
-    /// The allocator that frees this storage.
     pub fn allocator(&self) -> &Arc<dyn Allocator> {
         self.data.allocator()
     }
 
-    /// Wraps memory allocated elsewhere, such as an adopted DLPack buffer.
     pub(crate) fn from_data_ptr(data: DataPtr, device: Device) -> Self {
         Storage {
             id: NEXT_STORAGE_ID.fetch_add(1, Ordering::Relaxed),
@@ -64,24 +59,20 @@ impl Storage {
         }
     }
 
-    /// Address of the first byte.
     pub fn data_ptr(&self) -> *mut u8 {
         self.data.as_ptr()
     }
 
-    /// A TPU storage's runtime buffer; `None` on other devices.
     #[cfg(lumen_tpu_linked)]
     pub(crate) fn buffer(&self) -> Option<&Arc<crate::allocator::tpu::buffer::Buffer>> {
         self.data.buffer()
     }
 }
 
-/// The raw bytes of a slice of elements.
 pub(crate) fn as_bytes<T: super::dtype::Element>(data: &[T]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(data.as_ptr().cast(), size_of_val(data)) }
 }
 
-/// Shows id, size and device, not the data.
 impl std::fmt::Debug for Storage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Storage")

@@ -1,18 +1,11 @@
-//! Configs for the matrix-vector (GEMV) kernel.
-
 use std::sync::OnceLock;
 
 use super::super::{Algorithm, GemmConfig};
 
-/// Maximum number of vectors one GEMV launch multiplies at once.
 pub(crate) const GEMV_VECTORS: usize = 8;
-
-/// Elements each lane loads along K per step.
 pub(crate) const GEMV_WIDTH: usize = 8;
 
-/// GEMV config with `rows` matrix rows per threadgroup split over `simds` simdgroups.
 fn config(vector_lhs: bool, rows: usize, simds: usize) -> GemmConfig {
-    // The vector side always spans GEMV_VECTORS; the matrix side spans `rows`.
     let (bm, bn) = match vector_lhs {
         true => (GEMV_VECTORS, rows),
         false => (rows, GEMV_VECTORS),
@@ -29,7 +22,6 @@ fn config(vector_lhs: bool, rows: usize, simds: usize) -> GemmConfig {
     }
 }
 
-/// Every GEMV config autotuning tries, for the given vector side.
 pub(crate) fn gemv_configs(vector_lhs: bool) -> &'static [GemmConfig] {
     static CONFIGS: OnceLock<[Vec<GemmConfig>; 2]> = OnceLock::new();
 
@@ -53,17 +45,14 @@ pub(crate) fn gemv_configs(vector_lhs: bool) -> &'static [GemmConfig] {
     &all[usize::from(vector_lhs)]
 }
 
-/// GEMV config used without autotuning.
 pub(crate) fn gemv_default(vector_lhs: bool) -> GemmConfig {
     config(vector_lhs, 16, 4)
 }
 
-/// GEMV config used when the epilogue writes whole row tiles (64 rows, vector lhs).
 pub(crate) fn gemv_tiles_default() -> GemmConfig {
     config(true, 64, 8)
 }
 
-/// Matrix rows each threadgroup of `c` covers.
 pub(crate) fn gemv_rows(c: &GemmConfig, vector_lhs: bool) -> usize {
     match vector_lhs {
         true => c.bn,

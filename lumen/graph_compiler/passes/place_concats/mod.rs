@@ -1,22 +1,3 @@
-//! In-place concatenation: the kernels producing a `Concatenate`'s operands write them straight into their slot of the
-//! result, so the concatenation copies nothing. Two slots use it: `place_concats` marks concatenations
-//! (`in_place = true`) before `fusion`, right after the dot passes; `concats` runs after `fusion`, `place_views` and
-//! `alone` and unmarks the ones fusion made invalid, each then copied by a kernel of its own.
-//!
-//! Devices: each device implementing `Slots` (what its kernels can write through a slot's strides, in `<device>.rs`)
-//! runs `place_concats`: MPS and Triton with `fuse`, TPU always. `concats` runs on those implementing `Rechecks` (the
-//! slot rule after fusion): MPS, Triton and TPU. CPU and CUDA run neither.
-//!
-//! The rule: `in_place_concats(graph, writes, worth)` returns the live concatenations where every operand is read only
-//! by that concatenation (ignoring `FusionOutput` readers), exactly once, is no program output, and is made by a
-//! kernel `writes(concat, k, producer, index)` accepts (for an operand that is output `index` of a fusion, the producer
-//! is that fusion), and at least one operand is `worth` placing. `Slots::worth` defaults to `worth`, which MPS and
-//! Triton share: an operand is worth placing when a kernel of its own makes it (a matmul, attention's backward, a
-//! fusion), whose output written into its slot needs no copy. TPU places whenever it can.
-//!
-//! `passes/fusion` treats in-place concatenations as unfusible, and `dot/fuse/tpu.rs` calls `in_place_concats` to avoid
-//! building a placed concat inside a dot fusion.
-
 #[cfg(lumen_mps_linked)]
 mod mps;
 pub(crate) mod tpu;
@@ -26,10 +7,7 @@ use crate::graph::{Graph, Node, Primitive};
 use crate::graph_compiler::passes::CompilerPass;
 use crate::graph_compiler::passes::alone::wrapped;
 
-/// Whether an operand `producer` makes is worth placing its concatenation for: when `producer` is a kernel of its
-/// own (a matmul, attention's backward, a fusion), whose output written into its slot needs no copy. A cheap
-/// elementwise or layout producer is not: fusion builds the concatenation inside a kernel that runs anyway, its
-/// readers' (rotary's `cat([-x2, x1])` before `* sin`) or its other operands'.
+/// Cheap elementwise/layout ops fuse into consumers anyway, so only standalone kernels are worth placing.
 pub(crate) fn worth(producer: &Node) -> bool {
     let layout = matches!(
         producer.primitive,
@@ -42,8 +20,6 @@ pub(crate) fn worth(producer: &Node) -> bool {
     !(layout || crate::graph_compiler::elementwise(&producer.primitive))
 }
 
-/// Live concatenations each of whose operands is read only there, once, is no program output and is made
-/// by a kernel `writes` accepts for its slot, with at least one operand `worth` placing.
 pub(crate) fn in_place_concats(
     graph: &Graph,
     writes: impl Fn(&Node, usize, &Node, usize) -> bool,
@@ -108,11 +84,7 @@ pub(crate) fn in_place_concats(
     concats
 }
 
-/// A module whose backend's kernels may write a concatenation's operands into their slots, which the `place_concats`
-/// pass marks in place. Operand `k` of
-/// `concat` is made by `producer`, the fusion itself when the operand is its output `index`.
 pub(crate) trait Slots: crate::graph_compiler::passes::Module {
-    /// Whether the kernel making operand `k` of `concat` can write it into its slot.
     fn writes(
         &self,
         concat: &crate::graph::Node,
@@ -121,8 +93,6 @@ pub(crate) trait Slots: crate::graph_compiler::passes::Module {
         index: usize,
     ) -> bool;
 
-    /// Whether writing operand `k` into its slot is worth placing `concat` for; a concatenation is placed
-    /// when some operand is. By default, `worth`'s rule (MPS's and Triton's).
     fn worth(
         &self,
         _concat: &crate::graph::Node,
@@ -134,11 +104,7 @@ pub(crate) trait Slots: crate::graph_compiler::passes::Module {
     }
 }
 
-/// A module whose fusion may leave a concatenation it was to write in place unable to be (the graph compiler's
-/// `concats` pass, after fusion): `written` is the slot rule then; each concatenation unmarked gets a kernel of its own,
-/// named as `Lone::kernel` names one-node fusions.
 pub(crate) trait Rechecks: Slots + crate::graph_compiler::passes::alone::Lone {
-    /// Whether, after fusion, the kernel making operand `k` of `concat` writes it into its slot.
     fn written(
         &self,
         concat: &crate::graph::Node,
@@ -148,16 +114,13 @@ pub(crate) trait Rechecks: Slots + crate::graph_compiler::passes::alone::Lone {
     ) -> bool;
 }
 
-/// Compiler pass marking the concatenations `in_place_concats` accepts with the module's `Slots::writes`.
 pub(crate) struct PlaceConcats;
 
 impl<M: Slots> CompilerPass<M> for PlaceConcats {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "place_concats"
     }
 
-    /// Sets `in_place` on each concatenation whose operands' kernels can write their slots.
     fn apply(&mut self, m: &mut M) -> Result<(), String> {
         let concats = in_place_concats(
             m.graph(),
@@ -175,17 +138,13 @@ impl<M: Slots> CompilerPass<M> for PlaceConcats {
     }
 }
 
-/// Compiler pass copying the concatenations fusion left unable to be written in place.
 pub(crate) struct Concats;
 
 impl<M: Rechecks> CompilerPass<M> for Concats {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "concats"
     }
 
-    /// Unmarks in-place concatenations that fusion invalidated (`Rechecks::written`); each gets a kernel of its own
-    /// copying it (named as `alone` names its kernels).
     fn apply(&mut self, m: &mut M) -> Result<(), String> {
         let valid = in_place_concats(
             m.graph(),

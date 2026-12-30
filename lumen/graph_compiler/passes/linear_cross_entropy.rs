@@ -1,56 +1,22 @@
-//! Replacing an unfused cross entropy over logits `h @ w` with one `Primitive::LinearCrossEntropy` op that never
-//! materializes the `[b, v]` logits. It runs after the attention passes and before `fold_dot_reshapes`;
-//! `chunked_cross_entropy`, earlier in the list, reuses its matcher (`Found`, `matched` and `uses` are `pub(super)`).
-//!
-//! Devices: it runs, with `fuse` and `fused_linear_cross_entropy`, on the devices with a fused linear cross-entropy
-//! kernel: MPS and Triton.
-//!
-//! The pattern, for an unbatched dot computing float32 logits (float32 accumulation and output) from 2-D hidden states
-//! `h` (`[b, d]`, contracted on dim 1) and a 2-D weight `w` of the same float dtype (`[v, d]`, or `[d, v]` when the dot
-//! contracts the weight's dim 0, `transposed`):
-//! - a max-shifted logsumexp along the classes: `ReduceMax` over axis 1, `Sub` of its broadcast, `Exp`, float32
-//!   `ReduceSum` over axis 1, `Log`, `Add` of the row max (`lse`). The logits may be read only by the row max, the
-//!   shift and a flattening reshape; each intermediate only by the next step.
-//! - for a loss, the flattened logits gathered (`Gather { axis: 0 }`) at `iota(b) * v + target`, with `target` an
-//!   int32/int64 `[b]` tensor defined before the fused op is emitted, and `lse - picked` as the per-row loss.
-//!
-//! The rewrite:
-//! - A full match emits, at the earliest of the lse and the gather, `LinearCrossEntropy(h, w, target)` (with `w`
-//!   transposed to `[v, d]` first when needed). Its `[2, b]` result holds the loss row (0) and the lse row (1); each
-//!   is sliced and reshaped to `[b]` and replaces the old loss and lse values.
-//! - A logsumexp whose logits nothing else reads (a gradient's, with the loss unused) is replaced by the same op with
-//!   all-zero int32 targets, using only its lse row.
-//!
-//! Every other node is copied with its label; replaced nodes pass their origins to the new ones.
-
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 use crate::{DType, Scalar};
 
-/// A matched linear cross entropy.
 pub(super) struct Found {
-    /// Hidden states `[b, d]`.
     pub(super) h: Var,
-    /// Weight, `[v, d]` or `[d, v]` when `transposed`.
     w: Var,
-    /// The dot contracts dim 0 of the weight, so it is `[d, v]`.
+    /// `[d, v]` when true, else `[v, d]`.
     transposed: bool,
-    /// Class index per row.
     pub(super) target: Var,
-    /// Nodes the fused op replaces.
     pub(super) members: Vec<usize>,
-    /// Node computing the per-row loss `lse - logit[target]`.
     pub(super) loss: usize,
-    /// Node computing the per-row logsumexp.
     pub(super) lse: usize,
-    /// Earliest node producing a result, where the fused op is emitted.
+    /// Earliest node where the fused op is emitted.
     first: usize,
-    /// The gather reading the target logits.
     pub(super) pick: usize,
 }
 
-/// Emits the `LinearCrossEntropy` of `h`, weight `w` (`[d, v]` when `transposed`) and `target` into `out`.
 fn emit(out: &mut Graph, h: Var, w: Var, transposed: bool, target: Var) -> Var {
     let w = match transposed {
         true => {
@@ -67,7 +33,7 @@ fn emit(out: &mut Graph, h: Var, w: Var, transposed: bool, target: Var) -> Var {
         .expect("well typed")
 }
 
-/// Row `at` (0: the loss, 1: the lse) of a `LinearCrossEntropy`'s `[2, b]` result `rows`, as a `[b]` value.
+/// Row `at` (0: loss, 1: lse) as `[b]`.
 fn row(out: &mut Graph, rows: Var, at: usize, b: usize) -> Var {
     let slice = Primitive::Slice {
         start_indices: vec![at, 0],
@@ -81,7 +47,6 @@ fn row(out: &mut Graph, rows: Var, at: usize, b: usize) -> Var {
         .expect("well typed")
 }
 
-/// Producer node of each value and the nodes reading it.
 pub(super) fn uses(graph: &Graph) -> (Vec<Option<usize>>, Vec<Vec<usize>>) {
     let mut producer = vec![None; graph.types.len()];
     let mut readers: Vec<Vec<usize>> = vec![Vec::new(); graph.types.len()];
@@ -99,27 +64,18 @@ pub(super) fn uses(graph: &Graph) -> (Vec<Option<usize>>, Vec<Vec<usize>>) {
     (producer, readers)
 }
 
-/// The max-shifted logsumexp along the classes of logits `h @ w` computed by dot node `dot`.
 struct Logsumexp {
-    /// Hidden states `[b, d]`.
     h: Var,
-    /// Weight, `[v, d]` or `[d, v]` when `transposed`.
     w: Var,
-    /// The dot contracts dim 0 of the weight, so it is `[d, v]`.
     transposed: bool,
-    /// Rows `b` and classes `v`.
     b: usize,
     v: usize,
-    /// The dot, the shift, its broadcast, exp, sum, log and the lse, then the row max and its reshapes.
     members: Vec<usize>,
-    /// Node computing the per-row logsumexp.
     lse: usize,
-    /// The reshape flattening the logits for the target gather, the logits' one other reader.
+    /// Flattening reshape for target gather, if any.
     flat: Option<usize>,
 }
 
-/// Matches the logsumexp of logits `h @ w` computed by dot node `dot`: the logits read only by the
-/// row max, the shift and (for a loss's target gather) a flattening reshape.
 fn logsumexp(
     graph: &Graph,
     producer: &[Option<usize>],
@@ -170,12 +126,10 @@ fn logsumexp(
     let shift = find(&|n| matches!(n.primitive, Sub) && n.inputs[0] == x)?;
     let flat = find(&|n| matches!(&n.primitive, Reshape { new_sizes } if new_sizes == &[b * v]));
 
-    // The logits are read exactly by the row max, the shift and the flattening reshape, if any.
     if readers[x].len() != 2 + usize::from(flat.is_some()) || graph.outputs().contains(&x) {
         return None;
     }
 
-    // The row max and its reshapes may only feed the shift's broadcast and the final lse add.
     let mut views = vec![max];
     let mut k = 0;
 
@@ -236,8 +190,6 @@ fn logsumexp(
     })
 }
 
-/// Matches the cross entropy over logits `h @ w` computed by dot node `dot`: max-shifted
-/// `logsumexp` along the classes, and the target logits gathered from the flattened logits.
 pub(super) fn matched(
     graph: &Graph,
     producer: &[Option<usize>],
@@ -265,7 +217,6 @@ pub(super) fn matched(
             && nodes[k].inputs == [nodes[l.lse].output, nodes[pick].output]
     })?;
 
-    // The target must exist before the fused op is emitted.
     let defined = producer[target].is_none_or(|k| k < l.lse.min(pick));
 
     if !defined {
@@ -285,7 +236,7 @@ pub(super) fn matched(
     })
 }
 
-/// The target `t` when index `at` is `iota(b) * v + t`, with `t` an int32/int64 `[b]` tensor.
+/// Extracts `t` from `iota(b) * v + t` for int32/int64 `[b]` `t`.
 pub(super) fn row_offsets_plus(
     graph: &Graph,
     producer: &[Option<usize>],
@@ -332,18 +283,13 @@ pub(super) fn row_offsets_plus(
     (t.shape == [b] && matches!(t.dtype, DType::I32 | DType::I64)).then_some(target)
 }
 
-/// Compiler pass running [`linear_cross_entropy`].
 pub(crate) struct LinearCrossEntropy;
 
 impl<D> CompilerPass<DeviceModule<'_, D>> for LinearCrossEntropy {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "linear_cross_entropy"
     }
 
-    /// Replaces every matched cross entropy with a `LinearCrossEntropy` whose `[2, b]` result holds the
-    /// loss row and the lse row, and every logsumexp of logits nothing else reads (a gradient's, its loss
-    /// unused) with one of class-0 targets, its lse row alone used.
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
         let graph = m.graph();
 

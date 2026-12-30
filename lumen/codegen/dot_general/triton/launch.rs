@@ -1,5 +1,3 @@
-//! Running GEMM steps (plain dots and dots with fused epilogues) through the Python Triton GEMM kernel.
-
 use crate::codegen::devices::triton::{Kernel, Triton};
 use crate::codegen::dot_general::GemmCodegen;
 use crate::codegen::dot_general::triton::cross_entropy;
@@ -16,9 +14,6 @@ use crate::runtime::kernel::triton::{Function, Launches, launch as launch_loop};
 use crate::tensor::contiguous_strides;
 use crate::{DType, Tensor, TensorOptions};
 
-/// Launches the Triton GEMM on `[lhs, rhs, out]` with `[batch, m, k, n]` sizes, the tile config, the
-/// generated prologue/epilogue jit functions (their compiled kernels kept in the launches) and the
-/// epilogue's extra operands; with `gemv`, the matrix-vector kernel (`gemv_kernel.py`) instead.
 pub type Gemm = fn(
     tensors: [&Tensor; 3],
     sizes: [usize; 4],
@@ -30,33 +25,23 @@ pub type Gemm = fn(
     gemv: bool,
 ) -> Result<(), String>;
 
-/// Extra operands of a fused epilogue.
 pub struct Epilogue<'a> {
-    /// The fusion's inputs then its secondary outputs, passed to the epilogue in `EXTRA`.
     pub tensors: &'a [Tensor],
-    /// Indices of `tensors` passed by value as scalars.
     pub scalars: &'a [usize],
-    /// How the kernel shapes its accumulator for the epilogue.
     pub flags: codegen::EpilogueFlags,
 }
 
-/// A tensor's shape and strides.
 fn layout(t: &Tensor) -> (&[usize], &[usize]) {
     (t.shape(), t.strides())
 }
 
-/// The combine pass of a wide `dot_row` fusion, generated once per layout.
 struct WideCombine {
     kernel: Kernel,
     functions: Vec<Function>,
     launches: Launches,
-    /// Indices into the step's `inputs` that the combine reads.
     inputs: Vec<usize>,
-    /// Output indices (into `[out, outs...]`) written by the partials pass.
     early: Vec<usize>,
-    /// Output index read as the cut (`Cut::Output`), if any.
     read: Option<usize>,
-    /// Leading reduction indices (into `row_reductions(body)`) reduced per tile.
     tiled: Vec<usize>,
     cut: codegen::row::Cut,
     rows: usize,
@@ -65,22 +50,17 @@ struct WideCombine {
     looped: bool,
 }
 
-/// What a GEMM step's launch needs beyond its tensors and tile, generated from their layouts.
 struct Prepared {
-    /// The prologues and epilogue.
     functions: Vec<Function>,
     /// `[batch, m, k, n]`.
     sizes: [usize; 4],
     flags: codegen::EpilogueFlags,
-    /// Fusion inputs passed by value.
     scalars: Vec<usize>,
     accum: DType,
     launches: Launches,
-    /// The combine pass, for a wide `dot_row` fusion.
     combine: Option<WideCombine>,
 }
 
-/// Generates a wide `dot_row` step's combine kernel and its layout-specific load/store helpers.
 fn prepare_combine(
     body: &Graph,
     dot: &Node,
@@ -199,7 +179,6 @@ fn prepare_combine(
     }
 }
 
-/// Generates a GEMM step's prologues and epilogue for the layouts of `inputs`, `out` and `outs`.
 fn prepare(step: &StepBase, inputs: &[Tensor], out: &Tensor, outs: &[Tensor]) -> Prepared {
     let Primitive::Fusion { name, body, .. } = &step.primitive else {
         let code = codegen::gemm(
@@ -317,7 +296,6 @@ fn prepare(step: &StepBase, inputs: &[Tensor], out: &Tensor, outs: &[Tensor]) ->
     }
 }
 
-/// The dot's lhs and rhs among a GEMM fusion's `inputs`.
 fn operands<'a>(body: &Graph, dot: &Node, inputs: &'a [Tensor]) -> (&'a Tensor, &'a Tensor) {
     let operand = |k: usize| {
         let at = body.inputs().iter().position(|&v| v == dot.inputs[k]);
@@ -327,9 +305,6 @@ fn operands<'a>(body: &Graph, dot: &Node, inputs: &'a [Tensor]) -> (&'a Tensor, 
     (operand(0), operand(1))
 }
 
-/// Runs a dot, GEMM-epilogue fusion or linear cross entropy `step` with tile `config` (the untuned one
-/// when `None`), its strided prologues and epilogue generated once per layout of its tensors; secondary
-/// fusion outputs go in `outs`, and wide `dot_row` partials/cuts live in `scratch`.
 pub(crate) fn gemm(
     step: &StepBase,
     inputs: &[Tensor],
@@ -530,8 +505,6 @@ pub(crate) fn gemm(
     )
 }
 
-/// Whether `step` runs on the GEMV kernel: a matrix-vector product (`codegen::gemv`, as MPS picks its GEMV),
-/// unless a row epilogue needs the GEMM's whole-row tiles or its accumulator splits into row halves.
 pub(crate) fn runs_gemv(step: &StepBase) -> bool {
     let (body, dot) = match &step.primitive {
         Primitive::Fusion { name, .. } if name == DOT_ROW => return false,
@@ -553,8 +526,7 @@ pub(crate) fn runs_gemv(step: &StepBase) -> bool {
     codegen::gemv(&dot.primitive, ty(dot.inputs[0]), ty(dot.inputs[1])) && !row_halves
 }
 
-/// Starts each output of fusion `body` that an epilogue updates in place (`codegen::updated`, a KV cache) from
-/// its operand, as a lone update does, unless it already lives in the operand's buffer (planned in place).
+/// Starts outputs updated in place (e.g. KV cache) from their operand when not already aliased.
 pub(crate) fn hold_operands(
     body: &Graph,
     inputs: &[Tensor],
@@ -578,7 +550,6 @@ pub(crate) fn hold_operands(
     Ok(())
 }
 
-/// Accumulator dtype of a `dot_general`.
 fn accum_dtype(dot: &Primitive) -> DType {
     let Primitive::DotGeneral { accum_dtype, .. } = dot else {
         unreachable!("a dot_general")
@@ -587,7 +558,6 @@ fn accum_dtype(dot: &Primitive) -> DType {
     *accum_dtype
 }
 
-/// Whether `step` runs on the GEMM kernel: a dot, a fusion around one, or a linear cross entropy.
 pub(crate) fn is_gemm(step: &StepBase) -> bool {
     match &step.primitive {
         Primitive::DotGeneral { .. } | Primitive::LinearCrossEntropy => true,

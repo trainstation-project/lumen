@@ -1,7 +1,4 @@
-// Philox random bits shared by the Metal kernels: the standalone `random_bits` kernel, fused elementwise
-// kernels and attention's dropout.
-
-/// Philox-4x32-10 keyed by `key`, returning the first 32-bit word for `counter`.
+/// Philox-4x32-10, returning the first 32-bit word.
 inline uint philox_bits(ulong key, ulong counter) {
     uint c0 = uint(counter), c1 = uint(counter >> 32), c2 = 0, c3 = 0;
     uint k0 = uint(key), k1 = uint(key >> 32);

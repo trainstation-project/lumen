@@ -111,7 +111,6 @@ impl PyGraph {
     }
 }
 
-/// The range names of a profiler scope, outermost first.
 pub(crate) fn scope_names(scope: crate::graph::Scope) -> Vec<&'static str> {
     scope.iter().map(|r| r.name).collect()
 }

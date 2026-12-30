@@ -1,9 +1,3 @@
-//! Metal `dot_general` kernels: picking the tile, collapsing operands into batched matmul form and launching.
-//!
-//! Matmul kernel configuration shared by every Metal GEMM algorithm.
-//!
-//! Autotuning the Metal GEMMs: tiled, Metal Performance Primitives, skinny and GEMV configs for GEMM fusions.
-
 mod codegen;
 mod gemv;
 mod linear_cross_entropy;
@@ -38,21 +32,13 @@ use crate::runtime::kernel::mps::{compile_kernels, compile_mpp_kernels, variants
 use crate::tensor::contiguous_strides;
 use std::collections::BTreeMap;
 
-/// Default float tile (rows, columns).
 const FLOAT_TILE: (usize, usize) = (128, 64);
-/// Float tile when M leaves a 33..=64-row remainder on the default tile.
 const MID_TILE: (usize, usize) = (64, 64);
-/// Float tile for small problems or a short last row tile.
 const SMALL_TILE: (usize, usize) = (32, 32);
-/// Tile for 32-bit and narrower integer outputs.
 const INT_TILE: (usize, usize) = (64, 64);
-/// Tile for 64-bit integer outputs.
 const WIDE_TILE: (usize, usize) = (32, 32);
-/// Below this many default tiles the small tile is used, for more parallelism.
 const SMALL_TILES: usize = 32;
 
-/// Innermost stride of each of the three dim groups of `order` once collapsed, or `None` if a
-/// group's dims are not contiguous with each other.
 pub(crate) fn collapsed(
     ty: &TensorType,
     strides: &[usize],
@@ -71,7 +57,6 @@ pub(crate) fn collapsed(
     Some(out)
 }
 
-/// Whether operand `k` with `strides` can be read by the matmul kernels without a copy.
 pub(crate) fn reads_strided(
     p: &Primitive,
     operands: [&TensorType; 2],
@@ -88,9 +73,7 @@ pub(crate) fn reads_strided(
     collapsed(operands[k], strides, dims, split).is_some()
 }
 
-/// Whether to use the small or mid float tile for a `b x m x n` output, and the tile chosen.
 fn float_tiles(b: usize, m: usize, n: usize) -> (bool, bool, (usize, usize)) {
-    // Small tiles when few default tiles exist or the last row tile would be mostly empty.
     let large = b * m.div_ceil(FLOAT_TILE.0) * n.div_ceil(FLOAT_TILE.1);
     let small = large < SMALL_TILES || matches!(m % FLOAT_TILE.0, 1..=32);
     let mid = !small && matches!(m % FLOAT_TILE.0, 33..=64);
@@ -104,25 +87,19 @@ fn float_tiles(b: usize, m: usize, n: usize) -> (bool, bool, (usize, usize)) {
     (small, mid, tile)
 }
 
-/// Number of threadgroups the float matmul launches for a `b x m x n` output.
 pub(crate) fn float_groups(b: usize, m: usize, n: usize) -> usize {
     let (_, _, (tm, tn)) = float_tiles(b, m, n);
     b * m.div_ceil(tm) * n.div_ceil(tn)
 }
 
-/// Launch shape and parameters of one matmul.
 pub(crate) struct MatmulLaunch {
-    /// Whether the small float tile is used.
     pub small: bool,
-    /// Whether the mid float tile is used.
     pub mid: bool,
     pub grid: Grid,
     /// `[M, N, K, lhs batch/M/K strides, rhs batch/K/N strides]`, in elements.
     pub p: [usize; 9],
 }
 
-/// Collapses `dot_general` operands into one batched matmul and sizes its grid; `tile` overrides
-/// the float tile choice. Errors when an operand's dims cannot be collapsed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn plan_matmul(
     prim: &Primitive,
@@ -184,8 +161,6 @@ pub(crate) fn plan_matmul(
     })
 }
 
-/// Merges dims `(size, stride)` (size-1 dims dropped) into one, if each stride equals the next's
-/// size times stride; returns the total size and innermost stride.
 fn collapse(dims: impl IntoIterator<Item = (usize, usize)>) -> Option<(usize, usize)> {
     let dims: Vec<(usize, usize)> = dims.into_iter().filter(|d| d.0 != 1).collect();
 
@@ -199,42 +174,27 @@ fn collapse(dims: impl IntoIterator<Item = (usize, usize)>) -> Option<(usize, us
     ))
 }
 
-/// Which Metal matmul kernel a config runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Algorithm {
-    /// Simdgroup-matrix tiles staged through threadgroup memory (`matmul_sg`).
     Tiled,
-    /// Metal Performance Primitives tensor ops (`matmul_mpp`).
     Mpp,
-    /// Few output rows: lanes split K and reduce partial sums (`matmul_skinny`).
     Skinny,
-    /// Matrix-vector product with a simd reduction per output (`matmul_gemv`).
     Gemv,
 }
 
-/// Tile shape, thread count and algorithm of one matmul kernel variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct GemmConfig {
-    /// Output tile rows per threadgroup.
     pub bm: usize,
-    /// Output tile columns per threadgroup.
     pub bn: usize,
-    /// K elements consumed per step (for GEMV, elements each lane loads per step).
     pub bk: usize,
-    /// Threads per threadgroup.
     pub threads: usize,
-    /// Simdgroup columns the tile is split into (tiled algorithm).
     pub cols: usize,
-    /// Whether the tiled kernel prefetches the next K tile while computing.
     pub prefetch: bool,
     pub algorithm: Algorithm,
 }
 
-/// Threadgroup memory available to one matmul threadgroup, in bytes.
 pub(crate) const MAX_THREADGROUP_BYTES: usize = 32 << 10;
 
-/// `lumen.autotune.MpsGemmConfig`: one Metal matmul kernel variant, its `algorithm` "tiled" (simdgroup matrices),
-/// "mpp" (Metal Performance Primitives), "skinny" (few output rows) or "gemv" (matrix-vector).
 #[pyo3::pyclass(
     name = "MpsGemmConfig",
     module = "lumen.autotune",
@@ -245,7 +205,6 @@ pub(crate) const MAX_THREADGROUP_BYTES: usize = 32 << 10;
 #[derive(Clone, PartialEq)]
 pub(crate) struct PyMpsGemmConfig(pub(crate) GemmConfig);
 
-/// The Python name of each algorithm.
 const ALGORITHMS: [(&str, Algorithm); 4] = [
     ("tiled", Algorithm::Tiled),
     ("mpp", Algorithm::Mpp),
@@ -255,8 +214,6 @@ const ALGORITHMS: [(&str, Algorithm); 4] = [
 
 #[pyo3::pymethods]
 impl PyMpsGemmConfig {
-    /// The config of a `bm` x `bn` tile stepping `bk` along K on `threads` threads, `cols` simdgroup columns, the
-    /// next K tile prefetched or not, run by `algorithm`.
     #[new]
     #[pyo3(signature = (bm, bn, bk, threads, cols=1, prefetch=false, algorithm="tiled"))]
     fn new(
@@ -285,8 +242,6 @@ impl PyMpsGemmConfig {
         }))
     }
 
-    /// Every config the autotuner can time (each fits a given matmul only where its kernel takes it), or those of
-    /// `algorithm`.
     #[staticmethod]
     #[pyo3(signature = (algorithm=None))]
     fn candidates(algorithm: Option<&str>) -> Vec<Self> {
@@ -302,43 +257,36 @@ impl PyMpsGemmConfig {
             .collect()
     }
 
-    /// Output tile rows per threadgroup.
     #[getter]
     fn bm(&self) -> usize {
         self.0.bm
     }
 
-    /// Output tile columns per threadgroup.
     #[getter]
     fn bn(&self) -> usize {
         self.0.bn
     }
 
-    /// K elements consumed per step.
     #[getter]
     fn bk(&self) -> usize {
         self.0.bk
     }
 
-    /// Threads per threadgroup.
     #[getter]
     fn threads(&self) -> usize {
         self.0.threads
     }
 
-    /// Simdgroup columns the tile is split into.
     #[getter]
     fn cols(&self) -> usize {
         self.0.cols
     }
 
-    /// Whether the next K tile is prefetched.
     #[getter]
     fn prefetch(&self) -> bool {
         self.0.prefetch
     }
 
-    /// The kernel that runs it: "tiled", "mpp", "skinny" or "gemv".
     #[getter]
     fn algorithm(&self) -> &'static str {
         ALGORITHMS
@@ -347,7 +295,6 @@ impl PyMpsGemmConfig {
             .map_or("tiled", |(name, _)| name)
     }
 
-    /// The config as its constructor call.
     fn __repr__(&self) -> String {
         let c = &self.0;
         format!(
@@ -363,15 +310,11 @@ impl PyMpsGemmConfig {
     }
 }
 
-/// The Metal GEMMs (tiled, Metal Performance Primitives, skinny, GEMV) running a GEMM fusion, a variant generated
-/// for each config.
 #[derive(Default)]
 pub(crate) struct Gemm {
-    /// The compiler config its variants are generated under.
     pub(crate) config: CompilerConfig,
 }
 
-/// Config used for GEMMs whose epilogue writes row tiles to scratch.
 const ROW_TILES: GemmConfig = GemmConfig {
     bm: gemm::ROW_TILE,
     bn: gemm::ROW_TILE,
@@ -382,10 +325,8 @@ const ROW_TILES: GemmConfig = GemmConfig {
     algorithm: gemm::Algorithm::Tiled,
 };
 
-/// Output size, in elements, from which a GEMM counts as large enough to tune.
 const TUNED_OUTPUTS: usize = 64 << 10;
 
-/// The dot of a GEMM fusion with its lhs, rhs and output types.
 pub(crate) fn matmul_of(
     step: &StepBase,
 ) -> Option<(&Primitive, &TensorType, &TensorType, &TensorType)> {
@@ -404,8 +345,6 @@ pub(crate) fn matmul_of(
     ))
 }
 
-/// Whether `step` is a float GEMM fusion that the tiled GEMM kernels can run, with views only on its dot's
-/// operands (read through their strides).
 fn tiled_gemm(step: &StepBase) -> bool {
     let float = step.output.1.dtype.is_float();
     let views = !crate::codegen::fusion::mps::loads_views(step);
@@ -428,7 +367,6 @@ impl Kernel for Gemm {
     type Buffers = Encoding;
     type Config = GemmConfig;
 
-    /// Candidate GEMM configs for `step`, filtered to those its epilogue fits in threadgroup memory.
     fn configs(&self, step: &MpsStep) -> Vec<GemmConfig> {
         let Some((dot, lhs, rhs, out)) = matmul_of(step) else {
             return Vec::new();
@@ -577,7 +515,6 @@ impl Kernel for Gemm {
             .collect()
     }
 
-    /// Whether `config` can run `step`: a GEMV config only a matrix-vector product.
     fn accepts(&self, step: &MpsStep, config: &GemmConfig) -> bool {
         let Primitive::Fusion { body, .. } = &step.primitive else {
             return false;
@@ -586,12 +523,10 @@ impl Kernel for Gemm {
         config.algorithm != gemm::Algorithm::Gemv || gemm::gemv_config(body).is_some()
     }
 
-    /// Generates the variant for each of `configs`, compiling them together.
     fn prepare(&self, step: &MpsStep, configs: &[GemmConfig]) -> Result<(), String> {
         self.variants(step, configs).map(|_| ())
     }
 
-    /// Encodes the variant for `config` (its untuned kernel when `None`).
     fn run(&self, step: &MpsStep, config: Option<&GemmConfig>, e: &Encoding) -> Result<(), String> {
         let Some(&config) = config else {
             return crate::runtime::kernel::mps::encode(
@@ -623,8 +558,6 @@ impl Kernel for Gemm {
 }
 
 impl Gemm {
-    /// Names of the fusion's GEMM variants for `configs`, compiled on first use: Metal Performance Primitives ones
-    /// by the MPP compiler.
     fn variants(&self, step: &MpsStep, configs: &[GemmConfig]) -> Result<Vec<String>, String> {
         let Primitive::Fusion { body, .. } = &step.primitive else {
             unreachable!("a GEMM fusion")
@@ -652,13 +585,10 @@ impl Gemm {
     }
 }
 
-/// Whether the Metal GEMMs run `step`: a matmul fusion the tiled kernels take, of any size (tuned only when large
-/// or skinny).
 pub(crate) fn runs(step: &StepBase) -> bool {
     matmul_of(step).is_some() && tiled_gemm(step)
 }
 
-/// The Metal linear cross-entropy kernels.
 pub(crate) struct LinearCrossEntropy;
 
 impl crate::codegen::kernel::Kernel for LinearCrossEntropy {
@@ -666,7 +596,6 @@ impl crate::codegen::kernel::Kernel for LinearCrossEntropy {
     type Buffers = crate::plan::step::mps::Encoding;
     type Config = ();
 
-    /// Encodes the linear cross-entropy.
     fn run(
         &self,
         step: &crate::plan::MpsStep,
@@ -681,7 +610,6 @@ impl crate::codegen::kernel::Kernel for LinearCrossEntropy {
     }
 }
 
-/// The precompiled Metal matmul kernel of a lone `dot_general`.
 pub(crate) struct Matmul;
 
 impl crate::codegen::kernel::Kernel for Matmul {
@@ -689,7 +617,6 @@ impl crate::codegen::kernel::Kernel for Matmul {
     type Buffers = crate::plan::step::mps::Encoding;
     type Config = ();
 
-    /// Launches the matmul for the operands' layouts.
     fn run(
         &self,
         step: &crate::plan::MpsStep,

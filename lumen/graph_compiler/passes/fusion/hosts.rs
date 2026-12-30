@@ -1,5 +1,3 @@
-//! Picks fusion roots and the hosts that absorb other fusions' values as extra outputs.
-
 use super::analysis::Analysis;
 use super::dot_epilogues::DotEpilogues;
 use super::reduction_epilogues::ReductionEpilogues;
@@ -7,8 +5,6 @@ use super::{Backend, expensive, is_reduction};
 use crate::graph_compiler::passes::diamonds::Row;
 use crate::graph_compiler::utils::multi_output::Readers;
 
-/// Whether each node ends a fusion and must be materialized: unfusible nodes, reductions outside
-/// epilogues, epilogue ends, row roots, outputs, values read by unfusible nodes and shared expensive ops.
 pub(super) fn roots(
     a: &Analysis,
     rows: &[Row],
@@ -55,8 +51,6 @@ pub(super) fn roots(
         .collect()
 }
 
-/// For each root, a later fusion that can also write its value as an extra output (multi-output fusion),
-/// plus GEMM auxiliary outputs and row outputs and partials hosted by their row.
 pub(super) fn hosts(
     a: &Analysis,
     rows: &[Row],
@@ -104,7 +98,6 @@ pub(super) fn hosts(
             continue;
         }
 
-        // Follow single-reader non-roots to the fusion that will consume this value.
         let fusion_of = |reader: usize| {
             let mut first = reader;
 

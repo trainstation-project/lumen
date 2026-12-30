@@ -12,27 +12,20 @@ use crate::graph::tracing::trace::tensor::{T, shape};
 use crate::graph::{Primitive, Var};
 use crate::tensor::python::parse_dtype;
 
-/// Name of a `Function` call's entry on a tape.
 const FUNCTION: &str = "autograd.Function";
 
-/// `cross_entropy(h @ w', target)`, differentiated a chunk of rows at a time from each row's log-sum-exp, the logits
-/// recomputed.
 pub(crate) struct LinearCrossEntropy {
     h: Var,
     w: Var,
     target: Var,
     lse: Var,
-    /// Chunks of rows to differentiate in; 0 for one chunk of every row.
+    /// 0 means one chunk over all rows.
     chunks: usize,
-    /// Mask of the rows that count, when some are ignored.
     kept: Option<Var>,
-    /// Whether the logits are `h @ w` (else `h @ w.T`).
+    /// `h @ w` when true, `h @ w.T` when false.
     transposed: bool,
 }
 
-/// Whether a cotangent of a node reading the losses at positions `at` reads them again: false only for the
-/// primitives the losses pass through linearly, whose own operands' cotangents read neither them nor the
-/// node's result.
 fn linear(name: &str, at: &[usize]) -> bool {
     match name {
         "add"
@@ -57,9 +50,7 @@ fn linear(name: &str, at: &[usize]) -> bool {
     }
 }
 
-/// Whether the cotangent of `out` reads `out` itself: true unless every entry of `tape` it reaches is linear
-/// in it. Then no chunk's cotangent is known until every chunk's loss is, so the chunks recompute logits a
-/// forward has already computed, and keeping the losses whole costs one pass instead of two.
+/// True if `out`'s cotangent reads `out`, forcing one chunk instead of recomputing logits.
 fn cotangent_reads(tape: &[Any<'_>], out: Var) -> PyResult<bool> {
     let mut losses = HashSet::from([out]);
 
@@ -88,8 +79,6 @@ fn cotangent_reads(tape: &[Any<'_>], out: Var) -> PyResult<bool> {
     Ok(false)
 }
 
-/// `tape` with each cross entropy of a dot's logits nothing else reads replaced by one node of the dot's operands and
-/// the classes (where the cross entropy was), the dot dropped.
 pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
     let Some(py) = tape.first().map(|e| e.py()) else {
         return Ok(tape);
@@ -158,7 +147,6 @@ pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
 
         let ctx = params.get_item("ctx")?;
 
-        // The mask of a cross entropy with ignored rows, which the chunks below scale the cotangent by.
         let kept: Option<Var> = match ctx
             .getattr("saved_named_tensors")
             .and_then(|named| named.get_item("kept"))
@@ -175,8 +163,6 @@ pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
 
         let outputs: Vec<Var> = e.get_item(3)?.extract()?;
 
-        // Chunks whose cotangent reads their own losses would recompute logits the forward has already
-        // computed, so keep the losses whole instead: one chunk of every row, as an unfused program runs.
         let mut whole = false;
         for &v in &outputs {
             whole |= cotangent_reads(&tape, v)?;
@@ -211,7 +197,6 @@ pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
         .collect())
 }
 
-/// `x @ y` of 2-D operands accumulated in `accum`, cast to `output` (`F.matmul`'s).
 fn matmul<'py>(x: &T<'py>, y: &T<'py>, accum: DType, output: DType) -> PyResult<T<'py>> {
     r::common_dtype("matmul", &[x.clone().into_any(), y.clone().into_any()])?;
     let (xd, yd) = (r::dtype_of(x)?, r::dtype_of(y)?);
@@ -225,7 +210,6 @@ fn matmul<'py>(x: &T<'py>, y: &T<'py>, accum: DType, output: DType) -> PyResult<
     to(&dot(x, y, (&[1], &[0]), (&[], &[]), accum)?, output)
 }
 
-/// `x`'s transpose (`Tensor.t`, a view).
 fn t<'py>(x: &T<'py>) -> PyResult<T<'py>> {
     let py = x.py();
     r::transpose(
@@ -235,19 +219,15 @@ fn t<'py>(x: &T<'py>) -> PyResult<T<'py>> {
     )
 }
 
-/// `x` as a column, `[n, 1]` (a view when it can be).
 fn column<'py>(x: &T<'py>) -> PyResult<T<'py>> {
     r::reshape(x, vec![-1, 1])
 }
 
-/// `a op b` of traced operands, promoted and broadcast.
 fn op<'py>(a: &T<'py>, b: &T<'py>, name: &str) -> PyResult<T<'py>> {
     Ok(r::operator(a, b.clone().into_any(), name, false)?.expect("a traced operand"))
 }
 
 impl LinearCrossEntropy {
-    /// The gradients of `h` and `w` (none for `target`) from the per-row loss gradient `g`, one chunk of rows of
-    /// logits at a time.
     pub(super) fn backward<'py>(&self, g: &T<'py>) -> PyResult<Vec<Option<T<'py>>>> {
         let py = g.py();
         let (h, w, target, lse) = (
@@ -275,7 +255,6 @@ impl LinearCrossEntropy {
         let mut dh = full(py, &[b, d], 0.0, hd)?;
         let mut dw: Option<T<'py>> = None;
 
-        // Rows a chunk takes: the rows split into `chunks` of them, at least one.
         let chunk = match self.chunks {
             0 => b.max(1),
             chunks => b.div_ceil(chunks).max(1),
@@ -316,7 +295,6 @@ impl LinearCrossEntropy {
 
         let grads = vec![Some(dh), Some(to(&dw, wd)?), None];
 
-        // None for the classes, and none for the mask when the node reads one.
         Ok(match self.kept {
             Some(_) => [grads, vec![None]].concat(),
             None => grads,
@@ -324,7 +302,6 @@ impl LinearCrossEntropy {
     }
 }
 
-/// `target`'s classes of `n` as float32 rows of zeros and a one.
 fn one_hot<'py>(target: &T<'py>, n: usize) -> PyResult<T<'py>> {
     let py = target.py();
     let mut column = shape(target).iter().map(|&s| s as i64).collect::<Vec<_>>();

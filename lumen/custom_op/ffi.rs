@@ -1,21 +1,14 @@
-//! Calls TVM FFI functions directly through a dlopen'ed libtvm_ffi, so cached kernel launchers run without Python.
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::sync::OnceLock;
 
 use crate::tensor::scalar::Scalar;
 
-/// `TVMFFIAny` type indices for the argument kinds a launch passes.
 const K_TVM_FFI_NONE: i32 = 0;
-/// Type index of a 64-bit integer.
 const K_TVM_FFI_INT: i32 = 1;
-/// Type index of a bool.
 const K_TVM_FFI_BOOL: i32 = 2;
-/// Type index of a 64-bit float.
 const K_TVM_FFI_FLOAT: i32 = 3;
-/// Type index of a raw pointer.
 const K_TVM_FFI_OPAQUE_PTR: i32 = 4;
 
-/// TVM FFI's tagged value: a type index and an 8-byte payload.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct TVMFFIAny {
@@ -25,7 +18,6 @@ struct TVMFFIAny {
 }
 
 impl TVMFFIAny {
-    /// Builds a value of `type_index` with raw payload `value`.
     fn new(type_index: i32, value: u64) -> Self {
         TVMFFIAny {
             type_index,
@@ -34,7 +26,6 @@ impl TVMFFIAny {
         }
     }
 
-    /// Encodes a bool, int or float scalar.
     fn scalar(value: Scalar) -> Self {
         match value {
             Scalar::Bool(v) => Self::new(K_TVM_FFI_BOOL, v as u64),
@@ -44,7 +35,6 @@ impl TVMFFIAny {
     }
 }
 
-/// A borrowed byte string from libtvm_ffi.
 #[repr(C)]
 struct TVMFFIByteArray {
     data: *const c_char,
@@ -52,7 +42,6 @@ struct TVMFFIByteArray {
 }
 
 impl TVMFFIByteArray {
-    /// Copies the bytes out as UTF-8, replacing invalid sequences.
     fn to_string_lossy(&self) -> String {
         if self.data.is_null() {
             return String::new();
@@ -63,44 +52,35 @@ impl TVMFFIByteArray {
     }
 }
 
-/// Payload of a TVM FFI error object: the error kind and message.
 #[repr(C)]
 struct TVMFFIErrorCell {
     kind: TVMFFIByteArray,
     message: TVMFFIByteArray,
 }
 
-/// Bytes of the object header preceding an error object's payload.
+/// Byte offset of the TVM FFI error object header.
 const OBJECT_HEADER_SIZE: usize = 24;
 
-/// `TVMFFIFunctionCall(function, args, num_args, result)`, returning nonzero on error.
 type FunctionCall = unsafe extern "C" fn(*mut c_void, *mut TVMFFIAny, i32, *mut TVMFFIAny) -> c_int;
-/// `TVMFFIErrorMoveFromRaised(out)`, taking the thread's raised error object.
 type ErrorMoveFromRaised = unsafe extern "C" fn(*mut *mut c_void);
-/// `TVMFFIObjectDecRef(object)`.
 type ObjectDecRef = unsafe extern "C" fn(*mut c_void) -> c_int;
 
-/// The libtvm_ffi entry points a launch needs.
 struct Library {
     function_call: FunctionCall,
     error_move_from_raised: ErrorMoveFromRaised,
     object_dec_ref: ObjectDecRef,
 }
 
-// POSIX dynamic loading.
 unsafe extern "C" {
     fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     fn dlerror() -> *const c_char;
 }
 
-/// Resolve every symbol when the library is opened.
 const RTLD_NOW: c_int = 2;
 
-/// libtvm_ffi entry points, resolved once by `load`.
 static LIBRARY: OnceLock<Library> = OnceLock::new();
 
-/// Opens libtvm_ffi at `path` and resolves its entry points; later calls do nothing.
 pub(crate) fn load(path: &str) -> Result<(), String> {
     if LIBRARY.get().is_some() {
         return Ok(());
@@ -155,8 +135,6 @@ pub(crate) fn load(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Calls TVM FFI function handle `function` as `launch(address, value, stream)`, returning its raised error
-/// as `"kind: message"` on failure.
 pub(crate) fn launch(
     function: usize,
     address: usize,

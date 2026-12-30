@@ -1,12 +1,3 @@
-"""Triton scatter-add kernels, over the operand viewed as ``[outer, LENGTH, AFTER]`` and the updates as
-``[outer, PICKS, AFTER]`` (contiguous: scatter-adds read no strided inputs). By default one kernel adds each
-update element atomically (``scatter_add_atomic_kernel``). Deterministic, as MPS's: a counting sort of the
-picks by position (``count``, ``starts``, ``place``, ``sort``), then a program a block of a position's row
-adding its updates in pick order (``rows``), so duplicates sum as the CPU sums them.
-
-Every kernel takes the same constexprs: ``N``, the launch's count (update elements, picks, positions or rows
-programs), and the sizes ``OUTER``, ``LENGTH``, ``AFTER`` and ``PICKS``."""
-
 import triton
 import triton.language as tl
 
@@ -21,18 +12,12 @@ def scatter_add_atomic_kernel(
     PICKS: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
 ):
-    """Adds program ``BLOCK_ID``'s ``BLOCK_SIZE`` of the ``N`` update elements into ``out`` (already
-    holding the operand), each at the position along the ``LENGTH``-long axis its pick's index lists, by an
-    atomic add: updates at one position sum in an arbitrary order, as torch's ``index_add``. ``EXTRA``
-    holds the operand, indices, updates and ``out``."""
     indices, updates, out = EXTRA[1], EXTRA[2], EXTRA[3]
 
     BLOCK_ID = tl.program_id(0).to(tl.int64)
     BLOCK = BLOCK_ID * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
     MASK = BLOCK < N
 
-    # Update element BLOCK is updates[AT_OUTER, PICK, AT_INNER]; it adds into out[AT_OUTER, indices[PICK],
-    # AT_INNER].
     AT_INNER = BLOCK % AFTER
     PICK = (BLOCK // AFTER) % PICKS
     AT_OUTER = BLOCK // (AFTER * PICKS)
@@ -51,8 +36,6 @@ def scatter_add_count_kernel(
     PICKS: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
 ):
-    """Counts program ``BLOCK_ID``'s ``BLOCK_SIZE`` picks at their positions: ``EXTRA`` holds the indices
-    and the (zeroed) int32 counts, a position each. Integer atomics, so the counts don't depend on order."""
     indices, counts = EXTRA[0], EXTRA[1]
 
     PICK = tl.program_id(0).to(tl.int64) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
@@ -72,9 +55,6 @@ def scatter_add_starts_kernel(
     PICKS: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
 ):
-    """One program: each position's segment start, ``starts[k] = sum(counts[:k])`` for ``k`` up to
-    ``LENGTH`` (an exclusive prefix sum, ``BLOCK_SIZE`` counts at a time), zeroing the counts for the place
-    kernel's cursors. ``EXTRA`` holds the counts and ``starts``."""
     counts, starts = EXTRA[0], EXTRA[1]
 
     RUN = tl.full([], 0, tl.int32)
@@ -100,9 +80,6 @@ def scatter_add_place_kernel(
     PICKS: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
 ):
-    """Writes program ``BLOCK_ID``'s ``BLOCK_SIZE`` picks into their positions' segments of ``order``, at
-    each segment's start plus its position's cursor; a segment's order is arbitrary until the sort kernel.
-    ``EXTRA`` holds the indices, the starts, the (zeroed) cursors and ``order``."""
     indices, starts, cursors, order = EXTRA[0], EXTRA[1], EXTRA[2], EXTRA[3]
 
     PICK = tl.program_id(0).to(tl.int64) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
@@ -123,10 +100,6 @@ def scatter_add_sort_kernel(
     PICKS: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
 ):
-    """Sorts position ``program_id(0)``'s segment of ``order`` ascending, so its updates add in pick order:
-    up to ``BLOCK_SIZE`` picks in registers; a longer one rewritten by walking every index in order,
-    ``BLOCK_SIZE`` at a time, keeping the position's picks in that order (a stable compaction). ``EXTRA``
-    holds the indices, the starts and ``order``."""
     indices, starts, order = EXTRA[0], EXTRA[1], EXTRA[2]
 
     POSITION = tl.program_id(0).to(tl.int64)
@@ -159,16 +132,11 @@ def scatter_add_rows_kernel(
     PICKS: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
 ):
-    """Adds into program ``(POSITION, block)``'s ``BLOCK_SIZE`` of the ``OUTER * AFTER`` entries of ``out``
-    at ``POSITION`` along the axis (already holding the operand) the updates its position's sorted segment of
-    ``order`` lists, in pick order, each add rounded in the dtype as the CPU rounds it. ``EXTRA`` holds the
-    updates, the starts, ``order`` and ``out``."""
     updates, starts, order, out = EXTRA[0], EXTRA[1], EXTRA[2], EXTRA[3]
 
     BLOCKS: tl.constexpr = (OUTER * AFTER + BLOCK_SIZE - 1) // BLOCK_SIZE
     PROGRAM = tl.program_id(0).to(tl.int64)
     POSITION = PROGRAM // BLOCKS
-    # The entries off the axis this program adds into: out[AT_OUTER, POSITION, AT_INNER].
     ENTRY = (PROGRAM % BLOCKS) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
     MASK = ENTRY < OUTER * AFTER
     AT_OUTER = ENTRY // AFTER
@@ -179,12 +147,10 @@ def scatter_add_rows_kernel(
 
     if SIZE > 0:
         AT = out + (AT_OUTER * LENGTH + POSITION) * AFTER + AT_INNER
-        # Pick p's update at these entries is ROW + p * AFTER.
         ROW = updates + AT_OUTER * PICKS * AFTER + AT_INNER
         ACC = tl.load(AT, mask=MASK)
 
-        # Four picks a step, their loads issued before the adds so they overlap; past the segment's end a
-        # pick repeats its last one and its add is skipped.
+        # Issue 4 loads ahead; out-of-range picks clamp to the last valid pick and are masked out.
         for I in range(0, SIZE, 4):
             P0 = tl.load(order + START + I).to(tl.int64)
             P1 = tl.load(order + START + tl.minimum(I + 1, SIZE - 1)).to(tl.int64)

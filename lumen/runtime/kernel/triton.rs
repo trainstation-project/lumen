@@ -1,7 +1,3 @@
-//! Launching Triton kernels: loop kernels through the launcher Python installs (which may launch them straight from
-//! Rust, `cuda::driver`), and a compiled kernel as any CUDA kernel. Each op's own launch (a GEMM's, flash
-//! attention's, a scatter-add's) is its codegen's.
-
 use std::any::Any;
 use std::sync::{Arc, Mutex};
 
@@ -9,17 +5,14 @@ use crate::Tensor;
 use crate::codegen::devices::triton::Kernel;
 use crate::codegen::elementwise::triton::LoopConfig;
 
-/// A jit helper bound to a kernel's constexpr parameter.
 #[derive(Debug, Clone)]
 pub struct Function {
-    /// The kernel parameter it is passed as (e.g. `LOAD0`, `STORE`).
     pub param: String,
     pub name: String,
     pub source: String,
 }
 
 impl Function {
-    /// Binds the generated `(name, source)` to parameter `param`.
     pub(crate) fn new(param: impl Into<String>, (name, source): (String, String)) -> Self {
         Function {
             param: param.into(),
@@ -29,14 +22,10 @@ impl Function {
     }
 }
 
-/// The kernels a step's launches were compiled for, kept with its generated helpers: the launcher finds
-/// a run's kernel here by its config and argument classes instead of building a key each run.
 #[derive(Default)]
 #[allow(dead_code)]
 pub struct Launches(pub(crate) Mutex<Vec<Arc<dyn Any + Send + Sync>>>);
 
-/// Launches `kernel` over `n` outputs, with enough programs for the block size, lanes and splits; its
-/// compiled kernels are kept in `launches`.
 pub(crate) fn launch(
     kernel: &Kernel,
     config: &LoopConfig,

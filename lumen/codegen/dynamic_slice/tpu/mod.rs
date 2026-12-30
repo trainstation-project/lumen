@@ -1,5 +1,3 @@
-//! Plans the Pallas `dynamic_update_slice` kernel on TPU: block sizes, the windows each update
-//! touches, and whether the touched region can stay resident in VMEM.
 use crate::DType;
 use crate::codegen::devices::tpu::Tpu;
 use crate::codegen::devices::tpu::{Kernel, Rows};
@@ -11,17 +9,11 @@ use crate::graph::{Graph, Primitive, TensorType};
 use crate::plan::StepBase;
 use crate::tensor::scalar::Scalar;
 
-/// Element budget for one staged `bm` x `bn` piece of an aligned update.
 const STAGED: usize = 1 << 20;
-/// Element budget for one streamed `gm` x `width` window of an unaligned update.
 const STREAMED: usize = 1 << 19;
-/// Byte budget for one row block of the operand-to-output copy.
 const COPY_BYTES: usize = 2 << 20;
-/// Updates kept in flight when each update fits in one block.
 const DEPTH: usize = 8;
 
-/// The constant starts of the updates in `updates` fusion `body`, clamped into range, each update's after
-/// the one before.
 fn starts(body: &Graph, operand: &TensorType, update: &TensorType) -> Vec<i32> {
     let nodes = body.nodes();
 
@@ -46,16 +38,12 @@ fn starts(body: &Graph, operand: &TensorType, update: &TensorType) -> Vec<i32> {
         .collect()
 }
 
-/// A TPU `dynamic_update_slice` program: its kernel name, its spec (but for whether the operand is copied,
-/// which the launch knows) and the constant starts it reads as scalars.
 pub(crate) struct Program {
     pub(crate) kernel: String,
     pub(crate) spec: String,
     pub(crate) scalars: Vec<i32>,
 }
 
-/// The program writing `count` updates of `update`'s type into `operand`: at the constant starts `fixed`
-/// (each update's after the one before), or at runtime int32 starts when `None`.
 fn program(
     operand: &TensorType,
     update: &TensorType,
@@ -229,13 +217,10 @@ fn program(
     })
 }
 
-/// TPU dynamic slices: the fixed `dynamic_update_slice` Pallas program, specialized by a spec of the operand,
-/// the updates and their blocks.
 impl DynamicSliceCodegen for Tpu {
     type Code = Program;
     type Options = ();
 
-    /// The program writing the `updates` fusion `body`'s updates at their constant starts.
     fn updates(body: &Graph, _: &()) -> Result<Program, String> {
         let ty = |k: usize| body.type_of(body.inputs()[k]);
         let (operand, update) = (ty(0), ty(1));
@@ -244,7 +229,6 @@ impl DynamicSliceCodegen for Tpu {
         program(operand, update, Some(fixed), body.inputs().len() - 1)
     }
 
-    /// The program writing `update` into `operand` at runtime int32 starts.
     fn update(
         operand: &TensorType,
         update: &TensorType,
@@ -255,9 +239,6 @@ impl DynamicSliceCodegen for Tpu {
     }
 }
 
-/// The `dynamic_update_slice` kernel for `step`: one update at runtime int32 starts, or a fusion of
-/// several updates at constant starts (clamped into range here); a vector's one element as its tile matrix's
-/// (`flat`); `None` when the update is empty.
 pub(crate) fn kernel(step: &StepBase) -> Result<Option<Kernel>, String> {
     let (operand, update) = (&step.inputs[0].1, &step.inputs[1].1);
     let fixed = matches!(step.primitive, Primitive::Fusion { .. });

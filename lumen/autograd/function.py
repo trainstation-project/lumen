@@ -1,5 +1,3 @@
-"""User-defined differentiable ``Function``s and how they enter the autograd tape."""
-
 import inspect
 
 from lumen.autograd.core import _accumulate, _full, _value
@@ -11,30 +9,22 @@ _FUNCTION = "autograd.Function"
 
 
 class FunctionCtx:
-    """Per-call scratch object passed to a Function's forward, backward and jvp."""
-
     def save_for_backward(self, *tensors, **named):
-        """Stores tensors for backward, positionally in ``saved_tensors`` and by name in ``saved_named_tensors``."""
         self.saved_tensors = tensors
         self.saved_named_tensors = named
 
 
 class Function:
-    """Base class for an op with a hand-written derivative; subclasses define static ``forward``/``backward``/``jvp``."""
-
     @staticmethod
     def forward(ctx, *args):
-        """Computes the outputs from ``args`` using traced ops."""
         raise NotImplementedError("a Function defines forward(ctx, *args)")
 
     @staticmethod
     def backward(ctx, *grads):
-        """Returns the inputs' gradients given the outputs' cotangents."""
         raise NotImplementedError("a Function defines backward(ctx, *grads) for reverse mode")
 
     @staticmethod
     def jvp(ctx, *tangents, **kw_tangents):
-        """Returns the outputs' tangents given the inputs' tangents."""
         raise NotImplementedError("a Function defines jvp(ctx, *tangents, **kw_tangents) for forward mode")
 
     @classmethod
@@ -97,20 +87,16 @@ def _replicated(cls, sharded, args, kwargs):
 
 
 def _arg_tangents(params, ts):
-    """Each argument's tangent among ``ts`` (one per tensor argument, in order), None for one that isn't a tensor."""
     by_arg = iter(ts)
     return [next(by_arg) if isinstance(v, TracedTensor) else None for _, v in params["entries"]]
 
 
 def _linear_params(params, ts):
-    """A Function's linear node, for linearizing: its params with each argument's tangent added (``tangents``,
-    for ``backward`` to transpose into), and its inputs, the tangents given."""
     tangents = _arg_tangents(params, ts)
     return dict(params, tangents=tangents), [t for t in tangents if t is not None]
 
 
 def _function_jvp(params, ts, outs):
-    """A Function's ``jvp`` given its tensor arguments' tangents ``ts``: each output's tangent var (None for none)."""
     fn, n = params["function"], params["nargs"]
     ts = [_value(t) if t is not None else None for t in _arg_tangents(params, ts)]
     names = [k for k, _ in params["entries"][n:]]
@@ -127,8 +113,6 @@ def _function_jvp(params, ts, outs):
 
 
 def _function_transpose(params, outs, cts):
-    """A Function's linear node transposed: its ``backward`` on the
-    cotangents of its outputs (zeros for those without)."""
     cs = [cts.pop(o, None) for o in outs]
     if all(c is None for c in cs):
         return
@@ -168,7 +152,6 @@ def _gradients(fn, grads, entries, n):
 
 
 def _check_type(where, t, v):
-    """``t`` must have value ``v``'s type."""
     dtype, shape = tracer.current_graph().type_of(v)
     if (t.dtype, list(t.shape)) != (dtype, list(shape)):
         raise TypeError(f"{where}: returned {t.dtype}{list(t.shape)} for {dtype}{list(shape)}")

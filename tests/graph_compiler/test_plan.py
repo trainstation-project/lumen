@@ -1,5 +1,3 @@
-"""Tests of compiled plans: steps, workspace, results, stages, devices, strided inputs, autotuning and dtypes."""
-
 import re
 
 import numpy as np
@@ -15,10 +13,6 @@ from lumen.profiler import ProfilerActivity, profile
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
 def test_autotuned_elementwise_fusions_match_untuned(device, dtype, tmp_path):
-    """An elementwise fusion the compiler autotunes computes what the untuned
-    one does, at lengths no block size divides. A Triton one's dumped source names its
-    template kernel and the ``BLOCK_SIZE`` and warps it picked, then its
-    generated ``BODY``."""
     for n in ((1 << 16) + 7, 1 << 20, (3 << 20) + 1):
         try:
             x = lumen.from_numpy(rand(n, seed=n)).to(device).to(dtype=dtype)
@@ -41,12 +35,6 @@ def test_autotuned_elementwise_fusions_match_untuned(device, dtype, tmp_path):
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 def test_reads_strided_inputs_in_place(device):
-    """A transposed or narrowed input is read where it is, not copied
-    first: its step's kernel is compiled again with that input's load
-    prologue through its strides, once a layout. A matmul reads transposed
-    and permuted operands too (on Triton through the GEMM's
-    ``PROLOGUE_A``/``PROLOGUE_B``). ``contiguous``, ``copy_`` and ``fill_``
-    of strided views are elementwise kernels on the GPU, not host copies."""
     a, b, c = rand(64, 96), rand(96, 64, seed=1), rand(2, 3, 96, seed=2)
     x, w, z = (lumen.from_numpy(v).to(device) for v in (a, b, c))
     loop = lumen.compile(lambda u, v: F.exp(u) * 2.0 + v)
@@ -90,9 +78,6 @@ def test_reads_strided_inputs_in_place(device):
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 def test_steps_replay_on_each_calls_buffers(device):
-    """An MPS plan's steps are encoded once and replayed after: each later
-    call computes on its own inputs and workspace (a strided call between
-    them too), as the first did."""
     f = lumen.compile(lambda x, w: F.sum(F.relu(F.matmul(x, w, "float32", "float32")), -1))
     expected = lambda a, b: np.maximum(a @ b, 0).sum(-1)  # noqa: E731
     for seed in range(3):
@@ -113,7 +98,6 @@ def test_steps_replay_on_each_calls_buffers(device):
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA, TPU], indirect=True)
 def test_results_on_input_device(device):
-    """A compiled program's result lands on its input's device."""
     try:
         x = lumen.tensor([[1.0, 2.0], [3.0, 4.0]], device=device)
     except RuntimeError as e:
@@ -126,14 +110,12 @@ def test_results_on_input_device(device):
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16"])
 def test_compiled_blocks_match_cpu(device, dtype):
-    """Compiled functions on MPS (Metal kernels) and CUDA (Triton) agree with the CPU."""
     try:
         lumen.zeros([1], device=device)
     except RuntimeError as e:
         pytest.skip(str(e))
 
     def block(x, wq, wk, w1):
-        """Attention-like block with a residual, returning a row mean, column max and absolute sum."""
         scores = (
             F.matmul(F.matmul(x, wq, "float32", x.dtype), F.matmul(x, wk, "float32", x.dtype).t(), "float32", x.dtype)
             * 0.25
@@ -153,7 +135,6 @@ def test_compiled_blocks_match_cpu(device, dtype):
 
 
 def test_plan():
-    """A plan folds the reshape away, sizes its workspace and checks input dtypes when run."""
     graph = lumen.make_graph(lambda x: F.tanh((F.exp(x) + 1).reshape(-1)))(lumen.zeros([16, 16]))
     plan = lumen.graph_compiler.Plan(graph)
     assert "reshape" not in str(plan)
@@ -167,7 +148,6 @@ def test_plan():
 
 
 def test_graph_and_plan_describe_themselves():
-    """`Graph.nodes` and `Plan.steps` describe primitives, inputs and outputs."""
     graph = lumen.make_graph(lambda x: F.sum(F.exp(x * 2.0), -1))(lumen.zeros([2, 3]))
     nodes = graph.nodes()
     assert [n["primitive"] for n in nodes] == ["full", "broadcast_in_dim", "mul", "exp", "reduce_sum"]
@@ -180,7 +160,6 @@ def test_graph_and_plan_describe_themselves():
 
 @pytest.mark.mps
 def test_mps_plan_steps_and_profiled_kernels():
-    """An MPS plan of a row reduction is one fused `reduce_rows` kernel, profiled under its kernel name."""
     try:
         x = lumen.ones([64, 2048], device="mps")
     except RuntimeError as e:
@@ -204,11 +183,9 @@ def test_mps_plan_steps_and_profiled_kernels():
 
 
 def test_compiled_init_runs_once_per_call(tmp_path):
-    """An input-less compiled program traces once, and its result is a view of the workspace."""
     calls = []
 
     def init():
-        """Counts its calls and builds a constant."""
         calls.append(1)
         return lumen.full([2, 3], 0.5) + lumen.arange(3)
 
@@ -223,7 +200,6 @@ def test_compiled_init_runs_once_per_call(tmp_path):
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 def test_compiled_init_on_device(device, tmp_path):
-    """Input-less programs run on the device they are compiled for, and graph dumps report it."""
     try:
         lumen.zeros([1], device=device)
     except RuntimeError as e:
@@ -246,7 +222,6 @@ def test_compiled_init_on_device(device, tmp_path):
 
 
 def test_results_are_views_of_the_workspace():
-    """Each call's result is a view of the same workspace, overwritten by the next call."""
     f = lumen.compile(lambda x: x * 2.0)
     a = f(lumen.ones([3]))
     assert a.tolist() == [2.0] * 3
@@ -257,7 +232,6 @@ def test_results_are_views_of_the_workspace():
 
 @pytest.mark.mps
 def test_mps_plans_put_copies_and_scratch_in_the_workspace():
-    """MPS plans transpose dot operands as separate steps and give large reductions workspace scratch."""
     try:
         lumen.zeros([1], device="mps")
     except RuntimeError as e:
@@ -276,13 +250,6 @@ def test_mps_plans_put_copies_and_scratch_in_the_workspace():
 
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA, TPU], indirect=True)
 def test_programs_run_in_their_dtypes(device):
-    """Every op computes in its traced dtype: bfloat16 math (exp, log, sqrt,
-    tanh, logistic, softmax) has no MPS or Triton kernel and raises there (the CPU's
-    reference rounds it once); a dot accumulates in
-    its required accum_dtype (float32 for 16-bit floats, written in the
-    program; `@` always float32; sum and mean in their input's dtype). A
-    dot returns its required output_dtype (`@`: its inputs'), a sum its
-    accum_dtype."""
     try:
         x = lumen.from_numpy(rand(4, 8)).to(device).to(dtype="bfloat16")
     except RuntimeError as e:
@@ -330,7 +297,6 @@ def test_programs_run_in_their_dtypes(device):
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 def test_concatenate_runs_unfused(device):
-    """With fusion off, a concatenate (alone a fusion on MPS) still runs."""
     try:
         a = lumen.from_numpy(np.arange(6, dtype=np.float32).reshape(2, 3)).to(device)
     except RuntimeError as e:
@@ -343,15 +309,9 @@ def test_concatenate_runs_unfused(device):
 
 @pytest.mark.parametrize("device", [CPU, MPS, TRITON_CUDA, TPU], indirect=True)
 def test_cpu_inside_a_compiled_function(device):
-    """``x.cpu()`` (and ``x.to("cpu")``, with a dtype too) inside a compiled
-    function, as in PyTorch: a traced tensor has a device (the plan's, or
-    ``cpu`` once on the host), and ``cpu()`` of a CPU tensor is the tensor
-    itself (assigning it assigns the argument); another device's is copied
-    to the host, its own tensor, returned as a CPU tensor."""
     devices = []
 
     def f(x):
-        """Moves values to the host inside the trace and records each one's device."""
         y = x * 2.0
         h = y.cpu()
         devices.extend([x.device, h.device, (h + 1.0).device, h.to(device).device])
@@ -374,18 +334,7 @@ def test_cpu_inside_a_compiled_function(device):
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 def test_cpu_inside_a_compiled_function_transfers(device):
-    """``.cpu()`` inside a compiled MPS function splits it into stages: the
-    ops before it on the device, then its copy to the host (``to_host``,
-    started without waiting), then the ops reading it on the host, compiled
-    for the CPU, as PyTorch runs ops on CPU tensors (no kernels), the
-    result a CPU tensor. The host stage waits for the copy at its
-    ``device_wait``, before the first op reading it, while the GPU runs the
-    copy, queued at ``to_host``. An op reading host and device values
-    raises PyTorch's error. The gradient comes back to the device
-    (``to_device``)."""
-
     def mid(x):
-        """Device work, a copy to the host, then host work."""
         return (x * 3.0).cpu() * 2.0 + 1.0
 
     x = lumen.tensor([1.0, 2.0])

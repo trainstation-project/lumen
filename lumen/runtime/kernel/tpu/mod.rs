@@ -1,6 +1,3 @@
-//! Launching a TPU kernel: each lowered kernel chained with the others of its batch into one StableHLO program over
-//! the device memory region, compiled once per launch sequence and run as a single executable.
-
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -32,43 +29,32 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-/// One TPU launch: the device it runs on, the kernel's lowering module (or generated program) and spec, its
-/// buffers, extra scalars and host data.
 pub(crate) struct TpuLaunch<'a> {
-    /// The TPU it runs on.
     pub(crate) device: usize,
-    /// Python module whose `program(spec)` lowers the kernel, or `GENERATED` for a generated program.
+    /// Python module whose `program(spec)` lowers the kernel, or `GENERATED`.
     pub(crate) module: &'static str,
-    /// Name shown in profiles.
     pub(crate) kernel: &'a str,
-    /// JSON object fields describing the kernel (without braces), to which the device fields are added; a
-    /// generated program's source.
+    /// JSON fields without braces (or generated program source); unused when `lowered` is set.
     pub(crate) spec: String,
-    /// Operands the kernel reads and writes, passed as their buffers and their rows in them.
     pub(crate) operands: &'a [Operand],
-    /// Which of `operands` it writes (their positions there); their buffers alone are its results.
+    /// Indices into `operands` whose buffers are mutated and returned.
     pub(crate) written: &'a [usize],
-    /// Extra `i32` scalars after the row offsets.
     pub(crate) scalars: &'a [i32],
-    /// An operand whose row the kernel reads as its last scalar (the next kernel's operand it prefetches), if any.
+    /// Operand whose row is appended as the last scalar for prefetching.
     pub(crate) prefetch: Option<Operand>,
-    /// Host bytes passed as whole extra rows.
     pub(crate) host: &'a [u8],
-    /// Runs on the SparseCore when set.
     pub(crate) sparse: Option<SparseCore>,
-    /// Its Mosaic and full spec, when the caller lowered it already (a step's kernel, lowered once per device);
-    /// `spec` is then unused.
+    /// Pre-lowered `(mosaic, spec)`.
     pub(crate) lowered: Option<(Arc<str>, Arc<str>)>,
-    /// The type of the VMEM window the launch before it hands it, with two DMA semaphores, if any.
+    /// VMEM window (plus two DMA semaphores) handed in by the previous launch.
     pub(crate) carry_in: Option<crate::graph::TensorType>,
-    /// The type of the VMEM window it hands the launch after it, with two DMA semaphores, if any.
+    /// VMEM window (plus two DMA semaphores) handed out to the next launch.
     pub(crate) carry_out: Option<crate::graph::TensorType>,
 }
 
-/// A launch operand: a buffer and the byte offset in it it starts at; `None` for an empty one, which has no buffer.
+/// `None` for empty operands, which have no buffer.
 pub(crate) type Operand = Option<(Arc<Buffer>, usize)>;
 
-/// TPU tensor `t`'s operand, `bytes` past its start: its storage's buffer, at its offset there.
 pub(crate) fn operand(t: &crate::Tensor, bytes: usize) -> Operand {
     if t.numel() == 0 {
         return None;
@@ -84,7 +70,6 @@ pub(crate) fn operand(t: &crate::Tensor, bytes: usize) -> Operand {
     ))
 }
 
-/// Whether `a` and `b` are one operand: the same buffer at the same offset.
 pub(crate) fn same(a: &Operand, b: &Operand) -> bool {
     match (a, b) {
         (Some((a, i)), Some((b, j))) => Arc::ptr_eq(a, b) && i == j,
@@ -92,8 +77,6 @@ pub(crate) fn same(a: &Operand, b: &Operand) -> bool {
     }
 }
 
-/// A launch's operands as its kernel takes them: their distinct buffers and, for each operand, its buffer's index
-/// there and its row in that buffer.
 #[derive(Default)]
 pub(crate) struct Located {
     pub(crate) buffers: Vec<Arc<Buffer>>,
@@ -102,7 +85,6 @@ pub(crate) struct Located {
 }
 
 impl Located {
-    /// The buffers (their positions in `buffers`) holding the operands at `written`, in order, once each.
     pub(crate) fn writes(&self, written: &[usize]) -> Vec<usize> {
         let mut writes: Vec<usize> = written.iter().map(|&p| self.at[p]).collect();
         writes.sort_unstable();
@@ -111,7 +93,6 @@ impl Located {
     }
 }
 
-/// Locates `operands`, each of which must start a row of its buffer.
 pub(crate) fn locate(operands: &[Operand]) -> Result<Located, String> {
     let mut located = Located::default();
 
@@ -150,12 +131,10 @@ pub(crate) fn locate(operands: &[Operand]) -> Result<Located, String> {
     Ok(located)
 }
 
-/// A TPU lowers each kernel to Mosaic once and batches it into the program it runs on flush.
 impl Launch for Tpu {
     type Args<'a> = TpuLaunch<'a>;
 
-    /// Lowers `launch` (unless its caller did) and adds it to the open batch on its device, or runs it now. A launch
-    /// with host data runs on its own after flushing the batch.
+    /// A launch with host data flushes the open batch and runs alone.
     fn launch(launch: TpuLaunch<'_>) -> Result<(), String> {
         let index = launch.device;
         let rows = launch.operands.len();
@@ -233,48 +212,40 @@ impl Launch for Tpu {
     }
 }
 
-/// Where a SparseCore kernel's indices come from.
 #[derive(Clone, Debug)]
 pub(crate) enum Values {
-    /// Read from device memory at the row in scalar `scalar`, a tensor of `shape` stored TPU-tiled.
-    Rows { scalar: usize, shape: Vec<usize> },
-    /// Computed: flat positions over `dims` with the given `strides`.
+    Rows {
+        scalar: usize,
+        shape: Vec<usize>,
+    },
     Iota {
         dims: Vec<usize>,
         strides: Vec<usize>,
     },
 }
 
-/// One index operand of a SparseCore kernel.
 #[derive(Clone, Debug)]
 pub(crate) struct Indices {
     pub(crate) values: Values,
-    /// Scalar holding the base row the indices are offset from.
     pub(crate) base: usize,
 }
 
-/// A launch that runs on the SparseCore.
 #[derive(Clone, Debug)]
 pub(crate) struct SparseCore {
-    /// Words per row of the view the kernel indexes (a multiple of 128).
+    /// Words per row (multiple of 128).
     pub(crate) width: usize,
-    /// Indices per operand, padded by repeating the last.
+    /// Padded by repeating the last index.
     pub(crate) count: usize,
-    /// Index operands, in order.
     pub(crate) indices: Vec<Indices>,
-    /// Whether the kernel's scalars are passed as an operand too.
     pub(crate) scalars: bool,
 }
 
-/// A StableHLO function body under construction.
 struct Hlo {
     body: String,
-    /// Counter for fresh value names.
     names: usize,
 }
 
 impl Hlo {
-    /// Emits `text` producing type `ty`; returns its name.
     fn op(&mut self, text: &str, ty: &str) -> String {
         self.names += 1;
         let name = format!("%h{}", self.names);
@@ -282,7 +253,6 @@ impl Hlo {
         name
     }
 
-    /// Emits `rhs` as a new value; returns its name.
     fn assign(&mut self, rhs: &str) -> String {
         self.names += 1;
         let name = format!("%h{}", self.names);
@@ -290,17 +260,14 @@ impl Hlo {
         name
     }
 
-    /// An `i64` constant of type `ty`.
     fn constant(&mut self, value: i64, ty: &str) -> String {
         self.assign(&format!("stablehlo.constant dense<{value}> : {ty}"))
     }
 
-    /// Reshape of `x` from type `from` to `to`.
     fn reshape(&mut self, x: &str, from: &str, to: &str) -> String {
         self.op(&format!("\"stablehlo.reshape\"({x}) : ({from})"), to)
     }
 
-    /// Transpose of `x` by `permutation` (comma-separated).
     fn transpose(&mut self, x: &str, from: &str, to: &str, permutation: &str) -> String {
         self.op(
             &format!("\"stablehlo.transpose\"({x}) {{permutation = array<i64: {permutation}>}} : ({from})"),
@@ -308,12 +275,10 @@ impl Hlo {
         )
     }
 
-    /// Elementwise `op` of `a` and `b`, both of type `ty`.
     fn binary(&mut self, op: &str, a: &str, b: &str, ty: &str) -> String {
         self.op(&format!("\"stablehlo.{op}\"({a}, {b}) : ({ty}, {ty})"), ty)
     }
 
-    /// Scalar `i32` broadcast to `n` elements.
     fn splat(&mut self, scalar: &str, n: usize) -> String {
         self.op(
             &format!("\"stablehlo.broadcast_in_dim\"({scalar}) {{broadcast_dimensions = array<i64>}} : (tensor<i32>)"),
@@ -321,7 +286,6 @@ impl Hlo {
         )
     }
 
-    /// Scalar `j` of the `count` launch scalars.
     fn scalar(&mut self, scalars: &str, count: usize, j: usize) -> String {
         let one = self.op(
             &format!(
@@ -336,8 +300,6 @@ impl Hlo {
     }
 }
 
-/// Emits the row offsets (in rows of the SparseCore view) one index operand of `sparse` reads, padded
-/// to `sparse.count`; read indices are in `buffer(scalar)`: the buffer value and rows the row in scalar `scalar` is of.
 fn indices(
     h: &mut Hlo,
     buffer: &dyn Fn(usize) -> (String, usize),
@@ -494,10 +456,6 @@ fn indices(
     out
 }
 
-/// Emits a SparseCore custom call of a kernel whose buffers' values and rows are `buffers`, its pointers (an index
-/// operand's buffer, the table, then the output) at those buffers (`at`), with its index operands. The table and
-/// output buffers are viewed as `[x, width]` rows, the table read and the output written in place; returns the
-/// output buffer (its index in `buffers`) and its value after.
 fn sparse_core_call(
     h: &mut Hlo,
     (buffers, at): (&[(String, usize)], &[usize]),
@@ -583,17 +541,12 @@ fn sparse_core_call(
     (out, h.reshape(&t, &tiles, &region))
 }
 
-/// A kernel chained into a program: its module, Mosaic, scalar count, SparseCore config, and the VMEM windows it is
-/// handed and hands on (each with two DMA semaphores).
 struct Chained<'a> {
     name: &'a str,
     mosaic: &'a str,
     scalars: usize,
-    /// The program's buffers it reads and writes, in its parameter order.
     buffers: &'a [usize],
-    /// Those it writes (their positions in `buffers`), each a result.
     writes: &'a [usize],
-    /// For each of its located pointers, the buffer (its index in `buffers`) it is in.
     at: &'a [usize],
     sparse: Option<&'a SparseCore>,
     carry: (
@@ -602,7 +555,6 @@ struct Chained<'a> {
     ),
 }
 
-/// The StableHLO tensor type of `t`.
 fn tensor_type(t: &crate::graph::TensorType) -> String {
     let element = match t.dtype {
         crate::DType::BF16 => "bf16",
@@ -617,16 +569,11 @@ fn tensor_type(t: &crate::graph::TensorType) -> String {
     format!("tensor<{dims}{element}>")
 }
 
-/// The row-major layout attribute of a rank-`rank` operand or result.
 fn layout(rank: usize) -> String {
     let dims: Vec<String> = (0..rank).rev().map(|d| d.to_string()).collect();
     format!("dense<[{}]> : tensor<{rank}xindex>", dims.join(", "))
 }
 
-/// StableHLO module chaining `kernels` on `buffers` (each of its rows): each reads its slice of the scalars, the
-/// optional `host` rows, and updates its buffers in place. Every buffer is donated and returned. A kernel handing a
-/// window on returns it and its semaphores after its buffers (colored VMEM and semaphore memory, as Pallas's async
-/// kernels do), and the next kernel reads them after its buffers.
 fn program(
     kernels: &[Chained],
     host: Option<usize>,
@@ -833,7 +780,6 @@ fn program(
     )
 }
 
-/// Standard base64 with padding.
 fn base64(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -855,38 +801,28 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-/// A compiled TPU executable handle.
 #[derive(Clone, Copy)]
 struct Executable(*mut c_void);
 
 // SAFETY: the handle is only used under the TPU runtime's own locking.
 unsafe impl Send for Executable {}
 
-/// A kernel lowered and ready to chain into a program.
 pub(crate) struct Lowered {
     pub(crate) module: &'static str,
-    /// The kernel's full JSON spec, or a generated program's source.
     pub(crate) spec: Arc<str>,
-    /// Mosaic source of the kernel.
     pub(crate) mosaic: Arc<str>,
     /// Row offsets of its buffers, then its scalars.
     pub(crate) scalars: Vec<i32>,
-    /// Set when the kernel runs on the SparseCore.
     pub(crate) sparse: Option<Box<SparseCore>>,
-    /// The window it is handed and the window it hands on (`TpuLaunch::carry_in`, `carry_out`).
     pub(crate) carry: (
         Option<crate::graph::TensorType>,
         Option<crate::graph::TensorType>,
     ),
-    /// The buffers it reads and writes, in its parameter order; held until it runs.
     pub(crate) buffers: Vec<Arc<Buffer>>,
-    /// For each of its located pointers, the buffer (its index in `buffers`) it is in.
     pub(crate) at: Vec<usize>,
-    /// The buffers it writes (their positions in `buffers`).
     pub(crate) writes: Vec<usize>,
 }
 
-/// The executable running `launches` on device `index`, compiled once per launch sequence.
 fn compiled(
     index: usize,
     launches: &[Lowered],
@@ -946,8 +882,6 @@ fn compiled(
     Ok(Executable(executable))
 }
 
-/// A program as it ran: its executable, its buffers (the written ones first) and how many it writes, and its
-/// scalars; running it again with buffers of the same sizes is `execute`.
 pub(crate) struct Assembled {
     executable: Executable,
     pub(crate) buffers: Vec<Arc<Buffer>>,
@@ -956,7 +890,6 @@ pub(crate) struct Assembled {
 }
 
 impl Assembled {
-    /// Runs it on device `index` with `buffers` in place of its own: the same sizes, in its order.
     pub(crate) fn execute(&self, index: usize, buffers: &[&Arc<Buffer>]) -> Result<(), String> {
         execute(
             index,
@@ -968,8 +901,6 @@ impl Assembled {
     }
 }
 
-/// Runs `launches` as one executable on device `index`, with `host` bytes as extra rows; the program it ran, if
-/// any.
 pub(crate) fn run(
     index: usize,
     launches: &[Lowered],
@@ -1053,8 +984,6 @@ pub(crate) fn run(
     }))
 }
 
-/// Runs `executable` on device `index` with `buffers`, the first `written` of them donated, `scalars` and `host`
-/// bytes.
 fn execute(
     index: usize,
     executable: Executable,

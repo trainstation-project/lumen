@@ -38,7 +38,6 @@ impl<M: Module> CompilerPass<M> for Cse {
             }
             let mut key = inputs.clone();
 
-            // Operands of a commutative primitive key the same in either order.
             if matches!(
                 node.primitive,
                 Primitive::Add | Primitive::Mul | Primitive::Max | Primitive::Eq

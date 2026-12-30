@@ -1,6 +1,3 @@
-"""Tests of sharding placements (``Shard``, ``Replicate``, ``Partial``) on ``lumen.Tensor`` and traced tensors: the
-API on a mesh of one device, and ops, gradients and redistributions across CPU processes against NumPy."""
-
 import numpy as np
 import pytest
 from helpers import CPU, CUDA, MPS, TRITON_CUDA, launch, rand
@@ -18,25 +15,19 @@ LAUNCHER = ("RANK", "WORLD_SIZE", "MASTER_ADDR", "MASTER_PORT")
 
 @pytest.fixture(autouse=True)
 def one_process(monkeypatch):
-    """Runs every test as a single process, without the launcher's variables."""
     for name in LAUNCHER:
         monkeypatch.delenv(name, raising=False)
 
 
 def mm(x, w):
-    """``x @ w`` in float32."""
     return F.matmul(x, w, "float32", "float32")
 
 
 def mlp(x, w1, w2):
-    """A two-layer MLP, ``tanh(x @ w1) @ w2``: column-parallel then row-parallel when ``w1`` is sharded along
-    its columns and ``w2`` along its rows (Megatron's)."""
     return mm(F.tanh(mm(x, w1)), w2)
 
 
 def test_placements_resolve_against_the_tensor():
-    """A Shard takes a position or an axis name, resolved to a position (one dimension may be sharded over
-    several mesh dimensions); malformed placements raise naming what is wrong."""
     mesh = dist.init_device_mesh("cpu", (1, 1), mesh_dim_names=("dp", "tp"))
     spec = sharding(mesh, [Shard("seq"), Shard(-1)], 3, ("batch", "seq", "hidden"))
     assert spec == Sharding(mesh, (Shard(1), Shard(2)))
@@ -52,9 +43,6 @@ def test_placements_resolve_against_the_tensor():
 
 
 def test_a_sharded_tensor_on_one_device():
-    """On a 1-device mesh, a distributed tensor has its global shape, placements and mesh, shares memory with
-    its local shard, keeps its names, crosses lumen.compile placed (a placement of its own signature), and
-    refuses what would read its local shard as global: views and NumPy. Collectives run inside a trace only."""
     mesh = dist.init_device_mesh("cpu", (1,), mesh_dim_names=("tp",))
     a = rand(4, 6)
     x = lumen.from_numpy(a).rename("seq", "hidden").distribute(mesh, [Shard("hidden")])
@@ -80,8 +68,6 @@ def test_a_sharded_tensor_on_one_device():
 
 @pytest.mark.parametrize("device", [CPU, MPS, CUDA, TRITON_CUDA], indirect=True)
 def test_placements_on_one_device_keep_results(device):
-    """On a 1-device mesh, sharding the weights of an MLP column- then row-parallel changes neither its value
-    nor its gradients, which come back placed as the weights; the inputs' strategies keep the shards."""
     mesh = dist.init_device_mesh(device, (1,), mesh_dim_names=("tp",))
     x, w1, w2 = (lumen.from_numpy(rand(*s, seed=k)).to(device) for k, s in enumerate([(4, 8), (8, 16), (16, 8)]))
     loss = lambda x, w1, w2: F.sum(F.softmax(mlp(x, w1, w2), 1) * x)  # noqa: E731
@@ -208,7 +194,6 @@ print(json.dumps(out))
 
 
 def expected_model(x, w1, w2):
-    """The loss of ``step``'s MLP, its weights' gradients and the weights after its SGD step, in float64."""
     x, w1, w2 = (v.astype(np.float64) for v in (x, w1, w2))
     h = np.tanh(x @ w1)
     y = h @ w2
@@ -220,13 +205,6 @@ def expected_model(x, w1, w2):
 
 @pytest.mark.parametrize("world_size", [2, 4])
 def test_placements_across_processes_match_numpy(world_size):
-    """Across CPU processes, every redistribution between Shard(0), Shard(1), Replicate and Partial keeps the
-    global value; elementwise ops and reductions on mixed placements compute NumPy's values with the placements
-    DTensor's strategies give (a sum over a sharded dim is partial); a tensor-parallel MLP module (and, on 4
-    processes, one also data-parallel over a 2x2 mesh) gets NumPy's loss, gradients and SGD step, its gradients
-    placed as its weights; and tensor parallelism traces exactly Megatron's collectives: none for a
-    column-parallel matmul, one all-reduce for a row-parallel one before a nonlinearity, one more in its
-    backward."""
     n = world_size
     results = launch(PLACEMENTS_PROGRAM, n)
     a = (np.arange(2 * n * n, dtype=np.float32) / (2 * n * n)).reshape(2 * n, n)
@@ -291,7 +269,6 @@ def test_placements_across_processes_match_numpy(world_size):
 
 
 def test_a_collective_takes_local_tensors():
-    """A collective on a sharded tensor raises: it moves local values, which to_local() gives."""
     mesh = dist.init_device_mesh("cpu", (1,), mesh_dim_names=("tp",))
     x = lumen.from_numpy(rand(4)).distribute(mesh, [Shard(0)])
     from lumen.graph.tracing import prims
@@ -412,18 +389,12 @@ print(json.dumps(out))
 
 
 def chunks(size, n):
-    """``torch.chunk``'s blocks of a dimension of ``size`` split ``n`` ways: ``(start, length)`` each."""
     c = -(-size // n)
     return [(min(k * c, size), min(min(k * c, size) + c, size) - min(k * c, size)) for k in range(n)]
 
 
 @pytest.mark.parametrize("world_size", [2, 4])
 def test_more_placements_across_processes_match_numpy(world_size):
-    """Across CPU processes: uneven shards follow torch.chunk (DTensor's) through every redistribution and
-    through ops; from_local takes a global shape; gathers, scatters, slices and concatenation keep their shards
-    with no collectives; gradients flow through partial maxes and averages; global tensors load into sharded
-    weights; and, on a 2x2 mesh, a dimension sharded over both mesh dims redistributes to and from every
-    placement and runs through ops."""
     n = world_size
     results = launch(MORE_PROGRAM, n)
     u = (np.arange((2 * n + 1) * (n + 1), dtype=np.float32) / 7).reshape(2 * n + 1, n + 1)

@@ -9,7 +9,6 @@ use crate::Scalar;
 use crate::graph::tracing::trace::tensor::{self, T, TracedTensor, set_weak, shape};
 use crate::graph::{BinaryOp, Primitive, UnaryOp};
 
-/// An elementwise operator of two operands, by the name `lumen.functional` and the operator methods use.
 pub(crate) fn apply<'py>(name: &str, x: &T<'py>, y: &T<'py>) -> PyResult<T<'py>> {
     use Primitive::*;
 
@@ -38,15 +37,11 @@ pub(crate) fn apply<'py>(name: &str, x: &T<'py>, y: &T<'py>) -> PyResult<T<'py>>
     }
 }
 
-/// Operator `name` on `operands`, of one dtype, broadcast to a common shape: weakly typed if every tensor among them
-/// is.
 pub(crate) fn elementwise<'py>(name: &str, ops: &[Any<'py>]) -> PyResult<T<'py>> {
     let tensors = operands(name.trim_start_matches('_'), ops)?;
     Ok(weak_as(apply(name, &tensors[0], &tensors[1])?, ops))
 }
 
-/// An operator method: `name` on `x` and `other` (swapped if `reflected`), promoted and broadcast; None for a
-/// non-operand (Python's NotImplemented).
 pub(crate) fn operator<'py>(
     x: &T<'py>,
     other: Any<'py>,
@@ -69,13 +64,12 @@ pub(crate) fn operator<'py>(
     elementwise(name, &ops).map(Some)
 }
 
-/// The two operands of a binary operator, of one dtype and shape.
 fn pair<'py>(op: &str, x: &Any<'py>, y: &Any<'py>) -> PyResult<(T<'py>, T<'py>)> {
     let mut it = operands(op, &[x.clone(), y.clone()])?.into_iter();
     Ok((it.next().expect("x"), it.next().expect("y")))
 }
 
-/// Elementwise minimum; floats as `-max(-x, -y)` to keep `max`'s NaN handling.
+/// Floats use `-max(-x, -y)` to preserve `max`'s NaN handling.
 pub(crate) fn min<'py>(x: &T<'py>, y: &T<'py>) -> PyResult<T<'py>> {
     match is_float(&tensor::dtype(x)) {
         true => unary(
@@ -90,30 +84,25 @@ pub(crate) fn min<'py>(x: &T<'py>, y: &T<'py>) -> PyResult<T<'py>> {
     }
 }
 
-/// Elementwise `x <= y`.
 pub(crate) fn le<'py>(x: &T<'py>, y: &T<'py>) -> PyResult<T<'py>> {
     let less = binary(Primitive::Lt, x, y)?;
     select(&less, &less, &binary(Primitive::Eq, x, y)?)
 }
 
-/// Elementwise `x > y`, traced as `y < x`.
 pub(crate) fn gt<'py>(x: &T<'py>, y: &T<'py>) -> PyResult<T<'py>> {
     binary(Primitive::Lt, y, x)
 }
 
-/// Elementwise `x >= y`, traced as `y <= x`.
 pub(crate) fn ge<'py>(x: &T<'py>, y: &T<'py>) -> PyResult<T<'py>> {
     le(y, x)
 }
 
-/// Elementwise `x != y`, as `(x == y) == False`.
 pub(crate) fn ne<'py>(x: &T<'py>, y: &T<'py>) -> PyResult<T<'py>> {
     let equal = binary(Primitive::Eq, x, y)?;
     let falses = full(x.py(), &shape(x), Scalar::Bool(false), crate::DType::Bool)?;
     binary(Primitive::Eq, &equal, &falses)
 }
 
-/// `x % y` with Python's (and torch's) sign: the divisor's.
 pub(crate) fn floor_mod<'py>(x: &Any<'py>, y: &Any<'py>) -> PyResult<T<'py>> {
     let (x, y) = pair("rem", x, y)?;
     let r = binary(Primitive::Binary(BinaryOp::Rem), &x, &y)?;
@@ -127,7 +116,6 @@ pub(crate) fn floor_mod<'py>(x: &Any<'py>, y: &Any<'py>) -> PyResult<T<'py>> {
     select(&fix, &binary(Primitive::Add, &r, &y)?, &r)
 }
 
-/// `x // y`: the quotient rounded down (`torch.floor_divide`).
 pub(crate) fn floor_div<'py>(x: &Any<'py>, y: &Any<'py>) -> PyResult<T<'py>> {
     let (x, y) = pair("div", x, y)?;
 
@@ -150,7 +138,6 @@ pub(crate) fn floor_div<'py>(x: &Any<'py>, y: &Any<'py>) -> PyResult<T<'py>> {
     select(&fix, &binary(Primitive::Sub, &q, &one)?, &q)
 }
 
-/// `x >> y`: arithmetic for signed integers, logical for unsigned.
 pub(crate) fn right_shift<'py>(x: &Any<'py>, y: &Any<'py>) -> PyResult<T<'py>> {
     let (x, y) = pair("shift_right", x, y)?;
 
@@ -162,8 +149,6 @@ pub(crate) fn right_shift<'py>(x: &Any<'py>, y: &Any<'py>) -> PyResult<T<'py>> {
     binary(Primitive::Binary(op), &x, &y)
 }
 
-/// `x ** y`: a float's power (`lax.pow`); an integer's to a non-negative Python int exponent, by multiplications
-/// (`lax.integer_pow`).
 pub(crate) fn power<'py>(x: &T<'py>, y: Any<'py>) -> PyResult<T<'py>> {
     let d = tensor::dtype(x);
 
@@ -199,7 +184,6 @@ pub(crate) fn power<'py>(x: &T<'py>, y: Any<'py>) -> PyResult<T<'py>> {
     elementwise("pow", &[x.clone().into_any(), y])
 }
 
-/// `x / y` (floats only); a constant or weak divisor is applied as a multiply by its reciprocal.
 pub(crate) fn true_div<'py>(x: Any<'py>, y: Any<'py>) -> PyResult<T<'py>> {
     let py = x.py();
     const OP: &str = "true division (/)";
@@ -231,7 +215,6 @@ pub(crate) fn true_div<'py>(x: Any<'py>, y: Any<'py>) -> PyResult<T<'py>> {
         }
     }
 
-    // The result is weak only if every tensor operand is.
     let weak = all_weak(&[x.clone(), y.clone()]);
     let (x, y) = pair("div", &x, &y)?;
     require_float(&tensor::dtype(&x), OP)?;

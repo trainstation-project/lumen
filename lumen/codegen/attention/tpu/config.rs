@@ -1,14 +1,8 @@
-//! Query and key block sizes of the Pallas flash-attention kernels.
-
 use crate::device::tpu::layout::lanes;
 
-/// Largest query block.
 const QUERIES: usize = 1024;
-
-/// Largest key block.
 const KEYS: usize = 4096;
 
-/// Largest multiple of `LANES` up to `cap` that divides `n`, or `n` itself when none does.
 fn block(n: usize, cap: usize) -> usize {
     (1..=cap / lanes())
         .rev()
@@ -17,7 +11,6 @@ fn block(n: usize, cap: usize) -> usize {
         .unwrap_or(n)
 }
 
-/// Query and key block sizes for sequence lengths `sq` and `sk`.
 pub(crate) fn blocks(sq: usize, sk: usize) -> (usize, usize) {
     (block(sq, QUERIES), block(sk, KEYS))
 }

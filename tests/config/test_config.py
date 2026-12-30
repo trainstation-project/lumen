@@ -1,5 +1,3 @@
-"""Tests of the compiler settings in `lumen.config.compiler` and the passes each flag controls."""
-
 import numpy as np
 import pytest
 from helpers import MPS, TRITON_CUDA
@@ -11,20 +9,16 @@ from lumen.graph_compiler.config import CompilerConfig
 
 @pytest.fixture
 def compiler():
-    """``lumen.config.compiler``, its settings reset to their defaults after
-    the test."""
     yield lumen.config.compiler
     lumen.config.compiler.reset()
 
 
 def _manual_softmax(a):
-    """Softmax over the last axis written out of primitives."""
     e = F.exp(a - F.amax(a, -1, keepdim=True))
     return e / F.sum(e, -1, keepdim=True)
 
 
 def _labels(f, *args, device="mps"):
-    """Step labels of `f` traced on `args` and planned for `device`, skipping when it is unavailable."""
     try:
         return [s["label"] for s in lumen.graph_compiler.Plan(lumen.make_graph(f)(*args), device).steps()]
     except RuntimeError as e:
@@ -32,10 +26,6 @@ def _labels(f, *args, device="mps"):
 
 
 def test_compiler_flags_defaults(compiler):
-    """The compiler has one set of settings (``lumen.config.compiler``),
-    every device's compiler reading the flags it has a use for: every
-    program runs as traced, but for online softmax, flash attention, fused
-    linear cross entropy and split-K (on)."""
     assert isinstance(compiler, CompilerConfig)
     assert (compiler.merge_dots, compiler.flash_attention, compiler.memory_limit) == (True, True, 0)
     assert compiler.fused_linear_cross_entropy_num_chunks == 8 and compiler.dump_to is None
@@ -69,9 +59,6 @@ def test_compiler_flags_defaults(compiler):
 
 
 def test_stub_defaults_are_the_compilers(compiler):
-    """The defaults ``lumen/graph_compiler/config/_C.pyi`` shows for the compiler's flags
-    (``split_k: bool = True``) are the ones it starts from, every flag given
-    one."""
     import ast
     import pathlib
 
@@ -85,12 +72,6 @@ def test_stub_defaults_are_the_compilers(compiler):
 
 
 def test_patch_sets_settings_while_in_use():
-    """``patch`` sets settings while in use, as a ``with`` block or a
-    function decorator (its name and signature kept, so pytest still sees
-    its fixtures), and restores the earlier values on the way out, after an
-    exception too and nested; an unknown setting fails up front, a rejected
-    value restores the ones already set. ``lumen.config.patch`` does the
-    same for the allocator's size."""
     import inspect
 
     compiler = lumen.config.compiler
@@ -100,7 +81,6 @@ def test_patch_sets_settings_while_in_use():
 
     @compiler.patch(fuse=False)
     def fused(device, n=1):
-        """Whether ``fuse`` is on inside the call."""
         return compiler.fuse
 
     assert fused("mps") is False and compiler.fuse
@@ -128,7 +108,6 @@ def test_patch_sets_settings_while_in_use():
 
 @pytest.mark.mps
 def test_compiler_flags_change_what_compiles(compiler):
-    """Each flag turns its pass or kernel shape on or off (on MPS)."""
     x = lumen.empty([64, 300], device="meta")
     assert len(_labels(_manual_softmax, x)) == 1
     with compiler.patch(normalization_diamonds=False):
@@ -169,7 +148,6 @@ def test_compiler_flags_change_what_compiles(compiler):
 
 
 def _read_early_and_late(a, w):
-    """A chain of matmuls reading `h` early and again at the end, so it stays alive across the chain."""
     h = F.matmul(a, w, "float32", "float32")
     b = F.matmul(h, w, "float32", "float32")
     e = F.matmul(F.matmul(b, w, "float32", "float32"), b, "float32", "float32")
@@ -178,14 +156,6 @@ def _read_early_and_late(a, w):
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 def test_dump_to_writes_each_pass(compiler, tmp_path, device):
-    """``dump_to``: each compiled graph written before its passes and after
-    each, a file each, named by its pipeline, step and pass (XLA's
-    ``--xla_dump_to``); the CPU's pipeline runs CSE and simplifies, checks what it runs, then simplifies fully; the MPS
-    pipeline's last passes place the slices
-    read in place, wrap the lone nodes left in elementwise fusions, copy the
-    concatenations left unable to be written in place, then merge the small independent
-    kernels left, its fusions still awaiting their
-    kernels (generated once the plan is laid out); the Triton pipeline's fuses."""
     f = lambda x: F.exp(x) * 2.0 + 1.0  # noqa: E731
     graph = lumen.make_graph(f)(lumen.empty([8], device="meta"))
     available = getattr(lumen, device).is_available()
@@ -213,22 +183,15 @@ def test_dump_to_writes_each_pass(compiler, tmp_path, device):
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 def test_memory_limit_recomputes(compiler, device):
-    """Under ``memory_limit``, a value read early and late is computed again
-    for its late reader rather than kept alive (rematerialization): ``h``,
-    alive with ``b``, ``b @ w`` and ``e`` where four values are, is
-    recomputed for the last matmul: a matmul more, a value less of
-    workspace, the same results."""
     a, w = lumen.empty([512, 512], device="meta"), lumen.empty([512, 512], device="meta")
 
     def plan():
-        """Plans the chain for `device`, skipping when it is unavailable."""
         try:
             return lumen.graph_compiler.Plan(lumen.make_graph(_read_early_and_late)(a, w), device)
         except RuntimeError as e:
             pytest.skip(str(e))
 
     def dots(p):
-        """Number of dot steps in plan `p`."""
         return sum("dot_general" in s["label"] for s in p.steps())
 
     kept = plan()
@@ -251,9 +214,6 @@ def test_memory_limit_recomputes(compiler, device):
 @pytest.mark.mps
 @pytest.mark.parametrize("n", [300, 65536])
 def test_online_softmax_agrees(compiler, n):
-    """With ``online_softmax`` (the default) a softmax's max and sum are one
-    pass; it agrees with softmax as traced (off) to rounding.
-    ``lumen.compile`` compiles again when a flag changes."""
     x = np.random.default_rng(0).standard_normal((8, n)).astype(np.float32) * 3
     try:
         t = lumen.from_numpy(x).to("mps")
@@ -264,7 +224,6 @@ def test_online_softmax_agrees(compiler, n):
     f = lumen.compile(lambda a: F.softmax(a, -1))
 
     def run():
-        """Runs the softmax under the profiler, returning its output and the one GPU kernel it launched."""
         with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.MPS]) as prof:
             out = lumen.to_numpy(f(t))
         (kernel,) = [e["kernel"] for e in prof.events() if e["kind"] == "gpu" and not e["name"].startswith("copy")]

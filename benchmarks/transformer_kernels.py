@@ -1,6 +1,3 @@
-"""Profiles the MPS kernels of the example transformer's training step, or of repeated matmuls,
-and prints a per-kernel time table."""
-
 import argparse
 import pathlib
 from collections import defaultdict
@@ -15,14 +12,8 @@ EXAMPLES = pathlib.Path(__file__).resolve().parent.parent / "examples"
 
 
 def gpu_events(run, steps):
-    """The gpu events of ``steps`` calls of ``run`` (after a warm-up), each
-    with the shapes of its op's ``inputs``: timed with the MPS activity
-    alone (recording the host's ops too slows dispatch, and the GPU clocks
-    down between kernels), the shapes from one more step recorded with it,
-    by launch order."""
-
+    # Timed with MPS alone (recording host ops slows dispatch); shapes come from one separate step.
     def events(steps, activities):
-        """GPU events of ``steps`` calls of ``run`` recorded under profiler ``activities``."""
         lumen.mps.synchronize()
         with profile(activities=activities, record_shapes=True) as prof:
             for _ in range(steps):
@@ -42,8 +33,6 @@ def gpu_events(run, steps):
 
 
 def table(events, top):
-    """Each (label, kernel, shapes)'s launches and time a step (each
-    launch's median), most first; the total."""
     rows = defaultdict(lambda: [0, 0.0])
     for e in events:
         shapes = " ".join("x".join(map(str, s)) + f":{d}" for d, s in e["inputs"])
@@ -59,11 +48,7 @@ def table(events, top):
 
 
 def transformer(steps, top):
-    """examples/transformer.py's model and optimizer, compiled (its source
-    up to its training loop), its training step profiled on random
-    batches."""
     source = (EXAMPLES / "transformer.py").read_text()
-    # Keep only the example's setup: cut its source before the training loop.
     source = source[: source.index("for step in range(STEPS + 1)")]
     import sys
 
@@ -76,10 +61,6 @@ def transformer(steps, top):
 
 
 def op(name, shapes, dtype, steps, top, repeats=16):
-    """``name`` of operands of ``shapes`` and ``dtype``, ``repeats`` of them
-    in one compiled function (on as many operands: back to back, the GPU
-    kept busy, as in a step), compiled as examples/transformer.py compiles
-    (deterministic)."""
     lumen.config.compiler.deterministic = True
     rng = np.random.default_rng(0)
     args = [

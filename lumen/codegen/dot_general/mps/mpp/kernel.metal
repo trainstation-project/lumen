@@ -1,11 +1,9 @@
 #if __METAL_VERSION__ >= 400 && __has_include(<MetalPerformancePrimitives/MetalPerformancePrimitives.h>)
-    // Use Metal Performance Primitives when the SDK exposes its tensor matmul.
     #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
     #include <metal_stdlib>
     #define LUMEN_MPP 1
 using namespace metal;
 
-/// Writes the in-bounds elements of cooperative tensor `sum`, the tile at (`row`, `col`), through `epi`.
 template <typename O, typename Out, typename Epi, typename C>
 inline void store_mpp(thread C &sum, device Out *out, int N, int M, int row, int col, ulong base, Epi epi) {
     // MPP tensors can contain invalid lanes at the edge of a tile.
@@ -22,7 +20,6 @@ inline void store_mpp(thread C &sum, device Out *out, int N, int M, int row, int
     }
 }
 
-/// Writes `epi(first, second)` for each in-bounds element of a paired tile into an `H`-column output.
 template <typename O, typename Out, typename Epi, typename C>
 inline void store_mpp_pair(
     thread C &first, thread C &second, device Out *out, int H, int M, int row, int col, ulong base, Epi epi) {
@@ -38,9 +35,6 @@ inline void store_mpp_pair(
     }
 }
 
-/// Matmul of one `BM x BN` output tile with MPP `matmul2d`; `TL`/`TR` read lhs/rhs transposed.
-/// With `GROUP == 2` the rhs columns form two halves (or interleaved pairs) multiplied separately
-/// and combined by a two-argument epilogue into an `N / 2`-column output.
 template <typename T,
           typename A,
           typename O,
@@ -60,7 +54,6 @@ inline void matmul_mpp(
     using extents = dextents<int32_t, 2>;
     static_assert(BN % GROUP == 0, "a tile holds whole groups");
 
-    // The host supplies [M, N, K] followed by batch and logical dimension strides.
     const int M = int(p[0]), N = int(p[1]), K = int(p[2]);
     device T *l = (device T *)lhs + group.z * p[3];
     device T *r = (device T *)rhs + group.z * p[6];
@@ -87,7 +80,6 @@ inline void matmul_mpp(
         const ulong base = ulong(group.z) * M * H;
         device Out *o = out + base;
         if (row + BM <= M && col + HN <= H && K % BK == 0) {
-            // Exact tiles accumulate over fixed BK slices; edges fall back to dynamic extents.
             constexpr auto desc =
                 matmul2d_descriptor(BM, HN, BK, TL, TR, false, matmul2d_descriptor::mode::multiply_accumulate);
             matmul2d<desc, execution_simdgroups<SIMDS>> op;
@@ -141,8 +133,6 @@ inline void matmul_mpp(
         device Out *o = out + base;
         const int col = int(group.x) * BN;
         if (row + BM <= M && col + BN <= N && K % BK == 0) {
-            // Fully covered tiles use a fixed descriptor and accumulate in one
-            // cooperative MPP tensor across exact BK-sized K slices.
             constexpr auto desc =
                 matmul2d_descriptor(BM, BN, BK, TL, TR, false, matmul2d_descriptor::mode::multiply_accumulate);
             matmul2d<desc, execution_simdgroups<SIMDS>> op;
@@ -175,7 +165,6 @@ inline void matmul_mpp(
             }
             store_mpp<O>(sum, o, N, M, row, col, base, epi);
         } else {
-            // Edge tiles and incomplete K tails use MPP's dynamic-extent path.
             constexpr auto desc = matmul2d_descriptor(
                 BM, BN, static_cast<int>(dynamic_extent), TL, TR, false, matmul2d_descriptor::mode::multiply);
             matmul2d<desc, execution_simdgroups<SIMDS>> op;
@@ -188,8 +177,6 @@ inline void matmul_mpp(
     }
 }
 
-/// Multiplies one MPP tile and writes it to threadgroup `tile` at `offset`, element (r, c) landing
-/// at `r * rs * stride + c * cs`, so callers can interleave two half tiles.
 template <typename T, typename A, int BM, int BN, int BK, int SIMDS, bool TL, bool TR, typename TA, typename TB>
 inline void mpp_tile(thread TA &a,
                      thread TB &b,
@@ -256,8 +243,6 @@ inline void mpp_tile(thread TA &a,
     }
 }
 
-/// MPP matmul that writes the accumulator tile to threadgroup memory and stores it through the
-/// shared staged epilogue; paired halves (by rows or columns) are interleaved in the tile.
 template <typename T,
           typename A,
           typename O,

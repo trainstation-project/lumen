@@ -1,40 +1,32 @@
-//! The TPU-tiled memory layout of tensors in the shared region, and host conversion to and from it.
-
 use crate::DType;
 
 use super::chip::chip;
 
-/// Lanes of the TPU's vector register: a tile's 32-bit columns, and every tiled array's last-dim unit.
 pub(crate) fn lanes() -> usize {
     chip().lanes
 }
 
-/// Sublanes of the TPU's vector register: a tile's 32-bit rows (a narrower dtype packs `32 / bits` rows into one).
 pub(crate) fn sublanes() -> usize {
     chip().sublanes
 }
 
-/// Bytes of one row of 32-bit lanes: the unit of TPU buffers, DMAs between them and untiled (rank 0 and 1) arrays.
+/// Bytes per 32-bit lane row (unit of TPU buffers, DMAs, and rank 0/1 arrays).
 pub(crate) fn row() -> usize {
     lanes() * 4
 }
 
-/// How a tensor of `dtype` and `shape` is stored on a TPU.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
     pub shape: Vec<usize>,
-    /// The logical dtype the host sees.
     pub dtype: DType,
-    /// The dtype in memory: bools are stored as int32.
+    /// Stored as `i32` for `Bool`.
     pub stored: DType,
-    /// Rows of one tile: 8 sublanes times `pack`.
     pub rows: usize,
     /// Values packed into one 32-bit word.
     pub pack: usize,
 }
 
 impl Layout {
-    /// The layout of `dtype` and `shape`; fails for 64-bit dtypes, which TPUs don't store.
     pub fn new(dtype: DType, shape: &[usize]) -> Result<Self, String> {
         let stored = match dtype {
             DType::Bool => DType::I32,
@@ -57,12 +49,10 @@ impl Layout {
         })
     }
 
-    /// Whether the tensor is stored in `rows x 128` tiles over its last two dims (rank 2 and up).
     pub fn tiled(&self) -> bool {
         self.shape.len() >= 2
     }
 
-    /// The leading dims' product and the last two dims padded to whole tiles.
     pub(crate) fn padded(&self) -> (usize, usize, usize) {
         let r = self.shape.len();
         let lead = self.shape[..r - 2].iter().product();
@@ -71,7 +61,6 @@ impl Layout {
         (lead, m, n)
     }
 
-    /// Bytes the tensor takes in memory, padding included.
     pub fn bytes(&self) -> usize {
         let bits = self.stored.bits();
 
@@ -84,7 +73,6 @@ impl Layout {
         (numel * bits).div_ceil(8 * row()) * row()
     }
 
-    /// Each element's position, in stored values, in row-major order.
     fn positions(&self) -> Vec<usize> {
         let numel: usize = self.shape.iter().product();
 
@@ -125,7 +113,6 @@ impl Layout {
         out
     }
 
-    /// The host bytes `host` rearranged into the tiled memory image.
     pub fn tile(&self, host: &[u8]) -> Vec<u8> {
         let (from, bits) = (self.dtype.size_of(), self.stored.bits());
         let mut out = vec![0u8; self.bytes()];
@@ -146,7 +133,6 @@ impl Layout {
         out
     }
 
-    /// Copies the tiled memory image `memory` back into row-major `host` bytes.
     pub fn untile(&self, memory: &[u8], host: &mut [u8]) {
         let (to, bits) = (self.dtype.size_of(), self.stored.bits());
 
@@ -166,7 +152,6 @@ impl Layout {
         }
     }
 
-    /// The shape of one tile: none for scalars, `128 * pack` for vectors, `rows x 128` for matrices.
     pub fn tile_shape(&self) -> Vec<usize> {
         match self.shape.len() {
             0 => vec![],
@@ -175,7 +160,6 @@ impl Layout {
         }
     }
 
-    /// The Mosaic tiling string and the tile strides of each dim.
     pub fn tiles(&self) -> (String, Vec<usize>) {
         if self.shape.is_empty() {
             return (String::new(), vec![]);
@@ -212,7 +196,6 @@ impl Layout {
         (tiles, strides)
     }
 
-    /// The `#tpu.tiled` memory layout attribute Mosaic kernels view the tensor with.
     pub fn mosaic(&self) -> String {
         let (tiles, strides) = self.tiles();
         let list: Vec<String> = strides.iter().map(usize::to_string).collect();
@@ -220,13 +203,11 @@ impl Layout {
     }
 }
 
-/// Bytes a tensor of `dtype` and `shape` takes on a TPU.
 pub fn bytes(dtype: DType, shape: &[usize]) -> Result<usize, String> {
     Ok(Layout::new(dtype, shape)?.bytes())
 }
 
-/// Byte alignment for a tensor of `dtype` and `shape`: narrow matrices align to eight tile rows'
-/// worth of their columns, everything else to `ROW`.
+/// Narrow matrices align to eight tile rows of their columns; everything else to `row()`.
 pub fn alignment(dtype: DType, shape: &[usize]) -> usize {
     let Ok(layout) = Layout::new(dtype, shape) else {
         return row();
@@ -244,7 +225,6 @@ pub fn alignment(dtype: DType, shape: &[usize]) -> usize {
     }
 }
 
-/// Whether `a` and `b` share dtype and element placement, so one's memory can be read as the other.
 pub fn same(a: &crate::graph::TensorType, b: &crate::graph::TensorType) -> bool {
     let layout =
         |t: &crate::graph::TensorType| Layout::new(t.dtype, &t.shape).map(|l| l.positions());

@@ -10,8 +10,7 @@ FUSION_SEPARATOR: str
 class Graph:
     """A graph of primitive ops, built by tracing (``lumen/graph/``)."""
 
-    def __init__(self) -> None:
-        """An empty graph."""
+    def __init__(self) -> None: ...
 
     def input(self, dtype: str, shape: Sequence[int]) -> int:
         """Adds a graph input of ``dtype`` and ``shape`` and returns its value."""
@@ -25,11 +24,9 @@ class Graph:
         """The ``(dtype, shape)`` of ``var``; raises ``ValueError`` if it is
         not a value of this graph."""
 
-    def inputs(self) -> list[int]:
-        """The graph's input values, in order."""
+    def inputs(self) -> list[int]: ...
 
-    def outputs(self) -> list[int]:
-        """The graph's output values, in order."""
+    def outputs(self) -> list[int]: ...
 
     def prune(self) -> list[int | None]:
         """Remove the nodes no output depends on; each value's new number,
@@ -57,5 +54,4 @@ class Graph:
     def __str__(self) -> str:
         """The graph as text: its inputs, one line per node, its outputs."""
 
-    def __repr__(self) -> str:
-        """The same text as ``str``."""
+    def __repr__(self) -> str: ...

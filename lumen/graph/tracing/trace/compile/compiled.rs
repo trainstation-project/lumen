@@ -9,9 +9,6 @@ pub(super) fn compile<'py>(
     Compiled::new(fn_, device)
 }
 
-/// A function `lumen.compile` compiled (see `_C.pyi`). Its state lives in its `__dict__`, as `functools.wraps` and
-/// its callers expect: `_fn`, `_device`, `_named`, `_plans`, `_latest`, `_dynamic`, `_pinned`, `_proven`, `_seen`,
-/// `_baked`, `_hosts`, `_pending`, `_fast`, `_resolved`, `_graphs`, `_warm` and `_freed`.
 #[pyclass(module = "lumen.graph.tracing._C", dict, unsendable)]
 pub(crate) struct Compiled {}
 
@@ -47,13 +44,11 @@ impl Compiled {
         c.setattr("_hosts", PyDict::new(py))?;
         c.setattr("_pending", PyList::empty(py))?;
         c.setattr("_fast", PyDict::new(py))?;
-        // Each plan's inputs with its weights placed and packed, by plan (`_prepare`).
+        // Each plan's inputs with weights placed and packed.
         c.setattr("_resolved", PyDict::new(py))?;
-        // CUDA graphs by plan: each plan's graph, its staged arguments, the addresses it was captured at and its
-        // outputs, or None once it cannot capture.
+        // CUDA graphs by plan, or None once capture fails.
         c.setattr("_graphs", PyDict::new(py))?;
         c.setattr("_warm", PySet::empty(py)?)?;
-        // The signatures whose plans' workspaces `deallocate_memory` freed.
         c.setattr("_freed", PySet::empty(py)?)?;
         Ok(c)
     }
@@ -249,12 +244,10 @@ impl Compiled {
     }
 }
 
-/// Attribute `name` of `c`.
 pub(super) fn get<'py>(c: &Bound<'py, Compiled>, name: &str) -> PyResult<Any<'py>> {
     c.getattr(name)
 }
 
-/// `(kind, k)` pairs of a layout whose kind is one of `kinds`: their positions.
 pub(super) fn positions_of(layout: &Any<'_>, kinds: &[&str]) -> PyResult<Vec<usize>> {
     let mut out = Vec::new();
 
@@ -269,7 +262,6 @@ pub(super) fn positions_of(layout: &Any<'_>, kinds: &[&str]) -> PyResult<Vec<usi
     Ok(out)
 }
 
-/// A new workspace for `plan` on `target`.
 pub(super) fn workspace_for<'py>(plan: &Any<'py>, target: &Any<'py>) -> PyResult<Any<'py>> {
     let py = plan.py();
     let kwargs = PyDict::new(py);
@@ -286,7 +278,6 @@ pub(super) fn workspace_for<'py>(plan: &Any<'py>, target: &Any<'py>) -> PyResult
     )
 }
 
-/// `plan.run_in(workspace, inputs)` as a callable taking nothing.
 pub(super) fn runner<'py>(
     plan: &Any<'py>,
     workspace: &Any<'py>,
@@ -315,7 +306,6 @@ pub(super) fn runner<'py>(
     Ok(run.into_any())
 }
 
-/// A `Plan` of `graph` for `target`.
 pub(super) fn plan_of<'py>(
     graph: &Any<'py>,
     target: &Any<'py>,
@@ -326,7 +316,6 @@ pub(super) fn plan_of<'py>(
         .call((graph, target), Some(kwargs))
 }
 
-/// `value`, the plan's output for traced output `t`, named and placed as `t`.
 pub(super) fn returned<'py>(value: Any<'py>, t: &Any<'py>) -> PyResult<Any<'py>> {
     let names = t.getattr("names")?;
 
