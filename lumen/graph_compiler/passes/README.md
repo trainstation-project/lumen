@@ -11,7 +11,7 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
   through a trait is built with `X::of::<Device>()`.
 - A pass whose code is the same on every device that runs it is one file, `passes/<pass>.rs`, with no trait: the
   device lists that run it add it (`swap_pairs.rs`, `sink_reshapes.rs`). A value a device gives it is a field the
-  list sets (`linear_reordering.rs`'s row tile, `updates.rs`'s chain lengths, `merge_dots`' `Target`).
+  list sets (`linear_reordering.rs`'s row tile, `updates`' chain lengths, `merge_dots`' `Target`).
 - A pass with code of its own per device is a folder, `passes/<pass>/`: `mod.rs` holds the shared matching and
   rewriting and the trait the pass reads its device answers through (what is fusible, kernel names, limits); each
   device implements it in `passes/<pass>/<device>.rs` (`cpu`, `cuda`, `mps`, `triton`, `tpu`; `mps` only when MPS
@@ -69,5 +69,5 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 - `dot/` - the dot passes (`canonicalize`, `fold_reshapes`, `fuse`, `rows`, `split_k`, `strength`) and
   each device's answers to them (`mps.rs`, `triton.rs`, `tpu.rs`).
 - Folders with each device's answers beside the pass: `alone/`, `attention/`, `diamonds/`, `fusion/`,
-  `horizontal/`, `layout_assignment/`, `place_concats/`, `place_views/`, `unsupported/` (each with a README); `neural_engine/` and
-  `merge_dots/` group their files.
+  `horizontal/`, `layout_assignment/`, `place_concats/`, `place_views/`, `unsupported/` (each with a README); `neural_engine/`,
+  `merge_dots/` and `updates/` group their files.

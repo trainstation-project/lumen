@@ -5,9 +5,13 @@ use crate::graph_compiler::{plan_options, positions};
 use crate::plan::{CpuPlan, DeviceLayout, Plan, PlanOptions};
 
 pub(crate) mod cost;
+#[cfg(lumen_tpu_linked)]
 mod kernel;
+#[cfg(lumen_tpu_linked)]
 pub(crate) mod lowering;
+#[cfg(lumen_tpu_linked)]
 use crate::plan::StepBase;
+#[cfg(lumen_tpu_linked)]
 pub(crate) use kernel::*;
 
 /// The TPU code generator.
@@ -100,6 +104,7 @@ pub(crate) fn node(p: &Primitive, args: &[usize]) -> String {
 }
 
 /// The `(row stride, column offset)` of output `k` when it is written into a window of a wider matrix.
+#[cfg(lumen_tpu_linked)]
 pub(crate) fn window(step: &StepBase, k: usize) -> Option<(usize, usize)> {
     let view = step.output_views.get(k)?.as_ref()?;
     window_at(view.offset, &view.strides)
@@ -107,6 +112,7 @@ pub(crate) fn window(step: &StepBase, k: usize) -> Option<(usize, usize)> {
 
 /// The `(row stride, column offset)` of an output written at `offset` and `strides`, when that is a
 /// window of a wider matrix (rank 2 or more).
+#[cfg(lumen_tpu_linked)]
 pub(crate) fn window_at(offset: usize, strides: &[usize]) -> Option<(usize, usize)> {
     let rank = strides.len();
     (rank >= 2).then(|| (strides[rank - 2], offset % strides[rank - 2]))
@@ -156,10 +162,12 @@ impl Device for Tpu {
         plan.interleaved = interleaved;
 
         // Each step's kernel is generated now, so running the plan only launches them.
+        #[cfg(lumen_tpu_linked)]
         return Ok(Box::new(crate::codegen::devices::tpu::codegen(
             plan, options,
         )?));
 
+        #[cfg(not(lumen_tpu_linked))]
         Ok(Box::new(plan))
     }
 }
