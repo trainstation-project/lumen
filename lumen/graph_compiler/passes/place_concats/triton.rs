@@ -30,3 +30,15 @@ impl super::Slots for DeviceModule<'_, Triton> {
         slot_writes(&self.graph, producer)
     }
 }
+
+/// Triton rechecks after fusion: elementwise fusions write each output through its requested strides; other fusion
+/// kinds were not eligible before fusion and cannot keep an in-place slot.
+impl super::Rechecks for DeviceModule<'_, Triton> {
+    /// What `slot_writes` accepts before fusion, plus a stride-aware elementwise fusion output.
+    fn written(&self, _: &Node, _: usize, producer: &Node, _: usize) -> bool {
+        match &producer.primitive {
+            Primitive::Fusion { name, .. } => name == "elementwise",
+            _ => slot_writes(&self.graph, producer),
+        }
+    }
+}

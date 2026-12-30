@@ -1533,12 +1533,14 @@ fn devices_run_the_passes_they_list() {
             "swap_pairs",
             "dot_strength",
             "split_k",
+            "canonicalize_dots",
             "dynamic_update_slices",
             "normalization_diamonds",
             "place_concats",
             "fusion",
             "place_views",
             "alone",
+            "concats",
             "horizontal_fusion",
         ]
     );

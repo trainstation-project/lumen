@@ -14,7 +14,7 @@ use crate::graph_compiler::passes::linear_cross_entropy::LinearCrossEntropy;
 use crate::graph_compiler::passes::linear_reordering::LinearReordering;
 use crate::graph_compiler::passes::merge_dots::{MergeDots, MergeDotsBackward, Target};
 use crate::graph_compiler::passes::neural_engine::NeuralEngine;
-use crate::graph_compiler::passes::place_concats::PlaceConcats;
+use crate::graph_compiler::passes::place_concats::{Concats, PlaceConcats};
 use crate::graph_compiler::passes::place_views::PlaceViews;
 use crate::graph_compiler::passes::preserve_precision::PreservePrecision;
 use crate::graph_compiler::passes::simplify::Simplify;
@@ -103,6 +103,7 @@ impl Passes for Triton {
 
         passes.push(Box::new(PlaceViews::of::<Self>()));
         passes.push(Box::new(Alone));
+        passes.push(Box::new(Concats));
 
         if fuse && config.horizontal_fusion {
             passes.push(Box::new(HorizontalFusion::of::<Self>()));
