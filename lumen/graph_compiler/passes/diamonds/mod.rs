@@ -37,7 +37,7 @@
 //! - CUDA and CPU run neither.
 //!
 //! `depends_on`, `softmax_pair` (`sum(exp(x - max(x)))` over the same axes) and `tile_reductions` (which leading row
-//! reductions a tiled pass may take partially; used by Triton `wide_rows` and the MPS GEMM row kernels) are helpers
+//! reductions a tiled pass may take partially; used by the MPS and Triton wide GEMM row kernels via `codegen::row::wide`) are helpers
 //! codegen uses.
 
 #[cfg(lumen_mps_linked)]

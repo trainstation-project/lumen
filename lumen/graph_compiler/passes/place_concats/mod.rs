@@ -5,7 +5,7 @@
 //!
 //! Devices: each device implementing `Slots` (what its kernels can write through a slot's strides, in `<device>.rs`)
 //! runs `place_concats`: MPS and Triton with `fuse`, TPU always. `concats` runs on those implementing `Rechecks` (the
-//! slot rule after fusion): MPS and TPU. CPU and CUDA run neither.
+//! slot rule after fusion): MPS, Triton and TPU. CPU and CUDA run neither.
 //!
 //! The rule: `in_place_concats(graph, writes, worth)` returns the live concatenations where every operand is read only
 //! by that concatenation (ignoring `FusionOutput` readers), exactly once, is no program output, and is made by a
@@ -217,9 +217,7 @@ impl<M: Rechecks> CompilerPass<M> for Concats {
             };
 
             let graph = m.graph().clone();
-            *m.graph_mut() = wrapped(&graph, &[], copying, |body, by_value| {
-                m.kernel(body, by_value)
-            });
+            *m.graph_mut() = wrapped(&graph, &[], copying, M::kernel);
         }
 
         Ok(())

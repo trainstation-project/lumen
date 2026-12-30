@@ -14,7 +14,7 @@ use crate::codegen::devices::triton::*;
 use crate::codegen::emitter::Emit;
 use crate::codegen::emitter::triton::Emitter;
 use crate::codegen::reduction::triton::Reduction;
-use crate::codegen::reduction::triton::{combine, lowest, reduce_along};
+use crate::codegen::reduction::triton::{combine as combine_expr, lowest, reduce_along};
 use crate::graph::TensorType;
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::elementwise;
@@ -210,7 +210,7 @@ pub(crate) fn combined(combines: &mut String, k: usize, node: &Node, dtype: DTyp
 
 
         ",
-        combine(sum, dtype)
+        combine_expr(sum, dtype)
     )
     .unwrap();
 }
@@ -534,5 +534,386 @@ impl RowCodegen for Triton {
     /// The row kernel of `body`.
     fn row(body: &Graph, by_value: &[bool], _: &()) -> Result<Reduction, String> {
         Ok(row(body, by_value))
+    }
+}
+
+/// A wide row matmul's combine pass as a standalone row graph: only the inputs it reads, each tiled
+/// reduction reading its `[..., tiles]` partials input, the cut (when rows are read) as one input,
+/// and only the outputs the partials pass did not write.
+pub(crate) struct CombinePlan {
+    /// The combine's graph.
+    pub(crate) graph: Graph,
+    /// Each tiled reduction's output `Var` in `graph`, its input index in `graph.inputs()`, and its
+    /// reduction node index in `graph.nodes()`.
+    pub(crate) tiled: Vec<(Var, usize)>,
+    /// Row count of the original wide row.
+    pub(crate) rows: usize,
+    /// Row width of the original wide row.
+    pub(crate) width: usize,
+    /// Partials per row (`width.div_ceil(partial_tile)`).
+    pub(crate) tiles: usize,
+    /// Whether the combine reads no rows (`Cut::Nothing`), only the partials.
+    pub(crate) no_rows: bool,
+    /// Whether the combine walks its rows (or tiles, when `no_rows`) in `BLOCK_SIZE` chunks.
+    pub(crate) looped: bool,
+}
+
+/// Builds the [`CombinePlan`] for a wide row matmul's `body` (whose dot output is `dot`), given the
+/// leading `tiled` reduction indices (into `row_reductions(body)`), the `cut`, the `early` output
+/// indices already written by the partials pass, the body input positions the combine reads
+/// (`combine_inputs`), and the partial tile width `partial_tile`.
+pub(crate) fn combine_plan(
+    body: &Graph,
+    dot: Var,
+    tiled: &[usize],
+    cut: crate::codegen::row::wide::Cut,
+    early: &[usize],
+    combine_inputs: &[usize],
+    partial_tile: usize,
+) -> CombinePlan {
+    use crate::codegen::kinds::row_reductions;
+    use crate::codegen::row::wide::Cut;
+
+    let reductions = row_reductions(body);
+    let (rows, width) = crate::codegen::row::wide::row_shape(body);
+    let tiles = width.div_ceil(partial_tile);
+
+    let tiled_outputs: Vec<Var> = tiled.iter().map(|&k| reductions[k].output).collect();
+
+    let late: Vec<Var> = (0..body.outputs().len())
+        .filter(|k| !early.contains(k))
+        .map(|k| body.outputs()[k])
+        .collect();
+
+    let cut_var = match cut {
+        Cut::Nothing => None,
+        Cut::Dot => Some(dot),
+        Cut::Scratch(u) => Some(u),
+        Cut::Output(k) => Some(body.outputs()[k]),
+    };
+
+    let producer: std::collections::HashMap<Var, &Node> =
+        body.nodes().iter().map(|n| (n.output, n)).collect();
+
+    let mut needed = vec![false; body.types.len()];
+
+    let mut stack: Vec<Var> = late
+        .iter()
+        .copied()
+        .chain(
+            reductions
+                .iter()
+                .filter(|r| !tiled_outputs.contains(&r.output))
+                .map(|r| r.inputs[0]),
+        )
+        .collect();
+
+    while let Some(v) = stack.pop() {
+        if std::mem::replace(&mut needed[v], true)
+            || tiled_outputs.contains(&v)
+            || Some(v) == cut_var
+        {
+            continue;
+        }
+
+        if let Some(node) = producer.get(&v) {
+            stack.extend(&node.inputs);
+        }
+    }
+
+    let mut graph = Graph::new();
+    let mut map: Vec<Var> = vec![usize::MAX; body.types.len()];
+
+    for &i in combine_inputs {
+        let v = body.inputs()[i];
+        map[v] = graph.input(body.type_of(v).clone());
+    }
+
+    let mut tile_in: Vec<(usize, Var, usize)> = Vec::new();
+
+    for &k in tiled {
+        let r = reductions[k];
+        let op_ty = body.type_of(r.inputs[0]);
+        let mut shape = op_ty.shape.clone();
+
+        if let Some(last) = shape.last_mut() {
+            *last = tiles;
+        }
+
+        let dtype = body.type_of(r.output).dtype;
+        let idx = graph.inputs().len();
+        let v = graph.input(TensorType::new(dtype, &shape));
+        tile_in.push((k, v, idx));
+    }
+
+    if let Some(u) = cut_var {
+        map[u] = graph.input(body.type_of(u).clone());
+    }
+
+    let mut tiled_vars: Vec<(Var, usize)> = Vec::new();
+
+    for node in body.nodes() {
+        if let Some(&(_, input, idx)) = tile_in
+            .iter()
+            .find(|&&(k, _, _)| reductions[k].output == node.output)
+        {
+            graph.set_origin(node);
+
+            let out = graph
+                .apply(node.primitive.clone(), &[input])
+                .expect("a tiled reduction over its partials");
+
+            map[node.output] = out;
+            tiled_vars.push((out, idx));
+            continue;
+        }
+
+        if !needed[node.output] || Some(node.output) == cut_var {
+            continue;
+        }
+
+        graph.set_origin(node);
+        let inputs: Vec<Var> = node.inputs.iter().map(|&v| map[v]).collect();
+
+        map[node.output] = graph
+            .apply(node.primitive.clone(), &inputs)
+            .expect("a node of the combine");
+    }
+
+    let outputs: Vec<Var> = late.iter().map(|&v| map[v]).collect();
+    graph.set_outputs(&outputs).expect("the combine's outputs");
+
+    let no_rows = matches!(cut, Cut::Nothing);
+    let tiles_looped = tiles > MOST_WHOLE_ROW;
+    let looped = if no_rows {
+        tiles_looped
+    } else {
+        width > MOST_WHOLE_ROW
+    };
+
+    CombinePlan {
+        graph,
+        tiled: tiled_vars,
+        rows,
+        width,
+        tiles,
+        no_rows,
+        looped,
+    }
+}
+
+/// Generates the Triton combine kernel of a wide row matmul from its [`CombinePlan`]: reduces each
+/// tiled reduction's `[..., tiles]` partials first (in its own vector, or looped when `tiles` exceeds
+/// `MOST_WHOLE_ROW`), runs any remaining reductions over the rows, and writes the combine's outputs.
+pub(crate) fn combine(plan: &CombinePlan, by_value: &[bool]) -> Reduction {
+    let body = &plan.graph;
+    let (rows, n, tiles) = (plan.rows, plan.width, plan.tiles);
+    let (no_rows, looped) = (plan.no_rows, plan.looped);
+    let tiles_looped = tiles > MOST_WHOLE_ROW;
+    let tile_lanes = tiles.next_power_of_two();
+
+    let lanes = match (looped, no_rows) {
+        (true, _) => 1,
+        (false, true) => tile_lanes,
+        (false, false) => n.next_power_of_two(),
+    };
+
+    let mut emitter = Emitter::new(body, by_value);
+    let mut combines = String::new();
+    let mut code = String::new();
+
+    // First reduce each tiled reduction from its `[..., tiles]` partials input.
+    for (k, &(var, input_idx)) in plan.tiled.iter().enumerate() {
+        let node = body
+            .nodes()
+            .iter()
+            .find(|node| node.output == var)
+            .expect("a tiled reduction node");
+
+        let sum = matches!(node.primitive, Primitive::ReduceSum { .. });
+        let a = body.type_of(var).dtype;
+        let (acc, init) = (triton_type(a).expect("a Triton dtype"), identity(node, a));
+
+        let call = match tiles_looped {
+            false => {
+                writeln!(code, "    c_t{k} = tl.arange(0, {tile_lanes})[None, :]").unwrap();
+                writeln!(code, "    m_t{k} = row_mask & (c_t{k} < {tiles})").unwrap();
+
+                writeln!(
+                    code,
+                    "    p_t{k} = LOAD{input_idx}(in{input_idx}, o * {tiles} + c_t{k}, m_t{k})"
+                )
+                .unwrap();
+
+                writeln!(
+                    code,
+                    "    p_t{k} = tl.where(m_t{k}, p_t{k}, tl.full([], {init}, {acc}))"
+                )
+                .unwrap();
+
+                reduce_along(&format!("p_t{k}"), 1, sum, a, &format!("NAME_combine{k}"))
+            }
+            true => {
+                writeln!(code, "    acc{k} = tl.full([1, BLOCK_SIZE], {init}, {acc})").unwrap();
+
+                writedoc!(
+                    code,
+                    "
+                    for start in range(0, {tiles}, BLOCK_SIZE):
+                        c_t = start + tl.arange(0, BLOCK_SIZE)[None, :]
+                        m_t = row_mask & (c_t < {tiles})
+                        p_t = LOAD{input_idx}(in{input_idx}, o * {tiles} + c_t, m_t)
+                        acc{k} = NAME_combine{k}(acc{k}, tl.where(m_t, p_t, tl.full([], {init}, {acc})))
+                    "
+                )
+                .unwrap();
+
+                reduce_along(&format!("acc{k}"), 1, sum, a, &format!("NAME_combine{k}"))
+            }
+        };
+
+        if call.starts_with("tl.reduce") || tiles_looped {
+            combined(&mut combines, k, node, a);
+        }
+
+        let value = emitter.local(format!("{call}[:, None]"));
+        code += &std::mem::take(&mut emitter.lines);
+        emitter.reduced.insert(var, value);
+    }
+
+    let tiled_vars: Vec<Var> = plan.tiled.iter().map(|&(v, _)| v).collect();
+
+    let extra_reductions: Vec<&Node> = body
+        .nodes()
+        .iter()
+        .filter(|node| {
+            matches!(
+                node.primitive,
+                Primitive::ReduceSum { .. } | Primitive::ReduceMax { .. }
+            ) && !tiled_vars.contains(&node.output)
+        })
+        .collect();
+
+    // Run any remaining (non-tiled) reductions over the rows from the cut.
+    let mut k = plan.tiled.len();
+
+    for node in extra_reductions {
+        let sum = matches!(node.primitive, Primitive::ReduceSum { .. });
+
+        if !looped {
+            whole(&mut emitter, k, node, &mut combines);
+            k += 1;
+            continue;
+        }
+
+        let a = body.type_of(node.output).dtype;
+        let (acc, init) = (triton_type(a).expect("a Triton dtype"), identity(node, a));
+        writeln!(code, "    acc{k} = tl.full([1, BLOCK_SIZE], {init}, {acc})").unwrap();
+
+        code += &chunks(&mut emitter, n, |e| {
+            let (x, _, _) = operand(e, node);
+
+            writeln!(
+                e.lines,
+                "    acc{k} = NAME_combine{k}(acc{k}, tl.where(mask, {x}, tl.full([], {init}, {acc})))"
+            )
+            .unwrap();
+        });
+
+        combined(&mut combines, k, node, a);
+        let call = reduce_along(&format!("acc{k}"), 1, sum, a, &format!("NAME_combine{k}"));
+        let value = emitter.local(format!("{call}[:, None]"));
+        code += &std::mem::take(&mut emitter.lines);
+        emitter.reduced.insert(node.output, value);
+        k += 1;
+    }
+
+    let per_row = |v: Var| body.type_of(v).numel() == rows;
+
+    let store = |o: usize| match o {
+        0 => "STORE(out".to_string(),
+        o => format!("STORE{o}(out{o}"),
+    };
+
+    if !no_rows {
+        let elements = |emitter: &mut Emitter| {
+            for (o, &v) in body.outputs().iter().enumerate() {
+                if !per_row(v) {
+                    let value = emitter.value(v, "j".into());
+                    writeln!(emitter.lines, "    {}, j, {value}, mask)", store(o)).unwrap();
+                }
+            }
+        };
+
+        match looped {
+            true => code += &chunks(&mut emitter, n, elements),
+            false => {
+                elements(&mut emitter);
+                code += &std::mem::take(&mut emitter.lines);
+            }
+        }
+    }
+
+    emitter.mask = "row_mask".into();
+
+    for (o, &v) in body.outputs().iter().enumerate() {
+        if per_row(v) {
+            let value = emitter.value(v, "o".into());
+            writeln!(emitter.lines, "    {}, o, {value}, row_mask)", store(o)).unwrap();
+        }
+    }
+
+    code += &emitter.lines;
+
+    let extra = (1..body.outputs().len())
+        .map(|o| format!("out{o}"))
+        .collect::<Vec<_>>()
+        .join(",\n    ");
+
+    let params = params(
+        by_value,
+        (!extra.is_empty()).then_some(extra.as_str()),
+        body.outputs().len(),
+    );
+
+    let tile: Vec<String> = match (looped, no_rows) {
+        (true, _) => vec![
+            "o = tl.program_id(0).to(tl.int64) + tl.zeros([1, 1], tl.int64)".to_string(),
+            "row_mask = o < n".into(),
+        ],
+        (false, true) => vec![
+            format!(
+                "o = (tl.program_id(0).to(tl.int64) * (BLOCK_SIZE // {lanes}) + tl.arange(0, BLOCK_SIZE // {lanes}))[:, None]"
+            ),
+            "row_mask = o < n".into(),
+        ],
+        (false, false) => vec![
+            format!(
+                "o = (tl.program_id(0).to(tl.int64) * (BLOCK_SIZE // {lanes}) + tl.arange(0, BLOCK_SIZE // {lanes}))[:, None]"
+            ),
+            format!("c = tl.arange(0, {lanes})[None, :]"),
+            format!("j = o * {n} + c"),
+            "row_mask = o < n".into(),
+            format!("mask = row_mask & (c < {n})"),
+        ],
+    };
+
+    let tile: String = tile.iter().map(|l| format!("    {l}\n")).collect();
+
+    let source = formatdoc!(
+        "
+        {combines}@triton.jit
+        def NAME(
+        {params}):
+        {tile}{code}"
+    );
+
+    let (name, source) = named("row_combine", source);
+
+    Reduction {
+        name,
+        source,
+        lanes,
+        splits: 1,
     }
 }

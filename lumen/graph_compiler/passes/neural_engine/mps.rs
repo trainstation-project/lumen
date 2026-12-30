@@ -4,7 +4,6 @@
 use super::mil;
 use crate::graph::{FUSION_SEPARATOR, Graph, NEURAL_ENGINE, Primitive, TensorType, Var, intern};
 use crate::graph_compiler::device::{DeviceModule, Mps};
-use crate::graph_compiler::passes::CompilerPass;
 use crate::plan::StepBase;
 use crate::tensor::contiguous_strides;
 use crate::{DType, Tensor};
@@ -845,16 +844,10 @@ pub(crate) fn invalidate<'a>(steps: impl IntoIterator<Item = &'a StepBase>) {
     }
 }
 
-/// Compiler pass offloading eligible regions to the Neural Engine.
-pub(crate) struct NeuralEngine;
-
-impl<'a> CompilerPass<DeviceModule<'a, Mps>> for NeuralEngine {
-    fn name(&self) -> &'static str {
-        "neural_engine"
-    }
-
+/// MPS offloads to the Apple Neural Engine through Core ML.
+impl super::Offloads for Mps {
     /// Marks parameters and packed blocks that are never donated as fixed weights, then offloads.
-    fn apply(&mut self, m: &mut DeviceModule<'a, Mps>) -> Result<(), String> {
+    fn offload(m: &mut DeviceModule<'_, Mps>) -> Result<(), String> {
         let options = m.options;
 
         let written = |i: usize| {

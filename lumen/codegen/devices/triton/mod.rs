@@ -584,8 +584,16 @@ impl Device for Triton {
     }
 }
 
-/// Scratch bytes a step's kernels need beyond its output, for primitives that use any: today the partials of
-/// a split reduction. Reserved in the plan's workspace so compiled steps allocate nothing.
+/// Scratch bytes a step's kernels need beyond its output: the partials and optional cut of a wide
+/// `dot_row` fusion, or the partials of a split reduction. Reserved in the plan's workspace so
+/// compiled steps allocate nothing.
 pub(crate) fn scratch_bytes(p: &Primitive, _inputs: &[&TensorType], output: &TensorType) -> usize {
+    if let Primitive::Fusion { name, body, .. } = p
+        && name == crate::codegen::dot_general::triton::launch::DOT_ROW
+        && let Some(layout) = crate::codegen::dot_general::triton::row::tile_scratch(body)
+    {
+        return layout.bytes;
+    }
+
     crate::codegen::elementwise::triton::scratch_bytes(p, output)
 }

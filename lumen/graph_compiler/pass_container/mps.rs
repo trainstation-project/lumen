@@ -6,7 +6,6 @@ use super::{Pass, Passes};
 use crate::graph_compiler::CompilerConfig;
 use crate::graph_compiler::device::{DeviceModule, Mps};
 use crate::graph_compiler::passes::alone::Alone;
-use crate::graph_compiler::passes::apple_neural_engine::NeuralEngine;
 use crate::graph_compiler::passes::attention::{FlashAttention, FlashAttentionBackward};
 use crate::graph_compiler::passes::chunked_cross_entropy::ChunkedCrossEntropy;
 use crate::graph_compiler::passes::cse::Cse;
@@ -15,9 +14,11 @@ use crate::graph_compiler::passes::dot::{
     canonicalize::CanonicalizeDots, split_k::SplitK, strength::DotStrength,
 };
 use crate::graph_compiler::passes::fusion::Fusion;
+use crate::graph_compiler::passes::horizontal::HorizontalFusion;
 use crate::graph_compiler::passes::linear_cross_entropy::LinearCrossEntropy;
 use crate::graph_compiler::passes::linear_reordering::LinearReordering;
 use crate::graph_compiler::passes::merge_dots::{MergeDots, MergeDotsBackward, Target};
+use crate::graph_compiler::passes::neural_engine::NeuralEngine;
 use crate::graph_compiler::passes::place_concats::{Concats, PlaceConcats};
 use crate::graph_compiler::passes::place_views::PlaceViews;
 use crate::graph_compiler::passes::preserve_precision::PreservePrecision;
@@ -95,7 +96,7 @@ impl Passes for Mps {
         passes.push(Box::new(CanonicalizeDots::of::<Self>()));
 
         if fuse {
-            passes.push(Box::new(Updates { least: 2, most: 29 }));
+            passes.push(Box::new(Updates::of::<Self>()));
         }
 
         if fuse && config.normalization_diamonds {
@@ -110,6 +111,10 @@ impl Passes for Mps {
         passes.push(Box::new(PlaceViews::of::<Self>()));
         passes.push(Box::new(Alone));
         passes.push(Box::new(Concats));
+
+        if fuse && config.horizontal_fusion {
+            passes.push(Box::new(HorizontalFusion::of::<Self>()));
+        }
 
         passes
     }

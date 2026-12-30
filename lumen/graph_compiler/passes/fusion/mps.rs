@@ -5,7 +5,6 @@ use crate::codegen::fusion::mps::fusible;
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::CompilerConfig;
 use crate::graph_compiler::device::{DeviceModule, Mps};
-use crate::graph_compiler::elementwise;
 use crate::graph_compiler::passes::diamonds::Row;
 use crate::graph_compiler::passes::fusion::{self as shared, Backend};
 
@@ -54,8 +53,8 @@ pub(crate) fn fuse(
     shared::fuse(graph, rows, scalars, &backend(config), kernel)
 }
 
-/// MPS's fusion (the `fusion` pass): the shared fusion with Metal's limits, then horizontal fusion
-/// within this pass, with `horizontal_fusion`. MPS fuses only with `fuse`.
+/// MPS's fusion (the `fusion` pass): the shared fusion with Metal's limits. MPS fuses only with `fuse`;
+/// it merges kernels in the `horizontal_fusion` pass, as the other backends do.
 impl super::Fuses for Mps {
     /// Fuses the graph, repeating until every by-value scalar is read only by fusions.
     fn fuse(m: &mut DeviceModule<'_, Mps>) -> Result<(), String> {
@@ -67,22 +66,6 @@ impl super::Fuses for Mps {
 
             let vars: Vec<Var> = m.scalars.iter().map(|&i| m.graph.inputs()[i]).collect();
             let fused = fuse(&m.graph, &m.rows, &vars, config, &mut kernel);
-
-            let fused = match config.horizontal_fusion {
-                true => {
-                    let vars: Vec<Var> = m.scalars.iter().map(|&i| fused.inputs()[i]).collect();
-
-                    let mut target = crate::graph_compiler::passes::horizontal::Kernels {
-                        candidate: horizontal_candidate,
-                        grouping: crate::graph_compiler::passes::horizontal::Grouping::Tiling,
-                        buffers: HORIZONTAL_BUFFERS,
-                        kernel: &mut kernel,
-                    };
-
-                    crate::graph_compiler::passes::horizontal::fuse(&fused, &vars, &mut target)
-                }
-                false => fused,
-            };
 
             let unfused = |&i: &usize| {
                 let v = fused.inputs()[i];
@@ -104,32 +87,5 @@ impl super::Fuses for Mps {
         m.graph = graph;
         m.rows.clear();
         Ok(())
-    }
-}
-
-/// Most buffers one horizontally fused kernel may bind.
-const HORIZONTAL_BUFFERS: usize = 30;
-
-/// Whether horizontal fusion may merge `node`: an elementwise node the fusion can fuse, or a fusion without
-/// reductions, attention, GEMMs or updates.
-fn horizontal_candidate(graph: &Graph, node: &Node) -> bool {
-    use crate::graph_compiler::passes::attention;
-
-    match &node.primitive {
-        Primitive::Fusion { name, .. } if name == crate::graph::UPDATES => false,
-        Primitive::Fusion { body, .. } => {
-            let reduces = body.nodes().iter().any(|n| {
-                matches!(
-                    n.primitive,
-                    Primitive::ReduceSum { .. } | Primitive::ReduceMax { .. }
-                )
-            });
-
-            !reduces
-                && attention::of_body(body).is_none()
-                && attention::backward_of_body(body).is_none()
-                && crate::codegen::kinds::gemm_dot(body).is_none()
-        }
-        p => elementwise(p) && fusible(graph, node),
     }
 }

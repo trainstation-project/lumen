@@ -1,6 +1,4 @@
 pub(crate) mod alone;
-#[cfg(lumen_mps_linked)]
-pub(crate) mod apple_neural_engine;
 #[cfg_attr(not(lumen_mps_linked), allow(dead_code))]
 pub(crate) mod attention;
 #[cfg_attr(not(lumen_mps_linked), allow(dead_code))]
@@ -19,6 +17,7 @@ pub(crate) mod linear_cross_entropy;
 pub(crate) mod linear_reordering;
 pub(crate) mod merge_dots;
 pub(crate) mod multi_output;
+pub(crate) mod neural_engine;
 pub(crate) mod place_concats;
 pub(crate) mod place_views;
 pub(crate) mod preserve_precision;

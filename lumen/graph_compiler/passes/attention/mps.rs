@@ -5,11 +5,6 @@ use crate::codegen::devices::mps::{Kernel as Request, request};
 use crate::graph_compiler::device::DeviceModule;
 
 impl super::Attentions for DeviceModule<'_, Mps> {
-    /// Whether attention may absorb elementwise epilogues.
-    fn contraction_epilogues(&self) -> bool {
-        self.options.config.contraction_epilogues
-    }
-
     /// Graph values of the by-value scalar inputs.
     fn scalars(&self) -> Vec<crate::graph::Var> {
         self.scalars

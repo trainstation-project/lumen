@@ -27,6 +27,8 @@
 //! range of the grid, so one launch can cover several sizes. The MPS, Triton and CUDA elementwise codegen,
 //! `codegen::devices::triton` and the MPS kernel runtime read it.
 
+#[cfg(lumen_mps_linked)]
+pub(crate) mod mps;
 mod tpu;
 mod triton;
 
@@ -568,17 +570,24 @@ pub(crate) trait HorizontallyFuses {
     const GROUPING: crate::graph_compiler::passes::horizontal::Grouping;
     /// Most buffers one merged kernel binds.
     const BUFFERS: usize;
+    /// Whether its kernels take by-value scalars, which the merged kernel then takes as constants.
+    const SCALARS: bool = false;
     /// Whether `node` of `graph` may be merged.
     fn candidate(graph: &crate::graph::Graph, node: &crate::graph::Node) -> bool;
+    /// Names the merged kernel of `body`, requesting one when the backend names kernels by request.
+    fn kernel(_body: &Graph, _by_value: &[bool]) -> String {
+        "elementwise".to_owned()
+    }
 }
 
 /// Compiler pass merging a backend's small independent `candidate` kernels as `Kernels` does, each merged
-/// kernel named `name` (its source generated later, per step).
+/// kernel named by `kernel` (its source generated later, per step).
 pub(crate) struct HorizontalFusion {
     pub candidate: fn(&Graph, &Node) -> bool,
     pub grouping: Grouping,
     pub buffers: usize,
-    pub name: &'static str,
+    pub kernel: fn(&Graph, &[bool]) -> String,
+    pub scalars: bool,
 }
 
 impl HorizontalFusion {
@@ -588,7 +597,8 @@ impl HorizontalFusion {
             candidate: D::candidate,
             grouping: D::GROUPING,
             buffers: D::BUFFERS,
-            name: "elementwise",
+            kernel: D::kernel,
+            scalars: D::SCALARS,
         }
     }
 }
@@ -601,17 +611,25 @@ impl<D: HorizontallyFuses> CompilerPass<DeviceModule<'_, D>> for HorizontalFusio
 
     /// Replaces each group of candidates with one multi-output fusion.
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
-        let name = self.name;
+        // Dead nodes are dropped first: a dead member would be an output of its group no step writes.
+        let graph = m.graph().prune().0;
+
+        // A merged kernel takes the backend's by-value scalars as constants rather than binding them.
+        let scalars: Vec<Var> = match self.scalars {
+            true => m.scalars.iter().map(|&i| graph.inputs()[i]).collect(),
+            false => Vec::new(),
+        };
+
+        let request = self.kernel;
 
         let mut target = Kernels {
             candidate: self.candidate,
             grouping: self.grouping,
             buffers: self.buffers,
-            kernel: &mut |_, _| name.to_owned(),
+            kernel: &mut |body, by_value| request(body, by_value),
         };
 
-        // Dead nodes are dropped first: a dead member would be an output of its group no step writes.
-        *m.graph_mut() = fuse(&m.graph().prune().0, &[], &mut target);
+        *m.graph_mut() = fuse(&graph, &scalars, &mut target);
         Ok(())
     }
 }

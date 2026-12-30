@@ -29,13 +29,7 @@ pub(crate) const ROW_PARTIALS: Partials = Partials {
     fewest_groups: 16,
 };
 
-/// Rows and row length of the first row reduction's operand.
-pub(crate) fn row_shape(body: &Graph) -> (usize, usize) {
-    let reductions = row_reductions(body);
-    let x = body.type_of(reductions.first().expect("a row reduction").inputs[0]);
-    let n = x.shape.last().copied().unwrap_or(1).max(1);
-    (x.numel() / n, n)
-}
+pub(crate) use crate::codegen::row::wide::row_shape;
 
 /// Whether `v`, or an elementwise op or reshape of it of `rows` elements, is broadcast along the
 /// last axis.

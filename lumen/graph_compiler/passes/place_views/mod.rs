@@ -1,5 +1,5 @@
 //! Slices read only by GEMMs, turned into strided views of their operand (`Slice { view: true }`) instead of copies,
-//! when the GEMM kernel can read the operand at the parent's strides. It runs after `fusion` and `wide_rows` and before
+//! when the GEMM kernel can read the operand at the parent's strides. It runs after `fusion` and before
 //! `alone`, so the lone layout ops `alone` turns into elementwise fusions no longer include these slices.
 //!
 //! Devices: it runs on each device implementing `StridedOperands` (its GEMM's rule for the operand layouts it reads in

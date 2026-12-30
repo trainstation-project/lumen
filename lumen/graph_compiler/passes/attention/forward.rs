@@ -32,8 +32,8 @@
 //!
 //! - MPS - epilogues when `contraction_epilogues` is on; by-value scalars from the module; kernel
 //!   names requested as `Kernel::Attention`; runtime causal offsets allowed.
-//! - Triton - epilogues always on, reading any leaf; by-value scalars from `Options::scalars`; kernel
-//!   name `flash_attention`; runtime offsets allowed (decode).
+//! - Triton - epilogues when `contraction_epilogues` is on, reading any leaf; by-value scalars from
+//!   `Options::scalars`; kernel name `flash_attention`; runtime offsets allowed (decode).
 //! - CUDA - no epilogues, no by-value scalars, static causal diagonal only, and only the attentions
 //!   `codegen::attention::cuda::supports` accepts. The rest stay unfused.
 //! - TPU - epilogues when `contraction_epilogues` is on, reading only scalar leaves, through reshapes
@@ -773,8 +773,10 @@ impl<'a> Matcher<'a> {
 
 /// A module whose backend can generate flash-attention kernels.
 pub(crate) trait Attentions: Module {
-    /// Whether elementwise epilogues may be fused into the attention.
-    fn contraction_epilogues(&self) -> bool;
+    fn contraction_epilogues(&self) -> bool {
+        self.config().contraction_epilogues
+    }
+
     /// Which epilogues the backend accepts: by default any leaf, without reshapes.
     fn epilogues(&self) -> Epilogues {
         Epilogues {
@@ -797,17 +799,13 @@ pub(crate) trait Attentions: Module {
     }
 }
 
-/// Compiler pass running [`fuse`].
 pub(crate) struct FlashAttention;
 
 impl<M: Attentions> CompilerPass<M> for FlashAttention {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "flash_attention"
     }
 
-    /// Replaces each forward attention in the module's graph with a flash-attention fusion, dropping what no output
-    /// reads (the attention's own layout of an output whose epilogue took it, unread in inference).
     fn apply(&mut self, m: &mut M) -> Result<(), String> {
         let epilogues = m.contraction_epilogues().then(|| m.epilogues());
         let (graph, scalars) = (m.graph().clone(), m.scalars());

@@ -15,6 +15,5 @@ Running passes, and each device's list of them.
 ## Invariants
 
 - Every device keeps the passes it shares in the order of `passes/README.md`; Triton makes MPS's choices
-  (its list is MPS's minus the Neural Engine, `canonicalize_dots` and `concats`, plus `wide_rows` and
-  `horizontal_fusion`).
+  (its list is MPS's minus the Neural Engine and `concats`, plus `horizontal_fusion`).
 - `graph_compiler/tests` checks each device's default list (`devices_run_the_passes_they_list`).

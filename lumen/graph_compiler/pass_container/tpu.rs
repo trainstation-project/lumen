@@ -36,10 +36,6 @@ impl Passes for Tpu {
             lanes: crate::device::tpu::layout::lanes(),
             columns: 1,
         };
-        let updates = Updates {
-            least: 1,
-            most: usize::MAX,
-        };
 
         let mut passes: Vec<Pass<DeviceModule<'a, Tpu>>> = Vec::new();
 
@@ -82,7 +78,7 @@ impl Passes for Tpu {
             }));
         }
 
-        passes.push(Box::new(updates));
+        passes.push(Box::new(Updates::of::<Self>()));
         passes.push(Box::new(FuseDots));
         passes.push(Box::new(PlaceConcats));
         passes.push(Box::new(Fusion));

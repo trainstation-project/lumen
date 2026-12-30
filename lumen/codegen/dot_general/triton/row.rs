@@ -1,12 +1,11 @@
 //! Triton GEMMs fused with the row reductions reading their product: the epilogue of a tile holding whole
 //! rows, and the column partials of wider rows.
 
-use std::collections::HashMap;
 use std::fmt::Write;
 
 use indoc::formatdoc;
 
-use super::ROW_TILE;
+use super::{PARTIAL_WIDTH, ROW_TILE};
 use crate::DType;
 use crate::codegen::devices::triton::*;
 use crate::codegen::emitter::Emit;
@@ -122,18 +121,15 @@ pub(crate) fn row_epilogue(
     )
 }
 
-/// Whether a `dot_row` fusion's `body` runs as one Triton GEMM with a row epilogue: its one unbatched
-/// float matmul, reading the body's inputs, makes the rows its row reductions run over (no column
-/// partials), rows of at most `ROW_TILE`, each product element read only at its own index.
-pub(crate) fn dot_row_fits(body: &Graph) -> bool {
-    let Some(dot) = gemm_dot(body) else {
-        return false;
-    };
+/// The GEMM feeding a row fusion's rows: one unbatched float matmul over the body's inputs whose
+/// product is the rows, whatever their width.
+fn gemm_fed_row(body: &Graph) -> Option<&Node> {
+    let dot = gemm_dot(body)?;
 
     let float = |v: Var| matches!(body.type_of(v).dtype, DType::F16 | DType::BF16 | DType::F32);
 
     let Primitive::DotGeneral { lhs_batch, .. } = &dot.primitive else {
-        return false;
+        return None;
     };
 
     let dots = body
@@ -145,7 +141,7 @@ pub(crate) fn dot_row_fits(body: &Graph) -> bool {
     let rows = rows_type(body);
 
     // As MPS's `row_dot`: one unbatched float matmul over the body's inputs whose product is the rows.
-    dots == 1
+    let fed = dots == 1
         && lhs_batch.is_empty()
         && !row_reductions(body).is_empty()
         && row_partials(body).is_empty()
@@ -155,17 +151,38 @@ pub(crate) fn dot_row_fits(body: &Graph) -> bool {
             .inputs
             .iter()
             .all(|v| body.inputs().contains(v) && float(*v))
-        && float(dot.output)
-        && width(body) <= ROW_TILE
-        && row_fits(body)
-        && at_own_index(body, dot.output)
+        && float(dot.output);
+
+    fed.then_some(dot)
+}
+
+/// The single unbatched float matmul in a body whose row reductions can run over its output rows,
+/// either in one tile (`<= ROW_TILE`) or split into a partials pass and a combine (`> ROW_TILE`).
+pub(crate) fn row_dot(body: &Graph) -> Option<&Node> {
+    let dot = gemm_fed_row(body)?;
+
+    let fits = match width(body) <= ROW_TILE {
+        true => row_fits(body) && at_own_index(body, dot.output, true),
+        false => {
+            tile_reductions(body).is_some()
+                && row_fits(body)
+                && at_own_index(body, dot.output, false)
+        }
+    };
+
+    fits.then_some(dot)
+}
+
+/// Whether one tile of a GEMM-fed row holds its rows whole, so the row runs in the GEMM's epilogue.
+pub(crate) fn dot_row_fits(body: &Graph) -> bool {
+    row_dot(body).is_some() && width(body) <= ROW_TILE
 }
 
 /// Whether every value of `body` computed from `product` is read at its own element (elementwise ops),
-/// reduced along its rows, or flattened and picked once a row by a gather (a cross entropy's label
-/// logit, from the row the tile holds): the epilogue sees each product element once, in its tile, so
-/// any other layout op reading it cannot run there.
-fn at_own_index(body: &Graph, product: Var) -> bool {
+/// reduced along its rows, or (when `gather` is true, in a single-tile whole-row epilogue) flattened and
+/// picked once a row by a gather: the epilogue sees each product element once, in its tile, so any
+/// other layout op reading it cannot run there.
+fn at_own_index(body: &Graph, product: Var, gather: bool) -> bool {
     let rows = row_count(body);
     let mut derived = vec![false; body.types.len()];
     // The rows flattened, readable only as a gather's operand picking one element a row.
@@ -193,7 +210,9 @@ fn at_own_index(body: &Graph, product: Var) -> bool {
 
         match &node.primitive {
             Primitive::ReduceSum { .. } | Primitive::ReduceMax { .. } => {}
-            Primitive::Reshape { new_sizes } if new_sizes.len() == 1 => flat[node.output] = true,
+            Primitive::Reshape { new_sizes } if gather && new_sizes.len() == 1 => {
+                flat[node.output] = true
+            }
             p if elementwise(p) => derived[node.output] = true,
             _ => return false,
         }
@@ -202,10 +221,10 @@ fn at_own_index(body: &Graph, product: Var) -> bool {
     true
 }
 
-/// Generates the GEMM epilogue of a `dot_partials` fusion: the tile, any multiple of `tile` columns wide,
-/// writes the value the row reads, its first output; each reduction output over `tile`-column blocks of
-/// the rows, as the partial of each block it covers; and the GEMM's other outputs, element by element.
-#[allow(clippy::too_many_arguments)]
+/// Generates the GEMM epilogue of a wide `dot_row` fusion's first pass (partials): computes each
+/// leading tile reduction's partials over `PARTIAL_WIDTH`-column blocks (`tiles{k}`), writes outputs
+/// that read no row reduction ([`early_outputs`]), and writes the dot's value (`dotv`) or a cheaper
+/// cut value (`cutv`) to scratch when [`cut`] picks it.
 pub(crate) fn partials_epilogue(
     body: &Graph,
     by_value: &[bool],
@@ -213,62 +232,81 @@ pub(crate) fn partials_epilogue(
     inputs: &[(&[usize], &[usize])],
     outputs: &[(&[usize], &[usize])],
     [rows, cols]: [usize; 2],
-    tile: usize,
 ) -> (String, String) {
     let (loads, mut code, pointers) = preamble(body, by_value, dot, inputs, outputs, [rows, cols]);
-    let producer: HashMap<Var, &Node> = body.nodes().iter().map(|n| (n.output, n)).collect();
+    let reductions = row_reductions(body);
+    let tiled = tile_reductions(body).expect("a wide row's tile reductions");
+    let early = early_outputs(body);
+    let cut = cut(body, dot.output);
+    let mut next = inputs.len() + outputs.len() - 1;
+
+    if cut == Cut::Dot {
+        writeln!(code, "    dotv = EXTRA[{next}]").unwrap();
+        next += 1;
+    }
+
+    for &k in &tiled {
+        writeln!(code, "    tiles{k} = EXTRA[{next}]").unwrap();
+        next += 1;
+    }
+
+    if matches!(cut, Cut::Scratch(_)) {
+        writeln!(code, "    cutv = EXTRA[{next}]").unwrap();
+    }
+
     let mut emitter = Emitter::new(body, by_value);
+    emitter.mask = "mask".into();
 
     emitter
         .values
         .insert((dot.output, "j".into()), "product".into());
 
-    let value = emitter.value(body.outputs()[0], "j".into());
-    let (shape, strides) = outputs[0];
+    if cut == Cut::Dot {
+        writeln!(emitter.lines, "    tl.store(dotv + j, product, mask=mask)").unwrap();
+    }
+
+    for k in early {
+        let value = emitter.value(body.outputs()[k], "j".into());
+        let (shape, strides) = outputs[k];
+
+        writeln!(
+            emitter.lines,
+            "    tl.store({} + {}, {value}, mask=mask)",
+            pointers[k],
+            stored_at("j", shape, strides)
+        )
+        .unwrap();
+    }
+
+    if let Cut::Scratch(u) = cut {
+        let value = emitter.value(u, "j".into());
+        writeln!(emitter.lines, "    tl.store(cutv + j, {value}, mask=mask)").unwrap();
+    }
+
+    let tile = PARTIAL_WIDTH;
+    let tiles = cols.div_ceil(tile);
 
     writeln!(
         emitter.lines,
-        "    tl.store(ptr + {}, {value}, mask=mask)\n    blocks = tl.min(n, 1)[:, None] // {tile} + tl.arange(0, value.shape[1] // {tile})[None, :]",
-        stored_at("j", shape, strides)
+        "    blocks = tl.min(n, 1)[:, None] // {tile} + tl.arange(0, value.shape[1] // {tile})[None, :]"
     )
     .unwrap();
 
     let mut combines = String::new();
 
-    for (k, &v) in body.outputs().iter().enumerate().skip(1) {
-        let reduction = producer[&v];
-
-        // The GEMM's other outputs, past the partials, are stored at each element's own index.
-        if !matches!(
-            reduction.primitive,
-            Primitive::ReduceSum { .. } | Primitive::ReduceMax { .. }
-        ) {
-            let value = emitter.value(v, "j".into());
-            let (shape, strides) = outputs[k];
-
-            writeln!(
-                emitter.lines,
-                "    tl.store({} + {}, {value}, mask=mask)",
-                pointers[k],
-                stored_at("j", shape, strides)
-            )
-            .unwrap();
-
-            continue;
-        }
-
-        let blocks = producer[&reduction.inputs[0]];
+    for &k in &tiled {
+        let reduction = reductions[k];
         let a = body.type_of(reduction.output).dtype;
         let acc = triton_type(a).expect("a Triton dtype");
         let sum = matches!(reduction.primitive, Primitive::ReduceSum { .. });
-        let x = emitter.value(blocks.inputs[0], "j".into());
+        let x = emitter.value(reduction.inputs[0], "j".into());
 
-        let x = match body.type_of(blocks.inputs[0]).dtype == a {
+        let x = match body.type_of(reduction.inputs[0]).dtype == a {
             true => x,
             false => format!("{x}.to({acc})"),
         };
 
-        // The tile's columns split into `tile`-wide blocks, each reduced to its partial.
+        // The tile's columns split into `PARTIAL_WIDTH`-wide blocks, each reduced to its partial.
         let masked = emitter.local(format!(
             "tl.reshape(tl.where(mask, {x}, tl.full([], {}, {acc})), (value.shape[0], value.shape[1] // {tile}, {tile}))",
             identity(reduction, a)
@@ -281,15 +319,10 @@ pub(crate) fn partials_epilogue(
         }
 
         let partial = emitter.local(call);
-        let (shape, strides) = outputs[k];
-        let tiles = cols / tile;
-        let index = format!("m * {tiles} + blocks");
 
         writeln!(
             emitter.lines,
-            "    tl.store({} + {}, {partial}, mask=row_mask & (blocks < {tiles}))",
-            pointers[k],
-            stored_at(&index, shape, strides)
+            "    tl.store(tiles{k} + m * {tiles} + blocks, {partial}, mask=row_mask & (blocks < {tiles}))"
         )
         .unwrap();
     }
@@ -305,4 +338,48 @@ pub(crate) fn partials_epilogue(
             {code}"
         ),
     )
+}
+
+/// Triton reduces a row wider than `ROW_TILE` over `PARTIAL_WIDTH`-column blocks (which divide every
+/// candidate GEMM tile width).
+impl crate::codegen::row::wide::WideTiles for Triton {
+    const ROW_TILE: usize = ROW_TILE;
+    const PARTIAL_TILE: usize = PARTIAL_WIDTH;
+
+    /// What `tl.reduce` takes across a block.
+    fn reducible(dtype: DType) -> bool {
+        matches!(dtype, DType::F32 | DType::F16 | DType::BF16 | DType::I32)
+    }
+
+    /// [`row_dot`].
+    fn row_dot(body: &Graph) -> Option<&Node> {
+        row_dot(body)
+    }
+}
+
+pub(crate) use crate::codegen::row::wide::{Cut, TilePasses, TileScratch};
+
+/// [`crate::codegen::row::wide::tile_reductions`] for Triton.
+pub(crate) fn tile_reductions(body: &Graph) -> Option<Vec<usize>> {
+    crate::codegen::row::wide::tile_reductions::<Triton>(body)
+}
+
+/// [`crate::codegen::row::wide::early_outputs`] for Triton.
+pub(crate) fn early_outputs(body: &Graph) -> Vec<usize> {
+    crate::codegen::row::wide::early_outputs(body)
+}
+
+/// [`crate::codegen::row::wide::cut`] for Triton.
+pub(crate) fn cut(body: &Graph, dot: Var) -> Cut {
+    crate::codegen::row::wide::cut::<Triton>(body, dot)
+}
+
+/// [`crate::codegen::row::wide::tile_scratch`] for Triton.
+pub(crate) fn tile_scratch(body: &Graph) -> Option<TileScratch> {
+    crate::codegen::row::wide::tile_scratch::<Triton>(body)
+}
+
+/// [`crate::codegen::row::wide::tile_passes`] for Triton.
+pub(crate) fn tile_passes(body: &Graph) -> Option<TilePasses> {
+    crate::codegen::row::wide::tile_passes::<Triton>(body)
 }

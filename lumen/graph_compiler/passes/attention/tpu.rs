@@ -5,11 +5,6 @@ use crate::graph_compiler::device::DeviceModule;
 
 /// Flash-attention matching for TPU: scalar epilogue leaves, no extra scalars, runtime offsets for decode.
 impl super::Attentions for DeviceModule<'_, Tpu> {
-    /// Whether attention may absorb elementwise epilogues.
-    fn contraction_epilogues(&self) -> bool {
-        self.options.config.contraction_epilogues
-    }
-
     /// Epilogues reading only scalar leaves, through reshapes but not transposes.
     fn epilogues(&self) -> super::Epilogues {
         super::Epilogues {

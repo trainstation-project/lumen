@@ -400,6 +400,10 @@ impl<'a> Emitter<'a> {
             return expr;
         }
 
+        if let Some(v) = constant_index(&expr) {
+            return v.to_string();
+        }
+
         if let Some(name) = self.indices.get(&expr) {
             return name.clone();
         }
@@ -551,7 +555,10 @@ impl<'a> Emit<'a> for Emitter<'a> {
                         format!("tl.full([], in{k}, tl.int64).to(tl.float64, bitcast=True)")
                     }
                     (true, _) => format!("tl.full([], in{k}, {t})"),
-                    (false, "0") => format!("LOAD{k}(in{k}, 0, None)"),
+                    // A constant position loads one element, which the block mask cannot shape.
+                    (false, _) if idx.bytes().all(|b| b.is_ascii_digit()) => {
+                        format!("LOAD{k}(in{k}, {idx}, None)")
+                    }
                     (false, _) => format!("LOAD{k}(in{k}, {idx}, {})", self.mask),
                 }
             }
@@ -788,5 +795,81 @@ fn unsigned(bits: usize) -> &'static str {
         16 => "tl.uint16",
         32 => "tl.uint32",
         _ => "tl.uint64",
+    }
+}
+
+/// Value of a generated index expression built from integer literals alone (`0 + 0`, `(0 // 1) % 1`), so
+/// that a constant position is emitted as a literal rather than a local; `None` if it names anything.
+fn constant_index(expr: &str) -> Option<i64> {
+    let c: Vec<char> = expr.chars().filter(|c| !c.is_whitespace()).collect();
+
+    if c.is_empty()
+        || !c
+            .iter()
+            .all(|c| c.is_ascii_digit() || "+-*/%()".contains(*c))
+    {
+        return None;
+    }
+
+    let mut at = 0;
+    let v = sum(&c, &mut at)?;
+    (at == c.len()).then_some(v)
+}
+
+/// Sums and differences of [`product`]s.
+fn sum(c: &[char], at: &mut usize) -> Option<i64> {
+    let mut v = product(c, at)?;
+
+    while let Some(&op @ ('+' | '-')) = c.get(*at) {
+        *at += 1;
+        let r = product(c, at)?;
+        v = if op == '+' { v + r } else { v - r };
+    }
+
+    Some(v)
+}
+
+/// Products, floor divisions and remainders of [`atom`]s, as Python evaluates them.
+fn product(c: &[char], at: &mut usize) -> Option<i64> {
+    let mut v = atom(c, at)?;
+
+    loop {
+        let (op, len) = match (c.get(*at), c.get(*at + 1)) {
+            (Some('/'), Some('/')) => ('/', 2),
+            (Some(&op @ ('*' | '%')), _) => (op, 1),
+            _ => return Some(v),
+        };
+
+        *at += len;
+        let r = atom(c, at)?;
+
+        v = match op {
+            '*' => v * r,
+            '/' => v.checked_div_euclid(r)?,
+            _ => v.checked_rem_euclid(r)?,
+        };
+    }
+}
+
+/// A literal, a parenthesised [`sum`], or either negated.
+fn atom(c: &[char], at: &mut usize) -> Option<i64> {
+    match c.get(*at) {
+        Some('-') => {
+            *at += 1;
+            Some(-atom(c, at)?)
+        }
+        Some('(') => {
+            *at += 1;
+            let v = sum(c, at)?;
+            (c.get(*at) == Some(&')')).then(|| *at += 1)?;
+            Some(v)
+        }
+        _ => {
+            let start = *at;
+            while c.get(*at).is_some_and(char::is_ascii_digit) {
+                *at += 1;
+            }
+            c[start..*at].iter().collect::<String>().parse().ok()
+        }
     }
 }

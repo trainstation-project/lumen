@@ -6,15 +6,15 @@ use crate::graph_compiler::passes::attention::{FlashAttention, FlashAttentionBac
 use crate::graph_compiler::passes::chunked_cross_entropy::ChunkedCrossEntropy;
 use crate::graph_compiler::passes::cse::Cse;
 use crate::graph_compiler::passes::diamonds::Diamonds;
-use crate::graph_compiler::passes::dot::{
-    split_k::SplitK, strength::DotStrength, wide_rows::WideRows,
-};
+use crate::graph_compiler::passes::dot::canonicalize::CanonicalizeDots;
+use crate::graph_compiler::passes::dot::{split_k::SplitK, strength::DotStrength};
 use crate::graph_compiler::passes::fusion::Fusion;
 use crate::graph_compiler::passes::horizontal::HorizontalFusion;
 use crate::graph_compiler::passes::linear_cross_entropy::LinearCrossEntropy;
 use crate::graph_compiler::passes::linear_reordering::LinearReordering;
 use crate::graph_compiler::passes::merge_dots::{MergeDots, MergeDotsBackward, Target};
-use crate::graph_compiler::passes::place_concats::PlaceConcats;
+use crate::graph_compiler::passes::neural_engine::NeuralEngine;
+use crate::graph_compiler::passes::place_concats::{Concats, PlaceConcats};
 use crate::graph_compiler::passes::place_views::PlaceViews;
 use crate::graph_compiler::passes::preserve_precision::PreservePrecision;
 use crate::graph_compiler::passes::simplify::Simplify;
@@ -35,10 +35,6 @@ impl Passes for Triton {
             columns: 8,
         };
         let row_tile = crate::codegen::dot_general::triton::ROW_TILE;
-        let updates = Updates {
-            least: 2,
-            most: usize::MAX,
-        };
 
         let mut passes: Vec<Pass<DeviceModule<'a, Triton>>> = Vec::new();
 
@@ -55,8 +51,11 @@ impl Passes for Triton {
             passes.push(Box::new(ChunkedCrossEntropy));
         }
 
-        if fuse && config.merge_dots {
+        if fuse && config.contraction_epilogues && config.merge_dots {
             passes.push(Box::new(MergeDotsBackward));
+        }
+
+        if fuse && config.merge_dots {
             passes.push(Box::new(MergeDots { target }));
         }
 
@@ -73,6 +72,10 @@ impl Passes for Triton {
         passes.push(Box::new(SwapPairs));
         passes.push(Box::new(DotStrength));
 
+        if config.neural_engine {
+            passes.push(Box::new(NeuralEngine));
+        }
+
         if config.linear_reordering {
             passes.push(Box::new(LinearReordering {
                 tile: Some(row_tile),
@@ -83,8 +86,10 @@ impl Passes for Triton {
             passes.push(Box::new(SplitK));
         }
 
+        passes.push(Box::new(CanonicalizeDots::of::<Self>()));
+
         if fuse {
-            passes.push(Box::new(updates));
+            passes.push(Box::new(Updates::of::<Self>()));
         }
 
         if fuse && config.normalization_diamonds {
@@ -96,12 +101,9 @@ impl Passes for Triton {
             passes.push(Box::new(Fusion));
         }
 
-        if fuse && config.normalization_diamonds && config.linear_reordering {
-            passes.push(Box::new(WideRows));
-        }
-
         passes.push(Box::new(PlaceViews::of::<Self>()));
         passes.push(Box::new(Alone));
+        passes.push(Box::new(Concats));
 
         if fuse && config.horizontal_fusion {
             passes.push(Box::new(HorizontalFusion::of::<Self>()));

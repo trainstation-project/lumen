@@ -4,6 +4,7 @@
 pub(crate) mod mps;
 pub(crate) mod tpu;
 pub(crate) mod triton;
+pub(crate) mod wide;
 
 use crate::graph::Graph;
 

@@ -251,9 +251,10 @@ def test_rms_norm_backward_recomputes_its_normalized_input(device):
 def test_wide_rms_norm_of_a_residual_kept_in_float32_fuses(device):
     """A projection plus a residual kept in float32, its bfloat16 rounding
     RMS-normalized over rows too wide for one GEMM tile, with
-    ``linear_reordering`` on (wide rows fuse only with it): on CUDA the GEMM
-    writes both values and the norm's partials (``dot_partials``), as it
-    writes a single one; the values the CPU's."""
+    ``linear_reordering`` on (wide rows fuse only with it): on CUDA, as on
+    MPS, the GEMM and norm fuse into one step with workspace scratch (its
+    partials pass writes the residual and the norm's partials, and its
+    combine reads them back); the values the CPU's."""
     m, d = 64, 1024
     x, w, r, g = rand(m, d), rand(d, d, seed=1) / 32, rand(m, d, seed=2), rand(d, seed=3)
 
@@ -269,8 +270,8 @@ def test_wide_rms_norm_of_a_residual_kept_in_float32_fuses(device):
         pytest.skip(str(e))
     with lumen.config.compiler.patch(linear_reordering=True):
         if device == "cuda":
-            labels = [s["label"] for s in lumen.graph_compiler.Plan(lumen.make_graph(block)(*args), device).steps()]
-            assert any(label.endswith("partials") for label in labels), labels
+            steps = lumen.graph_compiler.Plan(lumen.make_graph(block)(*args), device).steps()
+            assert any(s["scratch"] is not None for s in steps), [(s["label"], s["scratch"]) for s in steps]
         got = lumen.compile(block)(*args)
     want = lumen.compile(block, device="cpu")(*(lumen.from_numpy(a) for a in (x, w, r, g)))
     for a, b in zip(got, want):
