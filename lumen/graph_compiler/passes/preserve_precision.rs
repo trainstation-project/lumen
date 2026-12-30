@@ -1,9 +1,3 @@
-//! Pass dropping a value's round trip through another float dtype (`cast(cast(x, b), a)`, `x` of dtype
-//! `a`) where the forward reads it (`preserve_precision`): forward readers read `x` itself, unrounded.
-//! A gradient's reader (a node autograd's backward pass traced, reading an activation saved for it) keeps
-//! the narrower dtype: the round trip when `b` is narrower (the activation saved in `b`), `x` when `a`
-//! is. Off by default: the forward then computes more precisely than the traced program.
-
 use crate::graph::{Graph, Primitive, Var};
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
@@ -42,17 +36,13 @@ fn round_trips(graph: &Graph) -> Vec<Option<(Var, bool)>> {
     trips
 }
 
-/// Compiler pass running [`preserve_precision`].
 pub(crate) struct PreservePrecision;
 
 impl<M: Module> CompilerPass<M> for PreservePrecision {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "preserve_precision"
     }
 
-    /// `graph` with each round trip through another float dtype dropped where the forward reads it (and
-    /// where a gradient reads it, unless the trip is through a narrower dtype, which the gradient keeps).
     fn apply(&mut self, m: &mut M) -> Result<(), String> {
         let graph = m.graph();
 
@@ -89,7 +79,6 @@ impl<M: Module> CompilerPass<M> for PreservePrecision {
                 .expect("well typed");
         }
 
-        // The program's outputs are the forward's.
         let outputs: Vec<Var> = graph
             .outputs()
             .iter()

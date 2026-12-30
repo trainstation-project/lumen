@@ -1,23 +1,3 @@
-//! Fuses chains of constant-offset `dynamic_update_slice`s into one in-place `updates` fusion (`graph::UPDATES`),
-//! each update written into the previous one's result: one kernel writing every update into the operand. It runs
-//! after `dot_rows` and before `diamonds`.
-//!
-//! Devices: each device's pass list (`graph_compiler::pass_container`) gives its chain lengths: MPS (2 to 29 updates, Metal
-//! binding 31 buffers, two of them the operand and the output) and Triton (2 or more) under `fuse`, TPU (1 or more)
-//! always. CPU and CUDA don't run it.
-//!
-//! The rewrite:
-//! - An update qualifies when every start index is a scalar `i32` integer fill (a compile-time constant).
-//! - An update extends the chain of the update producing its operand when that operand is read only by it, is no
-//!   graph output, and both updates have the same update type. A chain longer than `most` continues as a new one.
-//! - Each chain of `least` to `most` updates becomes one `updates` fusion at the chain's last node, its inputs the
-//!   operand and each update, the start indices rebuilt as constants inside the body.
-//!
-//! Codegen reads `starts(body)` (each update of an `updates` body with its constant starts, in order) and
-//! `overlaps(x, update, starts)` (each update's starts clamped in bounds and the later updates overlapping it,
-//! whose elements a kernel writing all updates at once skips, so the last write wins as when they run in order).
-//! `fusion::mps` keeps `updates` fusions out of horizontal fusion.
-
 use crate::DType;
 use crate::graph::{Graph, Node, Primitive, UPDATES, Var, intern};
 use crate::graph_compiler::device::DeviceModule;
@@ -173,13 +153,10 @@ impl Updates {
 }
 
 impl<D> CompilerPass<DeviceModule<'_, D>> for Updates {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "dynamic_update_slices"
     }
 
-    /// Replaces each update chain of `least` to `most` updates with one `updates` fusion emitted at the
-    /// chain's last node.
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
         let graph = m.graph();
         let (least, most) = (self.least, self.most);

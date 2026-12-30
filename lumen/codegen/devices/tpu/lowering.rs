@@ -1,6 +1,3 @@
-//! Lowering TPU kernels to Mosaic: each Pallas kernel (or generated program) traced by
-//! `lumen.codegen.devices.tpu.pallas` for a device's memory, once per spec and device.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 

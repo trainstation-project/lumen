@@ -1,6 +1,3 @@
-//! TPU codegen: each planned step's kernel, generated once when the plan compiles and kept in the step's
-//! memo; the runtime lowers it once per device and launches it.
-
 use super::Tpu;
 use super::lowering::{device, lowering};
 use crate::codegen::elementwise::tpu::elementwise;
