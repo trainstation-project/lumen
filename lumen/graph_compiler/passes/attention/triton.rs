@@ -2,10 +2,6 @@ use crate::codegen::devices::triton::Triton;
 use crate::graph_compiler::device::DeviceModule;
 
 impl super::Attentions for DeviceModule<'_, Triton> {
-    fn contraction_epilogues(&self) -> bool {
-        true
-    }
-
     fn scalars(&self) -> Vec<crate::graph::Var> {
         crate::graph_compiler::positions(&self.options.scalars)
             .into_iter()

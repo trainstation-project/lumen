@@ -20,8 +20,8 @@ fn backend(m: &DeviceModule<'_, Triton>) -> Backend {
         max_inputs: usize::MAX,
         max_aux: 4,
         multi_output_fusion: config.multi_output_fusion,
-        reduction_epilogues: true,
-        contraction_epilogues: true,
+        reduction_epilogues: config.reduction_epilogues,
+        contraction_epilogues: config.contraction_epilogues,
         dot_epilogue: |_, _| true,
         expansion: |graph, dot, concat| expansion(graph, dot, concat).is_some(),
         // A matrix-vector product runs on the GEMV kernel, not a row kernel's GEMM.

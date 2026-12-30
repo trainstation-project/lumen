@@ -21,7 +21,7 @@ The code is the same on every device; each device's pass list (`graph_compiler/p
 | Device | Gates | Forward merge | `Target` |
 |---|---|---|---|
 | MPS | `fuse`; backward also `contraction_epilogues` | early | what MPS fusion fuses, views, lanes 1, `ROW_COLUMNS` columns (the GEMM epilogue's row columns) |
-| Triton | `fuse` | early | Triton's `fusible`, views, lanes 1, 8 columns |
+| Triton | `fuse`; backward also `contraction_epilogues` | early | Triton's `fusible`, views, lanes 1, 8 columns |
 | CUDA | `fuse` | early | CUDA's `fusible`, views, lanes 1, 8 columns (16-byte vectors of 16-bit products) |
 | TPU | none | late | everything read in place, no views, `LANES` lanes (whole vector lanes), 1 column |
 

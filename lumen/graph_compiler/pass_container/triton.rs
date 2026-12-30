@@ -53,7 +53,7 @@ impl Passes for Triton {
             passes.push(Box::new(ChunkedCrossEntropy));
         }
 
-        if fuse && config.merge_dots {
+        if fuse && config.contraction_epilogues && config.merge_dots {
             passes.push(Box::new(MergeDotsBackward));
             passes.push(Box::new(MergeDots { target }));
         }

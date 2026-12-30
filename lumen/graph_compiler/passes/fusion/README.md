@@ -66,11 +66,11 @@ yes, MPS and CUDA not).
 
 - MPS: with `fuse`. Elementwise, layout, gather and reduction ops under 2^32 elements, never float64; 29
   input buffers; flags from config; `row_dot` limited to rows of at most `ROW_TILE` unless
-  `linear_reordering` is on. Every fusion is requested as a `Kernel::Fusion`. It also runs horizontal
-  fusion inside this pass when `horizontal_fusion` is on (MPS has no separate horizontal slot), and repeats
-  from scratch until every by-value scalar is read only by fusions.
+  `linear_reordering` is on. Every fusion is requested as a `Kernel::Fusion`. It repeats
+  from scratch until every by-value scalar is read only by fusions; it merges kernels in the
+  `horizontal_fusion` pass, as the other backends do.
 - Triton: with `fuse`. Ops with Triton dtypes (adds `DynamicSlice`), any number of inputs, reduction and
-  contraction epilogues always on, `row_dot` = `dot_row_fits`. Fusions are named by kind (`named`):
+  contraction epilogues from config, `row_dot` = `dot_row_fits`. Fusions are named by kind (`named`):
   `dot_row`, `row`, `dot_general`, `combine` (a split-K combine, `kinds::combine_root`), `reduction`,
   `elementwise` (`codegen::fusion::triton`'s `fusible` and `named`).
 - CUDA: with `fuse`. Elementwise and layout ops (and gathers) with CuTe dtypes only; no reduction epilogues and no rows;
