@@ -30,7 +30,6 @@ pub(crate) trait LayoutCodegen {
     ) -> Result<Self::Code, String>;
 
     /// Code for a reshape of `from` into `to`.
-    #[cfg_attr(not(lumen_tpu_linked), allow(dead_code))]
     fn reshape(from: &TensorType, to: &TensorType) -> Result<Self::Code, String>;
 }
 

@@ -1,31 +1,11 @@
-//! Lowering each `take_along_axis` to a flat `gather`, so no backend needs a kernel of its own for it. It is the second
-//! pass in the list, right after `unsupported`.
-//!
-//! Devices: it runs on the devices whose kernels compute a fused `Gather`: CUDA, MPS and Triton. The CPU interprets
-//! `take_along_axis` and TPU runs it as its own kernel (`codegen::gather::tpu`, reading the operand in its tiles,
-//! which a flat view would move between), so neither runs it.
-//!
-//! The rewrite, for `take_along_axis(x, indices, axis)`:
-//! 1. The index dtype is int64 when the indices are 64-bit (`I64` or `U64`), int32 otherwise; the indices are cast to it
-//!    when needed.
-//! 2. A flat position of the indices' shape is the sum over `x`'s dimensions of the coordinate times the row-major
-//!    stride: the (cast) indices along `axis`, an `Iota` along every other dimension, each multiplied by a `Full` of the
-//!    stride.
-//! 3. `x` is reshaped to one dimension of `x.numel()` elements and gathered with `Gather { axis: 0 }` at the flat
-//!    positions.
-//!
-//! The gather keeps the original node's label; every other node is copied unchanged.
-
 use crate::graph::{Graph, Primitive, Var};
 use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 use crate::{DType, Scalar};
 
-/// Compiler pass lowering `take_along_axis` to a flat `gather`.
 pub(crate) struct TakeAlongAxis;
 
 impl<D> CompilerPass<DeviceModule<'_, D>> for TakeAlongAxis {
-    /// Pass name used in profiler ranges and dumps.
     fn name(&self) -> &'static str {
         "take_along_axis"
     }
