@@ -197,17 +197,17 @@ def test_cross_entropy_of_a_matmul_is_linear_cross_entropy(device, n, d, vocab):
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("reduce", ["mean", "weighted", "squared"])
 @pytest.mark.parametrize(
-    "n, d, vocab, chunk, head",
+    "n, d, vocab, chunks, head",
     [
-        (64, 32, 16, 16, "bfloat16"),
-        (1000, 256, 5000, 128, "bfloat16"),
+        (64, 32, 16, 4, "bfloat16"),
+        (1000, 256, 5000, 8, "bfloat16"),
         (1024, 64, 1984, 32, "float32"),
-        (64, 32, 16, 64, "bfloat16"),
+        (64, 32, 16, 1, "bfloat16"),
     ],
 )
-def test_chunked_linear_cross_entropy(device, n, d, vocab, chunk, reduce, head):
+def test_chunked_linear_cross_entropy(device, n, d, vocab, chunks, reduce, head):
     """A cross entropy of a matmul's logits trained with
-    ``fused_linear_cross_entropy_chunk_size`` (MPS's or CUDA's)
+    ``fused_linear_cross_entropy_num_chunks`` (MPS's or CUDA's)
     (``lumen/autograd/fused/cross_entropy.rs``): its backward a chunk of rows at
     a time (4 of 16 rows of 64; 8 of 128 rows of 1000, the last one
     short; 32 of 32 rows of 1024, more than a kernel binds, its losses
@@ -259,9 +259,10 @@ def test_chunked_linear_cross_entropy(device, n, d, vocab, chunk, reduce, head):
     H, W = H.to(dtype="bfloat16"), W.to(dtype=head)
     step = trained(unfused)
     config = lumen.config.compiler
-    with config.patch(fused_linear_cross_entropy_chunk_size=chunk):
+    with config.patch(fused_linear_cross_entropy_num_chunks=chunks):
         plan = lumen.graph_compiler.Plan(lumen.make_graph(step)(H, W, T, C), device)
         got = [lumen.to_numpy(v.to(dtype="float32")) for v in lumen.compile(step)(H, W, T, C)]
+    chunk = -(-n // chunks) if chunks else n
     sizes = [min(chunk, n - start) for start in range(0, n, chunk)]
     steps = plan.steps()
     labels = [s["label"] for s in steps]
@@ -309,7 +310,7 @@ def test_chunked_gradients_alone_keep_no_logits(device):
     class-0 losses unused), the whole logits never written; the
     gradients the unchunked program's."""
     rng = np.random.default_rng(0)
-    n, d, vocab, chunk = 256, 64, 1024, 64
+    n, d, vocab, chunks = 256, 64, 1024, 4
     h = (rng.standard_normal((n, d)) / np.sqrt(d)).astype(np.float32)
     w = rng.standard_normal((vocab, d)).astype(np.float32)
     t = rng.integers(0, vocab, n).astype(np.int32)
@@ -321,7 +322,7 @@ def test_chunked_gradients_alone_keep_no_logits(device):
         pytest.skip(str(e))
     want = [lumen.to_numpy(g) for g in lumen.compile(grads)(H, W, T)]
     config = lumen.config.compiler
-    with config.patch(fused_linear_cross_entropy_chunk_size=chunk):
+    with config.patch(fused_linear_cross_entropy_num_chunks=chunks):
         plan = lumen.graph_compiler.Plan(lumen.make_graph(grads)(H, W, T), device)
         got = [lumen.to_numpy(g) for g in lumen.compile(grads)(H, W, T)]
     labels = [s["label"] for s in plan.steps()]

@@ -285,12 +285,12 @@ def test_transformer_forward_matches_numpy(device):
 
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
-@pytest.mark.parametrize("chunk", [None, 64, 8])
-def test_transformer_train_step_matches_cpu(device, chunk):
+@pytest.mark.parametrize("chunks", [0, 4, 32])
+def test_transformer_train_step_matches_cpu(device, chunks):
     """One training step (``PASSES`` accumulated backward passes, then
     AdamW) on MPS and on lumen's CPU backend, its cross entropy's gradient
     whole or a chunk of rows at a time
-    (``fused_linear_cross_entropy_chunk_size``: 4 chunks of 64 of the 256
+    (``fused_linear_cross_entropy_num_chunks``: 4 chunks of 64 of the 256
     rows, or 32 of 8, each chunk's logits computed once on MPS, recomputed
     on the CPU, as traced): the same loss; the same
     gradients (AdamW's first moments, ``(1 - beta1) * g`` after one step)
@@ -304,7 +304,7 @@ def test_transformer_train_step_matches_cpu(device, chunk):
     two 2% (at most 3.4%) from each other: rounded at different places (a
     fused kernel's, flash attention's), not wrongly."""
     results = {}
-    with lumen.config.compiler.patch(fused_linear_cross_entropy_chunk_size=chunk):
+    with lumen.config.compiler.patch(fused_linear_cross_entropy_num_chunks=chunks):
         for on in ("cpu", device):
             model = _model()
             opt = AdamW(model.parameters(), lr=LR, weight_decay=0.0)

@@ -38,7 +38,7 @@ def test_compiler_flags_defaults(compiler):
     linear cross entropy and split-K (on)."""
     assert isinstance(compiler, CompilerConfig)
     assert (compiler.merge_dots, compiler.flash_attention, compiler.memory_limit) == (True, True, 0)
-    assert compiler.fused_linear_cross_entropy_chunk_size is None and compiler.dump_to is None
+    assert compiler.fused_linear_cross_entropy_num_chunks == 8 and compiler.dump_to is None
     assert (compiler.fuse, compiler.normalization_diamonds) == (True, True)
     assert (compiler.reduction_epilogues, compiler.multi_output_fusion) == (True, True)
     assert compiler.contraction_epilogues is True and compiler.horizontal_fusion is True
@@ -54,10 +54,10 @@ def test_compiler_flags_defaults(compiler):
     assert not lumen.config.compiler.online_softmax and lumen.config.compiler.row_cache == 4
     compiler.reset()
     assert compiler.online_softmax and compiler.row_cache == 8
-    compiler.fused_linear_cross_entropy_chunk_size = 128
-    assert "fused_linear_cross_entropy_chunk_size=128" in repr(compiler)
-    compiler.fused_linear_cross_entropy_chunk_size = None
-    assert "fused_linear_cross_entropy_chunk_size=None" in repr(compiler)
+    compiler.fused_linear_cross_entropy_num_chunks = 16
+    assert "fused_linear_cross_entropy_num_chunks=16" in repr(compiler)
+    compiler.fused_linear_cross_entropy_num_chunks = 0
+    assert "fused_linear_cross_entropy_num_chunks=0" in repr(compiler)
     with pytest.raises(TypeError):
         compiler.fuse = "yes"
     with pytest.raises(OverflowError):

@@ -22,8 +22,8 @@ pub(crate) struct LinearCrossEntropy {
     w: Var,
     target: Var,
     lse: Var,
-    /// Rows per chunk.
-    chunk: usize,
+    /// Chunks of rows to differentiate in; 0 for one chunk of every row.
+    chunks: usize,
     /// Whether the logits are `h @ w` (else `h @ w.T`).
     transposed: bool,
 }
@@ -35,10 +35,7 @@ pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
         return Ok(tape);
     };
 
-    let Some(chunk) = crate::graph_compiler::config::config().fused_linear_cross_entropy_chunk_size
-    else {
-        return Ok(tape);
-    };
+    let chunks = crate::graph_compiler::config::config().fused_linear_cross_entropy_num_chunks;
 
     let cross_entropy = py
         .import("lumen.functional.cross_entropy.logits")?
@@ -110,7 +107,7 @@ pub(super) fn substitute(tape: Vec<Any<'_>>) -> PyResult<Vec<Any<'_>>> {
             w: operands[1],
             target,
             lse,
-            chunk,
+            chunks,
             transposed: rhs == [0],
         };
 
@@ -192,9 +189,15 @@ impl LinearCrossEntropy {
         let mut dh = full(py, &[b, d], 0.0, hd)?;
         let mut dw: Option<T<'py>> = None;
 
-        for start in (0..b).step_by(self.chunk) {
-            let rows = PySlice::new(py, start as isize, (start + self.chunk).min(b) as isize, 1)
-                .into_any();
+        // Rows a chunk takes: the rows split into `chunks` of them, at least one.
+        let chunk = match self.chunks {
+            0 => b.max(1),
+            chunks => b.div_ceil(chunks).max(1),
+        };
+
+        for start in (0..b).step_by(chunk) {
+            let rows =
+                PySlice::new(py, start as isize, (start + chunk).min(b) as isize, 1).into_any();
             let hc = r::index(&h, rows.clone())?;
 
             // Softmax minus one-hot, scaled by the incoming per-row gradient.
