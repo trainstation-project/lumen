@@ -348,9 +348,9 @@ fn dot_operands_are_put_in_matmul_form_by_a_transpose_step() {
     let canonical =
         crate::graph_compiler::pass_container::rewritten::<crate::codegen::devices::mps::Mps, _>(
             &g,
-            crate::graph_compiler::passes::dot::canonicalize::CanonicalizeDots {
+            crate::graph_compiler::passes::canonicalize_dots::CanonicalizeDots {
                 readable:
-                    <crate::codegen::devices::mps::Mps as crate::graph_compiler::passes::dot::canonicalize::DotLayouts>::readable,
+                    <crate::codegen::devices::mps::Mps as crate::graph_compiler::passes::canonicalize_dots::DotLayouts>::readable,
             },
         );
 
@@ -385,9 +385,9 @@ fn dot_operands_are_put_in_matmul_form_by_a_transpose_step() {
             _,
         >(
             &g,
-            crate::graph_compiler::passes::dot::canonicalize::CanonicalizeDots {
+            crate::graph_compiler::passes::canonicalize_dots::CanonicalizeDots {
                 readable:
-                    <crate::codegen::devices::mps::Mps as crate::graph_compiler::passes::dot::canonicalize::DotLayouts>::readable,
+                    <crate::codegen::devices::mps::Mps as crate::graph_compiler::passes::canonicalize_dots::DotLayouts>::readable,
             },
         )),
         ["dot_general"]
@@ -2109,11 +2109,10 @@ fn vector_dots_are_reduced() {
 
     let d = apply(&mut g, dot, &[a, b]);
     g.set_outputs(&[d]).unwrap();
-    let reduced =
-        crate::graph_compiler::pass_container::rewritten::<crate::codegen::devices::mps::Mps, _>(
-            &g,
-            crate::graph_compiler::passes::dot::strength::DotStrength,
-        );
+    let reduced = crate::graph_compiler::pass_container::rewritten::<
+        crate::codegen::devices::mps::Mps,
+        _,
+    >(&g, crate::graph_compiler::passes::dot_strength::DotStrength);
     let names: Vec<&str> = reduced.nodes().iter().map(|n| n.primitive.name()).collect();
     assert_eq!(names, ["mul", "reduce_sum"], "{reduced}");
     let inputs = [data(&[4, 6, 16], 1), data(&[4, 6, 16], 2)];
@@ -2150,7 +2149,7 @@ fn skinny_dots_split_their_contraction() {
     let build = |m: usize, n: usize, k: usize, dtype: DType| build_with(m, n, k, dtype, DType::F32);
     let g = build(8, 256, 4096, DType::F32);
     let split =
-        crate::graph_compiler::passes::dot::split_k::split::<crate::codegen::devices::mps::Mps>(&g);
+        crate::graph_compiler::passes::split_k::split::<crate::codegen::devices::mps::Mps>(&g);
     let names: Vec<&str> = split.nodes().iter().map(|n| n.primitive.name()).collect();
 
     assert_eq!(
@@ -2170,9 +2169,9 @@ fn skinny_dots_split_their_contraction() {
         assert!((w - g).abs() <= 4096.0 * 4.0 * f32::EPSILON, "{w} {g}");
     }
 
-    let split = crate::graph_compiler::passes::dot::split_k::split::<
-        crate::codegen::devices::mps::Mps,
-    >(&build(8, 256, 4096, DType::BF16));
+    let split = crate::graph_compiler::passes::split_k::split::<crate::codegen::devices::mps::Mps>(
+        &build(8, 256, 4096, DType::BF16),
+    );
     let names: Vec<&str> = split.nodes().iter().map(|n| n.primitive.name()).collect();
 
     assert_eq!(
@@ -2181,9 +2180,9 @@ fn skinny_dots_split_their_contraction() {
     );
 
     // Partials outweighing the operands split the same way: a product, then a sum.
-    let split = crate::graph_compiler::passes::dot::split_k::split::<
-        crate::codegen::devices::mps::Mps,
-    >(&build(352, 352, 2048, DType::BF16));
+    let split = crate::graph_compiler::passes::split_k::split::<crate::codegen::devices::mps::Mps>(
+        &build(352, 352, 2048, DType::BF16),
+    );
     let names: Vec<&str> = split.nodes().iter().map(|n| n.primitive.name()).collect();
 
     assert_eq!(
@@ -2194,7 +2193,7 @@ fn skinny_dots_split_their_contraction() {
 
     let g = build_with(352, 352, 2048, DType::BF16, DType::BF16);
     let split =
-        crate::graph_compiler::passes::dot::split_k::split::<crate::codegen::devices::mps::Mps>(&g);
+        crate::graph_compiler::passes::split_k::split::<crate::codegen::devices::mps::Mps>(&g);
     let names: Vec<&str> = split.nodes().iter().map(|n| n.primitive.name()).collect();
 
     assert_eq!(
@@ -2242,9 +2241,8 @@ fn skinny_dots_split_their_contraction() {
         build(4, 256, 2049, DType::F32),
         build(4, 256, 1024, DType::F32),
     ] {
-        let split = crate::graph_compiler::passes::dot::split_k::split::<
-            crate::codegen::devices::mps::Mps,
-        >(&g);
+        let split =
+            crate::graph_compiler::passes::split_k::split::<crate::codegen::devices::mps::Mps>(&g);
         assert_eq!(split.nodes().len(), 1, "{split}");
     }
 }

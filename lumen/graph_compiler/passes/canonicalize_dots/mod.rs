@@ -1,3 +1,8 @@
+#[cfg(lumen_mps_linked)]
+mod mps;
+mod tpu;
+mod triton;
+
 use crate::graph::ir::primitive::free_dims;
 use crate::graph::{Graph, Primitive, TensorType, Var};
 use crate::graph_compiler::device::DeviceModule;
