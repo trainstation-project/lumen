@@ -1,16 +1,15 @@
 use crate::graph::{Graph, Node, Primitive, Var};
-use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 use crate::{DType, Scalar};
 
 pub(crate) struct SwapPairs;
 
-impl<D> CompilerPass<DeviceModule<'_, D>> for SwapPairs {
+impl<M: Module> CompilerPass<M> for SwapPairs {
     fn name(&self) -> &'static str {
         "swap_pairs"
     }
 
-    fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
+    fn apply(&mut self, m: &mut M) -> Result<(), String> {
         if let Some(graph) = swapped(m.graph()) {
             *m.graph_mut() = graph;
         }

@@ -1,7 +1,6 @@
 use crate::DType;
 use crate::graph::ir::primitive::free_dims;
 use crate::graph::{FUSION_SEPARATOR, Graph, Node, Primitive, Var, intern};
-use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::elementwise;
 use crate::graph_compiler::passes::merge_dots::forward::{Layout, used_dims};
 use crate::graph_compiler::passes::simplify::roundings;
@@ -286,12 +285,12 @@ fn through(dot: &Primitive, lhs: bool, permutation: &[usize]) -> Option<Primitiv
 
 pub(crate) struct MergeDotsBackward;
 
-impl<D> CompilerPass<DeviceModule<'_, D>> for MergeDotsBackward {
+impl<M: Module> CompilerPass<M> for MergeDotsBackward {
     fn name(&self) -> &'static str {
         "merge_dots_backward"
     }
 
-    fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
+    fn apply(&mut self, m: &mut M) -> Result<(), String> {
         let graph = m.graph();
 
         let nodes = graph.nodes();

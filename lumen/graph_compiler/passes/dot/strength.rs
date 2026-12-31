@@ -1,6 +1,5 @@
 use crate::DType;
 use crate::graph::{Graph, Primitive, Var};
-use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
 fn product(
@@ -106,12 +105,12 @@ fn reshaped(out: &mut Graph, v: Var, shape: &[usize]) -> Var {
 
 pub(crate) struct DotStrength;
 
-impl<D> CompilerPass<DeviceModule<'_, D>> for DotStrength {
+impl<M: Module> CompilerPass<M> for DotStrength {
     fn name(&self) -> &'static str {
         "dot_strength"
     }
 
-    fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
+    fn apply(&mut self, m: &mut M) -> Result<(), String> {
         let graph = m.graph();
 
         let mut out = Graph::new();

@@ -2,7 +2,6 @@
 
 use crate::DType;
 use crate::graph::{Graph, Node, Primitive, Var};
-use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
 /// Rebuilt operand without its factor; each `usize` is the original node index for origin tracking.
@@ -257,12 +256,12 @@ pub(crate) struct LinearReordering {
     pub(crate) tile: Option<usize>,
 }
 
-impl<D> CompilerPass<DeviceModule<'_, D>> for LinearReordering {
+impl<M: Module> CompilerPass<M> for LinearReordering {
     fn name(&self) -> &'static str {
         "linear_reordering"
     }
 
-    fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
+    fn apply(&mut self, m: &mut M) -> Result<(), String> {
         let graph = m.graph();
         let tile = self.tile;
 

@@ -1,16 +1,15 @@
 use crate::graph::{Graph, Primitive, Var};
-use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 use crate::{DType, Scalar};
 
 pub(crate) struct TakeAlongAxis;
 
-impl<D> CompilerPass<DeviceModule<'_, D>> for TakeAlongAxis {
+impl<M: Module> CompilerPass<M> for TakeAlongAxis {
     fn name(&self) -> &'static str {
         "take_along_axis"
     }
 
-    fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
+    fn apply(&mut self, m: &mut M) -> Result<(), String> {
         let graph = m.graph();
 
         let mut out = Graph::new();
