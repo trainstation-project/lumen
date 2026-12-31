@@ -2,6 +2,7 @@ mod tpu;
 
 use std::collections::HashMap;
 
+use super::names::LAYOUT_ASSIGNMENT;
 use crate::graph::{Graph, Primitive, TensorType, Var};
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
@@ -442,7 +443,7 @@ impl LayoutAssignment {
 
 impl<M: Module> CompilerPass<M> for LayoutAssignment {
     fn name(&self) -> &'static str {
-        "layout_assignment"
+        LAYOUT_ASSIGNMENT
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {

@@ -783,7 +783,7 @@ pub(crate) struct MergeDots {
 
 impl<M: Module + Blocks> CompilerPass<M> for MergeDots {
     fn name(&self) -> &'static str {
-        "merge_dots"
+        crate::graph_compiler::passes::names::MERGE_DOTS
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {

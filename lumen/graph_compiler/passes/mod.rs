@@ -15,6 +15,7 @@ pub(crate) mod layout_assignment;
 pub(crate) mod linear_cross_entropy;
 pub(crate) mod linear_reordering;
 pub(crate) mod merge_dots;
+pub(crate) mod names;
 pub(crate) mod neural_engine;
 pub(crate) mod place_concats;
 pub(crate) mod place_views;

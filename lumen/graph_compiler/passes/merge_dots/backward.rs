@@ -287,7 +287,7 @@ pub(crate) struct MergeDotsBackward;
 
 impl<M: Module> CompilerPass<M> for MergeDotsBackward {
     fn name(&self) -> &'static str {
-        "merge_dots_backward"
+        crate::graph_compiler::passes::names::MERGE_DOTS_BACKWARD
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {

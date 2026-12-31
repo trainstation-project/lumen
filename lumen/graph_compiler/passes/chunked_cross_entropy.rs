@@ -1,4 +1,5 @@
 use super::linear_cross_entropy::{Found, matched, uses};
+use super::names::CHUNKED_CROSS_ENTROPY;
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
@@ -268,7 +269,7 @@ pub(crate) struct ChunkedCrossEntropy;
 
 impl<M: Module> CompilerPass<M> for ChunkedCrossEntropy {
     fn name(&self) -> &'static str {
-        "chunked_cross_entropy"
+        CHUNKED_CROSS_ENTROPY
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {

@@ -65,6 +65,7 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 ## Other files
 
 - `mod.rs` - the `Module` and `CompilerPass` traits.
+- `names.rs` - constants for pass names, used by each pass and the pass-list tests.
 - `gather_rows.rs` - the `gather_rows` pass (a single file: its code is the same wherever it runs).
 - `dot/` - the dot passes (`canonicalize`, `fold_reshapes`, `fuse`, `rows`, `split_k`, `strength`) and
   each device's answers to them (`mps.rs`, `triton.rs`, `tpu.rs`).

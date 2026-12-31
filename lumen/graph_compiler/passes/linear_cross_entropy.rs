@@ -1,3 +1,4 @@
+use super::names::LINEAR_CROSS_ENTROPY;
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::passes::{CompilerPass, Module};
 use crate::{DType, Scalar};
@@ -286,7 +287,7 @@ pub(crate) struct LinearCrossEntropy;
 
 impl<M: Module> CompilerPass<M> for LinearCrossEntropy {
     fn name(&self) -> &'static str {
-        "linear_cross_entropy"
+        LINEAR_CROSS_ENTROPY
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {

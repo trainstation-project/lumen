@@ -176,7 +176,7 @@ pub(crate) struct SplitK;
 
 impl<D: SplitsK> CompilerPass<DeviceModule<'_, D>> for SplitK {
     fn name(&self) -> &'static str {
-        "split_k"
+        crate::graph_compiler::passes::names::SPLIT_K
     }
 
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {

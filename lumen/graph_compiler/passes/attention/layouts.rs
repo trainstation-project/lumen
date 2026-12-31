@@ -388,7 +388,7 @@ pub(crate) struct AttentionLayouts;
 
 impl<D: TiledAttentions> CompilerPass<DeviceModule<'_, D>> for AttentionLayouts {
     fn name(&self) -> &'static str {
-        "attention_layouts"
+        crate::graph_compiler::passes::names::ATTENTION_LAYOUTS
     }
 
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {

@@ -3,6 +3,7 @@ mod mps;
 mod tpu;
 mod triton;
 
+use super::names::PLACE_VIEWS;
 use crate::codegen::kinds::gemm_dot;
 use crate::graph::{Graph, Primitive, TensorType, Var};
 use crate::graph_compiler::device::DeviceModule;
@@ -134,7 +135,7 @@ impl PlaceViews {
 
 impl<D: StridedOperands> CompilerPass<DeviceModule<'_, D>> for PlaceViews {
     fn name(&self) -> &'static str {
-        "place_views"
+        PLACE_VIEWS
     }
 
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {

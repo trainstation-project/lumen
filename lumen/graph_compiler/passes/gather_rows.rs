@@ -1,3 +1,4 @@
+use super::names::GATHER_ROWS;
 use crate::DType;
 use crate::graph::{FUSION_SEPARATOR, Graph, Node, Primitive, Var, intern};
 use crate::graph_compiler::passes::{CompilerPass, Module};
@@ -299,7 +300,7 @@ pub(crate) struct GatherRows {
 
 impl<M: Module> CompilerPass<M> for GatherRows {
     fn name(&self) -> &'static str {
-        "gather_rows"
+        GATHER_ROWS
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {

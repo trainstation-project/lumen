@@ -5,6 +5,7 @@ mod mps;
 mod tpu;
 mod triton;
 
+use super::names::UNSUPPORTED;
 use crate::graph::Graph;
 use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
@@ -25,7 +26,7 @@ impl Unsupported {
 
 impl<D: Supports> CompilerPass<DeviceModule<'_, D>> for Unsupported {
     fn name(&self) -> &'static str {
-        "unsupported"
+        UNSUPPORTED
     }
 
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {

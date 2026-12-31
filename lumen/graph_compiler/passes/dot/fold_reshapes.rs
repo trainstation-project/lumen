@@ -5,7 +5,7 @@ pub(crate) struct FoldDotReshapes;
 
 impl<M: Module> CompilerPass<M> for FoldDotReshapes {
     fn name(&self) -> &'static str {
-        "fold_dot_reshapes"
+        crate::graph_compiler::passes::names::FOLD_DOT_RESHAPES
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {

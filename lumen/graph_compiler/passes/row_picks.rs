@@ -1,5 +1,6 @@
 //! Rewrites flat row picks into one-hot selects and row sums so `x` stays unflattened (exact except `-0.0` -> `+0.0`).
 
+use super::names::ROW_PICKS;
 use crate::Scalar;
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::passes::linear_cross_entropy::row_offsets_plus;
@@ -122,7 +123,7 @@ pub(crate) struct RowPicks;
 
 impl<M: Module> CompilerPass<M> for RowPicks {
     fn name(&self) -> &'static str {
-        "row_picks"
+        ROW_PICKS
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {
