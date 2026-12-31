@@ -1,10 +1,8 @@
-//! Rewrites flat row picks into one-hot selects and row sums so `x` stays unflattened (exact except `-0.0` -> `+0.0`).
-
-use super::names::ROW_PICKS;
 use crate::Scalar;
+use crate::codegen::devices::tpu::Tpu;
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::passes::linear_cross_entropy::row_offsets_plus;
-use crate::graph_compiler::passes::{CompilerPass, Module};
+use crate::graph_compiler::passes::row_picks::PicksRows;
 
 fn picked(graph: &Graph, producer: &[Option<usize>], node: &Node) -> Option<(Var, Var)> {
     let Primitive::Gather { axis: 0 } = node.primitive else {
@@ -28,7 +26,7 @@ fn picked(graph: &Graph, producer: &[Option<usize>], node: &Node) -> Option<(Var
     x.dtype.is_float().then_some((flat.inputs[0], target))
 }
 
-pub(crate) fn row_picks(graph: &Graph) -> Graph {
+fn row_picks(graph: &Graph) -> Option<Graph> {
     let nodes = graph.nodes();
     let mut producer: Vec<Option<usize>> = vec![None; graph.types.len()];
 
@@ -37,7 +35,7 @@ pub(crate) fn row_picks(graph: &Graph) -> Graph {
     }
 
     if !nodes.iter().any(|n| picked(graph, &producer, n).is_some()) {
-        return graph.clone();
+        return None;
     }
 
     let mut out = Graph::new();
@@ -116,18 +114,13 @@ pub(crate) fn row_picks(graph: &Graph) -> Graph {
 
     let outputs: Vec<Var> = graph.outputs().iter().map(|&v| map[v]).collect();
     out.set_outputs(&outputs).expect("values of the graph");
-    out.prune().0
+    Some(out.prune().0)
 }
 
-pub(crate) struct RowPicks;
-
-impl<M: Module> CompilerPass<M> for RowPicks {
-    fn name(&self) -> &'static str {
-        ROW_PICKS
-    }
-
-    fn apply(&mut self, m: &mut M) -> Result<(), String> {
-        *m.graph_mut() = row_picks(m.graph());
-        Ok(())
+impl PicksRows for Tpu {
+    fn rewrite(graph: &mut Graph) {
+        if let Some(rewritten) = row_picks(graph) {
+            *graph = rewritten;
+        }
     }
 }

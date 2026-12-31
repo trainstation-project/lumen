@@ -4,6 +4,7 @@ use crate::graph_compiler::device::{Cpu, DeviceModule};
 use crate::graph_compiler::passes::cse::Cse;
 use crate::graph_compiler::passes::gather_rows::GatherRows;
 use crate::graph_compiler::passes::preserve_precision::PreservePrecision;
+use crate::graph_compiler::passes::row_picks::RowPicks;
 use crate::graph_compiler::passes::simplify::Simplify;
 use crate::graph_compiler::passes::unsupported::Unsupported;
 
@@ -18,6 +19,7 @@ impl Passes for Cpu {
         passes.push(Box::new(Cse));
         passes.push(Box::new(Simplify { matched: false }));
         passes.push(Box::new(Unsupported::of::<Self>()));
+        passes.push(Box::new(RowPicks));
         passes.push(Box::new(GatherRows));
         passes.push(Box::new(Simplify { matched: true }));
 

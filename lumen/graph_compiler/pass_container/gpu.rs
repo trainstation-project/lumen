@@ -21,6 +21,7 @@ use crate::graph_compiler::passes::neural_engine::{NeuralEngine, Offloads};
 use crate::graph_compiler::passes::place_concats::{Concats, PlaceConcats, Rechecks};
 use crate::graph_compiler::passes::place_views::{PlaceViews, StridedOperands};
 use crate::graph_compiler::passes::preserve_precision::PreservePrecision;
+use crate::graph_compiler::passes::row_picks::{PicksRows, RowPicks};
 use crate::graph_compiler::passes::simplify::Simplify;
 use crate::graph_compiler::passes::split_k::{SplitK, SplitsK};
 use crate::graph_compiler::passes::swap_pairs::SwapPairs;
@@ -43,6 +44,7 @@ where
         + Merges
         + NormalizationRows
         + Offloads
+        + PicksRows
         + SplitsK
         + StridedOperands
         + Supports,
@@ -65,6 +67,7 @@ where
     passes.push(Box::new(Cse));
     passes.push(Box::new(Simplify { matched: false }));
     passes.push(Box::new(Unsupported::of::<D>()));
+    passes.push(Box::new(RowPicks));
     passes.push(Box::new(TakeAlongAxis));
     passes.push(Box::new(GatherRows));
 
