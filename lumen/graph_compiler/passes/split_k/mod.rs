@@ -1,10 +1,11 @@
 #[cfg(lumen_mps_linked)]
 mod mps;
+mod tpu;
 mod triton;
 
 use crate::graph::{Graph, Primitive, TensorType, Var};
 use crate::graph_compiler::device::DeviceModule;
-use crate::graph_compiler::passes::CompilerPass;
+use crate::graph_compiler::passes::{CompilerPass, Module};
 
 pub(crate) const MAX_SPLIT: usize = 8;
 const MIN_CHUNK: usize = 256;
@@ -151,7 +152,7 @@ pub(crate) fn divides(mut s: usize, k: usize) -> Option<usize> {
     (s >= 2).then_some(s)
 }
 
-pub(crate) fn split<D: SplitsK>(graph: &Graph) -> Graph {
+pub(crate) fn split<D: SplitRules>(graph: &Graph) -> Graph {
     let rules = Rules {
         tiles: &|m, n| D::tiles(m, n),
         target: D::TARGET,
@@ -162,7 +163,7 @@ pub(crate) fn split<D: SplitsK>(graph: &Graph) -> Graph {
     split_k(graph, &rules)
 }
 
-pub(crate) trait SplitsK {
+pub(crate) trait SplitRules {
     const TARGET: usize;
     fn tiles(m: usize, n: usize) -> usize;
     fn unsplit(
@@ -176,6 +177,16 @@ pub(crate) trait SplitsK {
     }
 }
 
+pub(crate) trait SplitsK {
+    fn rewrite(graph: &mut Graph);
+}
+
+impl<D: SplitRules> SplitsK for D {
+    fn rewrite(graph: &mut Graph) {
+        *graph = split::<D>(graph);
+    }
+}
+
 pub(crate) struct SplitK;
 
 impl<D: SplitsK> CompilerPass<DeviceModule<'_, D>> for SplitK {
@@ -184,7 +195,7 @@ impl<D: SplitsK> CompilerPass<DeviceModule<'_, D>> for SplitK {
     }
 
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
-        m.graph = split::<D>(&m.graph);
+        D::rewrite(m.graph_mut());
         Ok(())
     }
 }

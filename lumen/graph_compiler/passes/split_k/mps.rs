@@ -22,7 +22,7 @@ fn chunks(m: usize, n: usize, k: usize) -> Option<usize> {
     Some((k / 16 / tiles).next_power_of_two().clamp(2, 32))
 }
 
-impl super::SplitsK for Mps {
+impl super::SplitRules for Mps {
     const TARGET: usize = 256;
 
     fn tiles(m: usize, n: usize) -> usize {

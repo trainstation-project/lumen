@@ -1491,6 +1491,7 @@ fn devices_run_the_passes_they_list() {
             pass_name::SINK_RESHAPES,
             pass_name::DOT_STRENGTH,
             pass_name::MERGE_DOTS,
+            pass_name::SPLIT_K,
             pass_name::CANONICALIZE_DOTS,
             pass_name::NORMALIZATION_DIAMONDS,
             pass_name::DOT_ROWS,
