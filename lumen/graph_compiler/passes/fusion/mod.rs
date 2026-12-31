@@ -1,5 +1,6 @@
 use super::names::FUSION;
 use crate::graph::{Graph, Node, Primitive, Var};
+use crate::graph_compiler::CompilerConfig;
 use crate::graph_compiler::passes::diamonds::Row;
 pub(crate) use crate::graph_compiler::{constant, elementwise, label};
 
@@ -31,6 +32,27 @@ pub(crate) struct Backend {
     pub swap_epilogues: bool,
     pub combine_epilogues: bool,
     pub update_epilogues: bool,
+}
+
+impl Backend {
+    pub(crate) fn new(fusible: fn(&Graph, &Node) -> bool, config: &CompilerConfig) -> Self {
+        Backend {
+            fusible,
+            max_inputs: usize::MAX,
+            max_aux: 4,
+            multi_output_fusion: config.multi_output_fusion,
+            reduction_epilogues: false,
+            contraction_epilogues: config.contraction_epilogues,
+            dot_epilogue: |_, _| true,
+            expansion: |graph, dot, concat| {
+                crate::codegen::regions::expansion(graph, dot, concat).is_some()
+            },
+            row_dot: |_| false,
+            swap_epilogues: false,
+            combine_epilogues: false,
+            update_epilogues: false,
+        }
+    }
 }
 
 fn is_reduction(node: &Node) -> bool {
