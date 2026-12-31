@@ -12,7 +12,7 @@ impl Passes for Triton {
             columns: 8,
         };
 
-        super::gpu::passes::<Triton>(
+        super::passes::<Triton>(
             config,
             target,
             crate::codegen::dot_general::triton::ROW_TILE,

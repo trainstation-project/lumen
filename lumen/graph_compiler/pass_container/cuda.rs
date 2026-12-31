@@ -15,6 +15,6 @@ impl Passes for Cuda {
             columns: 8,
         };
 
-        super::gpu::passes::<Cuda>(&config, target, 1, false, false)
+        super::passes::<Cuda>(&config, target, 1, false, false)
     }
 }

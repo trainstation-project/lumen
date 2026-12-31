@@ -17,6 +17,6 @@ impl Passes for Tpu {
             columns: 1,
         };
 
-        super::gpu::passes::<Tpu>(&config, target, 1, true, true)
+        super::passes::<Tpu>(&config, target, 1, true, true)
     }
 }
