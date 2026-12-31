@@ -1329,8 +1329,11 @@ pub(crate) fn cuda_row(
 
     #[cfg(lumen_cuda_linked)]
     {
-        use crate::codegen::row::cuda::{num_threads, threads_per_row};
         use crate::runtime::kernel::cuda::driver::{self, Class, Value};
+        use std::collections::HashMap;
+        use std::sync::{Mutex, PoisonError};
+
+        static ROWS_PER_BLOCK: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
 
         let Device::Cuda(device) = tensors[0].device() else {
             return Err(format!(
@@ -1339,11 +1342,6 @@ pub(crate) fn cuda_row(
         };
 
         let mut values: Vec<Value> = tensors.iter().map(Value::of).collect();
-        let tpr = threads_per_row(width);
-        let threads = num_threads(width, tpr);
-        let rows_per_block = threads / tpr;
-        let blocks = rows.div_ceil(rows_per_block);
-
         let key = format!("{}|{width}", driver::key(name, device, &values));
 
         let kernel = driver::compiled(&key, || {
@@ -1358,11 +1356,25 @@ pub(crate) fn cuda_row(
                 .all(|v| matches!(v.class(), Class::Pointer(_, true)));
 
             Python::attach(|py| {
-                let (function, warps, shared, plain, types, cluster) = py
+                let (function, warps, shared, plain, types, cluster, rows_per_block): (
+                    usize,
+                    u32,
+                    u32,
+                    bool,
+                    Vec<String>,
+                    u32,
+                    usize,
+                ) = py
                     .import("lumen.codegen.row.cuda.kernel")?
                     .getattr("compile")?
                     .call1((name, source, dtypes, aligned, width))?
                     .extract()?;
+
+                ROWS_PER_BLOCK
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get_or_insert_with(HashMap::new)
+                    .insert(function, rows_per_block);
 
                 Ok(driver::Compiled {
                     function,
@@ -1376,6 +1388,16 @@ pub(crate) fn cuda_row(
             .map_err(|e: PyErr| e.to_string())
         })?;
 
+        let rows_per_block = ROWS_PER_BLOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|m| m.get(&kernel.function).copied())
+            .ok_or(format!(
+                "{name}: missing rows_per_block for compiled kernel"
+            ))?;
+
+        let blocks = rows.div_ceil(rows_per_block);
         values.push(Value::Int(rows as i128));
 
         Cuda::launch(CudaLaunch {

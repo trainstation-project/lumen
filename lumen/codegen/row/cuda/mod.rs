@@ -16,22 +16,6 @@ use crate::graph_compiler::elementwise;
 use crate::plan::step::Tensors;
 use crate::plan::{CudaStep, StepBase};
 
-#[cfg_attr(not(lumen_cuda_linked), allow(dead_code))]
-pub(crate) fn threads_per_row(n: usize) -> usize {
-    for (limit, threads) in [(64, 8), (128, 16), (3072, 32), (6144, 64), (16384, 128)] {
-        if n <= limit {
-            return threads;
-        }
-    }
-
-    256
-}
-
-#[cfg_attr(not(lumen_cuda_linked), allow(dead_code))]
-pub(crate) fn num_threads(n: usize, tpr: usize) -> usize {
-    (if n <= 16384 { 128 } else { 256 }).max(tpr)
-}
-
 pub(crate) fn rows_type(body: &Graph) -> &TensorType {
     body.nodes()
         .iter()
@@ -138,23 +122,31 @@ fn identity(node: &Node, dtype: DType) -> String {
 
 fn reduce_op(node: &Node, dtype: DType) -> &'static str {
     match (&node.primitive, dtype) {
+        (Primitive::ReduceSum { .. }, DType::F16) => "add_f16",
+        (Primitive::ReduceSum { .. }, DType::BF16) => "add_bf16",
         (Primitive::ReduceSum { .. }, _) => "operator.add",
-        (Primitive::ReduceMax { .. }, DType::F32) => "cute.arch.fmax",
+        (Primitive::ReduceMax { .. }, DType::F16 | DType::BF16 | DType::F32) => "cute.arch.fmax",
         (Primitive::ReduceMax { .. }, _) => "max",
         _ => unreachable!("a row reduction"),
     }
 }
 
-fn combine_expr(node: &Node, acc: &str, val: &str, dtype: DType) -> String {
-    match (&node.primitive, dtype.is_float()) {
-        (Primitive::ReduceSum { .. }, true) => {
+fn combine_expr(node: &Node, acc: &str, val: &str, out_dtype: DType) -> String {
+    match (&node.primitive, out_dtype) {
+        (Primitive::ReduceSum { .. }, DType::F16 | DType::BF16) => {
+            let t = cute_type(out_dtype).expect("a CuTe dtype");
+            format!(
+                "math.add({acc}, {val}, rounding=math.RoundingMode.NEAREST_EVEN).to({t}).to(cutlass.Float32)"
+            )
+        }
+        (Primitive::ReduceSum { .. }, d) if d.is_float() => {
             format!("math.add({acc}, {val}, rounding=math.RoundingMode.NEAREST_EVEN)")
         }
-        (Primitive::ReduceSum { .. }, false) => format!("{acc} + {val}"),
-        (Primitive::ReduceMax { .. }, true) => {
+        (Primitive::ReduceSum { .. }, _) => format!("{acc} + {val}"),
+        (Primitive::ReduceMax { .. }, d) if d.is_float() => {
             format!("math.max({acc}, {val}, propagate_nan=True)")
         }
-        (Primitive::ReduceMax { .. }, false) => format!("cutlass.max({acc}, {val})"),
+        (Primitive::ReduceMax { .. }, _) => format!("cutlass.max({acc}, {val})"),
         _ => unreachable!("a row reduction"),
     }
 }
@@ -194,7 +186,7 @@ impl RowCodegen for Cuda {
 
             let acc_ty = cute_type(acc_dtype).expect("a CuTe dtype");
             let init = identity(node, acc_dtype);
-            let op = reduce_op(node, acc_dtype);
+            let op = reduce_op(node, out_dtype);
             let in_dtype = body.type_of(node.inputs[0]).dtype;
 
             write!(red_types, "{acc_ty}, ").unwrap();
@@ -216,7 +208,7 @@ impl RowCodegen for Cuda {
                 false => format!("{raw}.to({acc_ty})"),
             };
 
-            let next = combine_expr(node, &format!("acc{k}"), &val, acc_dtype);
+            let next = combine_expr(node, &format!("acc{k}"), &val, out_dtype);
             write!(code, "{}", emitter.lines).unwrap();
             writeln!(
                 code,
@@ -224,16 +216,9 @@ impl RowCodegen for Cuda {
             )
             .unwrap();
 
-            let buf =
-                format!("bufs[{k}] if cutlass.const_expr(tpr > 32 or cluster_n > 1) else None");
-            let mbar = format!("(mbar_ptr + {k}) if cutlass.const_expr(cluster_n > 1) else None");
-            let wait_cluster = match k {
-                0 => "cluster_n > 1",
-                _ => "False",
-            };
             writeln!(
                 code,
-                "    r{k} = row_reduce_op(acc{k}, {op}, {init}, {buf}, {mbar}, {wait_cluster}, tpr, cluster_n, {acc_ty})"
+                "    r{k} = reduce_stage(acc{k}, {op}, {init}, {k}, tpr, cluster_n, bufs, mbar_ptr, {acc_ty})"
             )
             .unwrap();
 
@@ -323,7 +308,7 @@ import cutlass.cute as cute
 from cutlass import Int32, Int64
 
 from lumen.codegen.elementwise.cuda.kernel import FAST_MATH
-from lumen.codegen.row.cuda.kernel import RowKernel, row_reduce_op
+from lumen.codegen.row.cuda.kernel import RowKernel, add_bf16, add_f16, reduce_stage
 
 math = {math}
 
