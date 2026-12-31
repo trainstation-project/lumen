@@ -2,9 +2,8 @@
 
 use crate::Scalar;
 use crate::graph::{Graph, Node, Primitive, Var};
-use crate::graph_compiler::device::DeviceModule;
-use crate::graph_compiler::passes::CompilerPass;
 use crate::graph_compiler::passes::linear_cross_entropy::row_offsets_plus;
+use crate::graph_compiler::passes::{CompilerPass, Module};
 
 fn picked(graph: &Graph, producer: &[Option<usize>], node: &Node) -> Option<(Var, Var)> {
     let Primitive::Gather { axis: 0 } = node.primitive else {
@@ -121,13 +120,13 @@ pub(crate) fn row_picks(graph: &Graph) -> Graph {
 
 pub(crate) struct RowPicks;
 
-impl<D> CompilerPass<DeviceModule<'_, D>> for RowPicks {
+impl<M: Module> CompilerPass<M> for RowPicks {
     fn name(&self) -> &'static str {
         "row_picks"
     }
 
-    fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
-        m.graph = row_picks(&m.graph);
+    fn apply(&mut self, m: &mut M) -> Result<(), String> {
+        *m.graph_mut() = row_picks(m.graph());
         Ok(())
     }
 }

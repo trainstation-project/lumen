@@ -1,6 +1,5 @@
 use super::linear_cross_entropy::{Found, matched, uses};
 use crate::graph::{Graph, Node, Primitive, Var};
-use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
 /// Returns `None` if chunks don't tile rows or read order would change.
@@ -267,12 +266,12 @@ fn of_rows(p: &Primitive, b: usize, c: usize) -> Option<Primitive> {
 
 pub(crate) struct ChunkedCrossEntropy;
 
-impl<D> CompilerPass<DeviceModule<'_, D>> for ChunkedCrossEntropy {
+impl<M: Module> CompilerPass<M> for ChunkedCrossEntropy {
     fn name(&self) -> &'static str {
         "chunked_cross_entropy"
     }
 
-    fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
+    fn apply(&mut self, m: &mut M) -> Result<(), String> {
         loop {
             let graph = m.graph();
             let (producer, readers) = uses(graph);

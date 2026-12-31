@@ -1,5 +1,4 @@
 use crate::graph::{Graph, Node, Primitive, Var};
-use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 use crate::{DType, Scalar};
 
@@ -285,12 +284,12 @@ pub(super) fn row_offsets_plus(
 
 pub(crate) struct LinearCrossEntropy;
 
-impl<D> CompilerPass<DeviceModule<'_, D>> for LinearCrossEntropy {
+impl<M: Module> CompilerPass<M> for LinearCrossEntropy {
     fn name(&self) -> &'static str {
         "linear_cross_entropy"
     }
 
-    fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
+    fn apply(&mut self, m: &mut M) -> Result<(), String> {
         let graph = m.graph();
 
         let nodes = graph.nodes();

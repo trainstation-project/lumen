@@ -1,15 +1,14 @@
 use crate::graph::{Graph, Primitive, Var};
-use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
 pub(crate) struct FoldDotReshapes;
 
-impl<D> CompilerPass<DeviceModule<'_, D>> for FoldDotReshapes {
+impl<M: Module> CompilerPass<M> for FoldDotReshapes {
     fn name(&self) -> &'static str {
         "fold_dot_reshapes"
     }
 
-    fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
+    fn apply(&mut self, m: &mut M) -> Result<(), String> {
         let graph = m.graph();
 
         let mut out = Graph::new();

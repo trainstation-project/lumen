@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use crate::DType;
 use crate::graph::ir::primitive::free_dims;
 use crate::graph::{Graph, Node, Primitive, TensorType, Var};
-use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::merge_dots::backward::{
     Interleaving, arrange, interleaved_gradients,
 };
@@ -782,12 +781,12 @@ pub(crate) struct MergeDots {
     pub(crate) target: Target,
 }
 
-impl<D> CompilerPass<DeviceModule<'_, D>> for MergeDots {
+impl<M: Module + Blocks> CompilerPass<M> for MergeDots {
     fn name(&self) -> &'static str {
         "merge_dots"
     }
 
-    fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
+    fn apply(&mut self, m: &mut M) -> Result<(), String> {
         let options = m.options();
 
         let donated: Vec<bool> = (0..options.packable.len())

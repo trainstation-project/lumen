@@ -1,7 +1,6 @@
 use crate::DType;
 use crate::graph::{FUSION_SEPARATOR, Graph, Node, Primitive, Var, intern};
-use crate::graph_compiler::device::DeviceModule;
-use crate::graph_compiler::passes::CompilerPass;
+use crate::graph_compiler::passes::{CompilerPass, Module};
 
 /// `(gather node, optional reshape, row operand slot)`.
 type Joined = (usize, Option<usize>, usize);
@@ -298,13 +297,13 @@ pub(crate) struct GatherRows {
     pub(crate) fits: fn(&Graph) -> bool,
 }
 
-impl<D> CompilerPass<DeviceModule<'_, D>> for GatherRows {
+impl<M: Module> CompilerPass<M> for GatherRows {
     fn name(&self) -> &'static str {
         "gather_rows"
     }
 
-    fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
-        m.graph = gather_rows(&m.graph, self.fits);
+    fn apply(&mut self, m: &mut M) -> Result<(), String> {
+        *m.graph_mut() = gather_rows(m.graph(), self.fits);
         Ok(())
     }
 }

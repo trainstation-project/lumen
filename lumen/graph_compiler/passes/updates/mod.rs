@@ -5,7 +5,6 @@ mod triton;
 
 use crate::DType;
 use crate::graph::{Graph, Node, Primitive, UPDATES, Var, intern};
-use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 use crate::tensor::scalar::Scalar;
 
@@ -143,12 +142,12 @@ impl Updates {
     }
 }
 
-impl<D> CompilerPass<DeviceModule<'_, D>> for Updates {
+impl<M: Module> CompilerPass<M> for Updates {
     fn name(&self) -> &'static str {
         "dynamic_update_slices"
     }
 
-    fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
+    fn apply(&mut self, m: &mut M) -> Result<(), String> {
         let graph = m.graph();
         let (least, most) = (self.least, self.most);
 

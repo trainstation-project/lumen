@@ -3,7 +3,6 @@ mod tpu;
 use std::collections::HashMap;
 
 use crate::graph::{Graph, Primitive, TensorType, Var};
-use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
 pub(crate) trait Forms {
@@ -441,12 +440,12 @@ impl LayoutAssignment {
     }
 }
 
-impl<D> CompilerPass<DeviceModule<'_, D>> for LayoutAssignment {
+impl<M: Module> CompilerPass<M> for LayoutAssignment {
     fn name(&self) -> &'static str {
         "layout_assignment"
     }
 
-    fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
+    fn apply(&mut self, m: &mut M) -> Result<(), String> {
         *m.graph_mut() = (self.assign)(m.graph());
         Ok(())
     }
