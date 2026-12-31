@@ -1,3 +1,4 @@
+pub(crate) mod cuda;
 #[cfg(lumen_mps_linked)]
 pub(crate) mod mps;
 #[cfg_attr(not(lumen_tpu_linked), allow(dead_code))]

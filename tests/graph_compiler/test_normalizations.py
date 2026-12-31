@@ -1,6 +1,6 @@
 import numpy as np
 import pytest
-from helpers import CPU, MPS, TRITON_CUDA, rand
+from helpers import CPU, CUDA, MPS, TRITON_CUDA, rand
 
 import lumen
 import lumen.functional as F
@@ -90,7 +90,7 @@ def _layer_norm(a, w):
     return xc / F.sqrt(F.mean(xc * xc, -1, keepdim=True) + 1e-5) * w
 
 
-@pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
+@pytest.mark.parametrize("device", [MPS, TRITON_CUDA, CUDA], indirect=True)
 @pytest.mark.parametrize(
     "f",
     [
@@ -376,3 +376,108 @@ def test_written_out_rms_norm_is_differentiated_as_rms_norm(device, spelling):
         return h / rms, rms
 
     assert rms_norms(lumen.make_graph(lambda x: kept(x))(X)) == []
+
+
+@pytest.mark.parametrize("device", [CUDA], indirect=True)
+@pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16"])
+@pytest.mark.parametrize("n", [16, 64, 300, 4096])
+def test_cuda_softmax_row_kernel(device, dtype, n):
+    x = rand(64, n)
+    cpu = lumen.from_numpy(x).to(dtype=dtype)
+    try:
+        X = cpu.to(device)
+    except RuntimeError as e:
+        pytest.skip(str(e))
+    f = lambda a: F.softmax(a, -1)  # noqa: E731
+    (step,) = lumen.graph_compiler.Plan(lumen.make_graph(f)(X), device).steps()
+    assert "reduce_" in step["label"], step["label"]
+    tol = {"float32": 1e-5, "float16": 5e-3, "bfloat16": 2e-2}[dtype]
+    got = lumen.to_numpy(lumen.compile(f)(X).to(dtype="float32"))
+    # Compare against fp32 softmax on CPU because sequential bf16 reduction stalls at n=4096.
+    want = lumen.to_numpy(lumen.compile(f, device="cpu")(cpu.to(dtype="float32")))
+    np.testing.assert_allclose(got, want, rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize("device", [CUDA], indirect=True)
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
+@pytest.mark.parametrize("n", [64, 300, 4096])
+@pytest.mark.parametrize(
+    "f",
+    [
+        lambda x, w, b: w
+        * (x.float() / F.sqrt(F.mean(x.float() * x.float(), -1, keepdim=True) + 1e-5)).to(dtype=x.dtype),
+        lambda x, w, b: w
+        * (
+            (x.float() - F.mean(x.float(), -1, keepdim=True))
+            / F.sqrt(F.mean((x.float() - F.mean(x.float(), -1, keepdim=True)) ** 2, -1, keepdim=True) + 1e-5)
+        ).to(dtype=x.dtype)
+        + b,
+    ],
+    ids=["rmsnorm-upcast", "layernorm-upcast"],
+)
+def test_cuda_upcast_norms_are_one_row_kernel(device, dtype, n, f):
+    arrays = [rand(64, n, seed=0), rand(n, seed=1), rand(n, seed=2)]
+    cpu = [lumen.from_numpy(a).to(dtype=dtype) for a in arrays]
+    try:
+        args = [a.to(device) for a in cpu]
+    except RuntimeError as e:
+        pytest.skip(str(e))
+    (step,) = lumen.graph_compiler.Plan(lumen.make_graph(f)(*args), device).steps()
+    assert "reduce_" in step["label"], step["label"]
+    tol = 5e-3 if dtype == "float16" else 2e-2
+    got = lumen.to_numpy(lumen.compile(f)(*args).to(dtype="float32"))
+    want = lumen.to_numpy(lumen.compile(f, device="cpu")(*cpu).to(dtype="float32"))
+    np.testing.assert_allclose(got, want, rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize("device", [CUDA], indirect=True)
+def test_cuda_row_kernel_multiple_outputs(device):
+    x = rand(64, 512)
+    cpu = lumen.from_numpy(x)
+    try:
+        X = cpu.to(device)
+    except RuntimeError as e:
+        pytest.skip(str(e))
+
+    def norm_with_mean(a):
+        m = F.mean(a, -1, keepdim=True)
+        return a - m, m
+
+    (step,) = lumen.graph_compiler.Plan(lumen.make_graph(norm_with_mean)(X), device).steps()
+    assert "reduce_" in step["label"], step["label"]
+    got = [lumen.to_numpy(t) for t in lumen.compile(norm_with_mean)(X)]
+    want = [lumen.to_numpy(t) for t in lumen.compile(norm_with_mean, device="cpu")(cpu)]
+    for g, e in zip(got, want):
+        np.testing.assert_allclose(g, e, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("device", [CUDA], indirect=True)
+def test_cuda_row_cluster_n_heuristic(device, monkeypatch):
+    import cutlass
+    from cutlass.base_dsl.enums import Arch
+
+    from lumen.codegen.row.cuda.kernel import cluster_n_for, threads_per_row_for
+
+    try:
+        lumen.zeros([1], device=device)
+    except RuntimeError as e:
+        pytest.skip(str(e))
+    # A6000 (SM86) has no clusters; ensure cluster_n stays 1 for wide rows.
+    assert cluster_n_for(32768, 16, threads_per_row_for(32768)) == 1
+    assert cluster_n_for(128, 32, threads_per_row_for(128)) == 1
+
+    # Verify SM90 / SM100 / SM120 cluster selection matches QuACK's thresholds.
+    dsl = cutlass.base_dsl.BaseDSL._get_dsl()
+    for arch, expected in [
+        (Arch.sm_80, 1),
+        (Arch.sm_86, 1),
+        (Arch.sm_90, 8),
+        (Arch.sm_100, 8),
+        (Arch.sm_120, 8),
+    ]:
+        monkeypatch.setattr(dsl, "get_arch_enum", lambda a=arch: a)
+        assert cluster_n_for(128 * 1024, 16, threads_per_row_for(128 * 1024)) == expected
+    monkeypatch.setattr(dsl, "get_arch_enum", lambda: Arch.sm_90)
+    assert cluster_n_for(512 * 1024, 16, threads_per_row_for(512 * 1024)) == 16
+    monkeypatch.setattr(dsl, "get_arch_enum", lambda: Arch.sm_120)
+    assert cluster_n_for(512 * 1024, 16, threads_per_row_for(512 * 1024)) == 8

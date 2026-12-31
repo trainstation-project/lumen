@@ -320,6 +320,7 @@ fn direct(
                             warps: 0,
                             shared: 0,
                             plain: false,
+                            cluster: 1,
                             types: Vec::new(),
                         });
                     }
@@ -337,6 +338,7 @@ fn direct(
                         warps,
                         shared,
                         plain,
+                        cluster: 1,
                         types,
                     })
                 })
@@ -942,6 +944,7 @@ pub(crate) fn cuda_gemm(
                     warps,
                     shared,
                     plain,
+                    cluster: 1,
                     types,
                 })
             })
@@ -1060,6 +1063,7 @@ pub(crate) fn cuda_linear_cross_entropy(
                     warps,
                     shared,
                     plain,
+                    cluster: 1,
                     types,
                 })
             })
@@ -1081,6 +1085,7 @@ pub(crate) fn cuda_linear_cross_entropy(
                     warps,
                     shared,
                     plain,
+                    cluster: 1,
                     types,
                 })
             })
@@ -1222,6 +1227,7 @@ pub(crate) fn cuda_attention(
                     warps,
                     shared,
                     plain,
+                    cluster: 1,
                     types,
                 })
             })
@@ -1311,6 +1317,81 @@ fn gemm_tensor(
 }
 
 #[cfg_attr(not(lumen_cuda_linked), allow(unused_variables))]
+pub(crate) fn cuda_row(
+    name: &str,
+    source: &str,
+    tensors: &[crate::Tensor],
+    rows: usize,
+    width: usize,
+) -> Result<(), String> {
+    current(&tensors[0]);
+    crate::profiler::launched::launched(name, || Some(source.to_string()));
+
+    #[cfg(lumen_cuda_linked)]
+    {
+        use crate::codegen::row::cuda::{num_threads, threads_per_row};
+        use crate::runtime::kernel::cuda::driver::{self, Class, Value};
+
+        let Device::Cuda(device) = tensors[0].device() else {
+            return Err(format!(
+                "{name}: a CUDA row kernel launched on a host tensor"
+            ));
+        };
+
+        let mut values: Vec<Value> = tensors.iter().map(Value::of).collect();
+        let tpr = threads_per_row(width);
+        let threads = num_threads(width, tpr);
+        let rows_per_block = threads / tpr;
+        let blocks = rows.div_ceil(rows_per_block);
+
+        let key = format!("{}|{width}", driver::key(name, device, &values));
+
+        let kernel = driver::compiled(&key, || {
+            let dtypes = tensors
+                .iter()
+                .map(|t| crate::codegen::devices::cuda::cute_type(t.dtype()))
+                .collect::<Option<Vec<&str>>>()
+                .ok_or(format!("{name}: a dtype CuTe has no type for"))?;
+
+            let aligned = values
+                .iter()
+                .all(|v| matches!(v.class(), Class::Pointer(_, true)));
+
+            Python::attach(|py| {
+                let (function, warps, shared, plain, types, cluster) = py
+                    .import("lumen.codegen.row.cuda.kernel")?
+                    .getattr("compile")?
+                    .call1((name, source, dtypes, aligned, width))?
+                    .extract()?;
+
+                Ok(driver::Compiled {
+                    function,
+                    warps,
+                    shared,
+                    plain,
+                    cluster,
+                    types,
+                })
+            })
+            .map_err(|e: PyErr| e.to_string())
+        })?;
+
+        values.push(Value::Int(rows as i128));
+
+        Cuda::launch(CudaLaunch {
+            kernel: &kernel,
+            grid: [blocks, kernel.cluster as usize, 1],
+            values: &values,
+        })
+    }
+
+    #[cfg(not(lumen_cuda_linked))]
+    Err(format!(
+        "{name}: CUDA kernels launch only where lumen links CUDA"
+    ))
+}
+
+#[cfg_attr(not(lumen_cuda_linked), allow(unused_variables))]
 pub(crate) fn cuda_launch(
     name: &str,
     source: &str,
@@ -1363,6 +1444,7 @@ pub(crate) fn cuda_launch(
                         warps,
                         shared,
                         plain,
+                        cluster: 1,
                         types,
                     })
                 })

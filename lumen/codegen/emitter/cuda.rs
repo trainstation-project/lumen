@@ -23,6 +23,7 @@ pub(crate) struct Emitter<'a> {
     pub(crate) lines: String,
     pub(crate) indent: String,
     pub(crate) values: HashMap<(Var, String), String>,
+    pub(crate) fixed: HashMap<Var, String>,
     pub(crate) indices: HashMap<String, String>,
     /// Inputs read at `j`, fetched from register fragment `fin{k}[v]` instead.
     pub(crate) fragments: BTreeSet<usize>,
@@ -385,6 +386,7 @@ impl<'a> Emit<'a> for Emitter<'a> {
             lines: String::new(),
             indent: String::new(),
             values: HashMap::new(),
+            fixed: HashMap::new(),
             indices: HashMap::new(),
             fragments: BTreeSet::new(),
             scattered: false,
@@ -393,6 +395,10 @@ impl<'a> Emit<'a> for Emitter<'a> {
     }
 
     fn value(&mut self, v: Var, idx: String) -> String {
+        if let Some(name) = self.fixed.get(&v) {
+            return name.clone();
+        }
+
         let key = (v, idx.clone());
 
         if let Some(name) = self.values.get(&key) {
