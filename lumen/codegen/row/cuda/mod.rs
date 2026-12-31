@@ -158,6 +158,511 @@ fn stored(value: String, dtype: DType) -> String {
     }
 }
 
+fn is_contiguous_row(shape: &[usize], strides: &[usize], width: usize) -> bool {
+    shape.len() >= 2
+        && shape.last() == Some(&width)
+        && strides.last() == Some(&1)
+        && (shape.len() == 2 || strides == crate::tensor::contiguous_strides(shape))
+}
+
+fn tiled_kinds(body: &Graph, layouts: &Layouts) -> Option<(Vec<&'static str>, Vec<&'static str>)> {
+    let root = rows_type(body);
+    let n = width(body);
+    let rows = row_count(body);
+
+    if n <= 1 || rows == 0 {
+        return None;
+    }
+
+    let mut in_kinds = Vec::with_capacity(body.inputs().len());
+
+    for (k, &v) in body.inputs().iter().enumerate() {
+        let ty = body.type_of(v);
+        let strides = &layouts.inputs[k];
+
+        let kind = if ty.numel() == root.numel() && is_contiguous_row(&ty.shape, strides, n) {
+            "row"
+        } else if ty.numel() == n && ty.shape.last() == Some(&n) && strides.last() == Some(&1) {
+            "col"
+        } else if ty.numel() == 1 || ty.numel() == rows {
+            "scalar"
+        } else {
+            return None;
+        };
+
+        in_kinds.push(kind);
+    }
+
+    let mut out_kinds = Vec::with_capacity(body.outputs().len());
+
+    for (o, &v) in body.outputs().iter().enumerate() {
+        let ty = body.type_of(v);
+        let strides = &layouts.outputs[o];
+
+        let kind = if ty.numel() == root.numel() && is_contiguous_row(&ty.shape, strides, n) {
+            "row"
+        } else if ty.numel() == rows {
+            "scalar"
+        } else {
+            return None;
+        };
+
+        out_kinds.push(kind);
+    }
+
+    let has_tiled = in_kinds.contains(&"row") || out_kinds.contains(&"row");
+    has_tiled.then_some((in_kinds, out_kinds))
+}
+
+fn type_name(dtype: DType) -> &'static str {
+    match dtype {
+        DType::Bool => unsigned(8),
+        d => cute_type(d).expect("a CuTe dtype"),
+    }
+}
+
+fn emit_tiled(
+    body: &Graph,
+    by_value: &[bool],
+    layouts: &Layouts,
+    in_kinds: &[&str],
+    out_kinds: &[&str],
+) -> (String, String) {
+    let n = width(body);
+    let rows = row_count(body);
+    let reductions = crate::codegen::kinds::row_reductions(body);
+
+    let mut fixed = std::collections::HashMap::new();
+    let mut invariant = vec![false; body.types.len()];
+
+    for (k, &v) in body.inputs().iter().enumerate() {
+        let ty = body.type_of(v);
+
+        let expr = match in_kinds[k] {
+            "row" | "col" => {
+                let read = format!("fin{k}[v]");
+
+                match ty.dtype {
+                    DType::Bool => format!("{read} != 0"),
+                    DType::U8 | DType::U16 | DType::U32 | DType::U64 => {
+                        format!(
+                            "{read}.bitcast({})",
+                            cute_type(ty.dtype).expect("a CuTe dtype")
+                        )
+                    }
+                    _ => read,
+                }
+            }
+            _ if ty.numel() == 1 => {
+                invariant[v] = true;
+                format!("in{k}[0]")
+            }
+            _ if ty.numel() == rows => format!("in{k}[row]"),
+            _ => unreachable!("tiled input kind"),
+        };
+
+        fixed.insert(v, expr);
+    }
+
+    let mut emitter = Emitter::new(body, by_value);
+    emitter.strides = layouts.inputs.clone();
+    emitter.fixed = fixed.clone();
+
+    let mut hoist_emitter = Emitter::new(body, by_value);
+    hoist_emitter.strides = layouts.inputs.clone();
+    hoist_emitter.fixed = fixed;
+    hoist_emitter.indent = "    ".into();
+
+    let hoist_ready = |node: &Node, inv: &[bool]| -> bool {
+        if matches!(
+            node.primitive,
+            Primitive::ReduceSum { .. } | Primitive::ReduceMax { .. }
+        ) {
+            return false;
+        }
+
+        let out_numel = body.type_of(node.output).numel();
+
+        if matches!(node.primitive, Primitive::Full { .. }) {
+            return out_numel == 1 || out_numel == rows;
+        }
+
+        if matches!(
+            node.primitive,
+            Primitive::Reshape { .. } | Primitive::BroadcastInDim { .. }
+        ) {
+            return node.inputs.len() == 1 && inv[node.inputs[0]];
+        }
+
+        elementwise(&node.primitive)
+            && (out_numel == 1 || out_numel == rows)
+            && node.inputs.iter().all(|&i| inv[i])
+    };
+
+    let mut code = String::new();
+    let mut red_types = String::new();
+    let mut red_list = Vec::new();
+    let row_in_indices: Vec<usize> = in_kinds
+        .iter()
+        .enumerate()
+        .filter_map(|(k, &kind)| (kind == "row").then_some(k))
+        .collect();
+
+    let mut hoisted = vec![false; body.types.len()];
+
+    let hoist_pass = |out: &mut String,
+                      h_em: &mut Emitter<'_>,
+                      inv: &mut [bool],
+                      done: &mut [bool],
+                      em_fixed: &mut std::collections::HashMap<Var, String>| {
+        h_em.lines.clear();
+
+        for node in body.nodes() {
+            if done[node.output] || !hoist_ready(node, inv) {
+                continue;
+            }
+
+            if matches!(
+                node.primitive,
+                Primitive::Reshape { .. } | Primitive::BroadcastInDim { .. }
+            ) {
+                let src = h_em.fixed[&node.inputs[0]].clone();
+                h_em.fixed.insert(node.output, src.clone());
+                em_fixed.insert(node.output, src);
+                inv[node.output] = true;
+                done[node.output] = true;
+                continue;
+            }
+
+            let val = h_em.value(node.output, "row".into());
+            let name = h_em.local(val);
+            h_em.fixed.insert(node.output, name.clone());
+            em_fixed.insert(node.output, name);
+            inv[node.output] = true;
+            done[node.output] = true;
+        }
+
+        write!(out, "{}", h_em.lines).unwrap();
+    };
+
+    hoist_pass(
+        &mut code,
+        &mut hoist_emitter,
+        &mut invariant,
+        &mut hoisted,
+        &mut emitter.fixed,
+    );
+    emitter.locals = hoist_emitter.locals;
+
+    let reload_block = |out: &mut String| {
+        if !row_in_indices.is_empty() {
+            writeln!(out, "    if cutlass.const_expr(reload_smem):").unwrap();
+
+            for &k in &row_in_indices {
+                writeln!(out, "        cute.autovec_copy(tXs[{k}], tXr[{k}])").unwrap();
+            }
+        }
+    };
+
+    for (s, node) in reductions.iter().enumerate() {
+        let out_dtype = body.type_of(node.output).dtype;
+
+        let acc_dtype = match out_dtype {
+            DType::F16 | DType::BF16 => DType::F32,
+            d => d,
+        };
+
+        let acc_ty = cute_type(acc_dtype).expect("a CuTe dtype");
+        let init = identity(node, acc_dtype);
+        let op = reduce_op(node, out_dtype);
+        let in_dtype = body.type_of(node.inputs[0]).dtype;
+
+        if s > 0 {
+            reload_block(&mut code);
+        }
+
+        write!(red_types, "{acc_ty}, ").unwrap();
+        red_list.push(acc_ty.to_string());
+        writeln!(code, "    acc{s} = {init}").unwrap();
+        writeln!(
+            code,
+            "    for rk in cutlass.range_constexpr(loop_shape[2]):\n        for rv in cutlass.range_constexpr(loop_shape[1]):\n            if cutlass.const_expr(is_even_N) or tXpX[rv, 0, rk]:\n                col_base = tXcX[rv, 0, rk][1]\n                for vv in cutlass.range_constexpr(loop_shape[0]):\n                    v = ((vv, rv), 0, rk)\n                    j = row * Int64(width) + Int64(col_base + vv)"
+        )
+        .unwrap();
+
+        emitter.lines.clear();
+        emitter.values.clear();
+        emitter.indices.clear();
+        emitter.indent = " ".repeat(20);
+        let raw = emitter.value(node.inputs[0], "j".into());
+
+        let val = match in_dtype == acc_dtype {
+            true => raw,
+            false => format!("{raw}.to({acc_ty})"),
+        };
+
+        let next = combine_expr(node, &format!("acc{s}"), &val, out_dtype);
+        write!(code, "{}", emitter.lines).unwrap();
+        writeln!(code, "                    acc{s} = {next}").unwrap();
+        writeln!(
+            code,
+            "    r{s} = reduce_stage(acc{s}, {op}, {init}, {s}, tpr, cluster_n, bufs, mbar_ptr, {acc_ty})"
+        )
+        .unwrap();
+
+        let val_fixed = match out_dtype == acc_dtype {
+            true => format!("r{s}"),
+            false => {
+                let out_ty = cute_type(out_dtype).expect("a CuTe dtype");
+                format!("r{s}.to({out_ty})")
+            }
+        };
+
+        emitter.fixed.insert(node.output, val_fixed.clone());
+        hoist_emitter.fixed.insert(node.output, val_fixed);
+        invariant[node.output] = true;
+        hoisted[node.output] = true;
+        hoist_emitter.locals = emitter.locals;
+        hoist_pass(
+            &mut code,
+            &mut hoist_emitter,
+            &mut invariant,
+            &mut hoisted,
+            &mut emitter.fixed,
+        );
+        emitter.locals = hoist_emitter.locals;
+    }
+
+    let mut row_stores = String::new();
+    let mut elem_stores = String::new();
+
+    let mut row_emitter = Emitter::new(body, by_value);
+    row_emitter.strides = layouts.inputs.clone();
+    row_emitter.fixed = emitter.fixed.clone();
+    row_emitter.locals = emitter.locals;
+    row_emitter.indent = " ".repeat(12);
+
+    let mut elem_emitter = Emitter::new(body, by_value);
+    elem_emitter.strides = layouts.inputs.clone();
+    elem_emitter.fixed = emitter.fixed.clone();
+    elem_emitter.locals = row_emitter.locals + 1000;
+    elem_emitter.indent = " ".repeat(20);
+
+    let mut inv_by_denom = std::collections::HashMap::<String, String>::new();
+
+    for node in body.nodes() {
+        if matches!(node.primitive, Primitive::Div)
+            && body.type_of(node.output).dtype == DType::F32
+            && invariant[node.inputs[1]]
+            && !invariant[node.inputs[0]]
+            && let Some(denom) = emitter.fixed.get(&node.inputs[1])
+        {
+            let inv = inv_by_denom
+                .entry(denom.clone())
+                .or_insert_with(|| {
+                    let name = format!("inv{}", node.output);
+                    writeln!(code, "    {name} = cutlass.Float32(1.0) / {denom}").unwrap();
+                    name
+                })
+                .clone();
+
+            elem_emitter.reciprocals.insert(node.output, inv);
+        }
+    }
+
+    for (o, &v) in body.outputs().iter().enumerate() {
+        let ty = body.type_of(v);
+
+        if out_kinds[o] == "row" {
+            let value = stored(elem_emitter.value(v, "j".into()), ty.dtype);
+            writeln!(elem_stores, "                    fout{o}[v] = {value}").unwrap();
+        } else {
+            let value = stored(row_emitter.value(v, "row".into()), ty.dtype);
+            let at = gather_index("row", &ty.shape, &layouts.outputs[o]);
+            writeln!(row_stores, "            out{o}[{at}] = {value}").unwrap();
+        }
+    }
+
+    if !row_stores.is_empty() {
+        write!(
+            code,
+            "    if row < rows:\n        if cluster_y == 0 and tid == 0:\n{}{row_stores}",
+            row_emitter.lines
+        )
+        .unwrap();
+    }
+
+    if !elem_stores.is_empty() {
+        if !reductions.is_empty() {
+            reload_block(&mut code);
+        }
+
+        write!(
+            code,
+            "    for rk in cutlass.range_constexpr(loop_shape[2]):\n        for rv in cutlass.range_constexpr(loop_shape[1]):\n            if cutlass.const_expr(is_even_N) or tXpX[rv, 0, rk]:\n                col_base = tXcX[rv, 0, rk][1]\n                for vv in cutlass.range_constexpr(loop_shape[0]):\n                    v = ((vv, rv), 0, rk)\n                    j = row * Int64(width) + Int64(col_base + vv)\n{}{elem_stores}",
+            elem_emitter.lines
+        )
+        .unwrap();
+    }
+
+    let unpack = |prefix: &str, src: &str, count: usize| -> String {
+        (0..count)
+            .map(|k| format!("    {prefix}{k} = {src}[{k}]\n"))
+            .collect()
+    };
+
+    let names = |prefix: &str, count: usize| -> Vec<String> {
+        (0..count).map(|k| format!("{prefix}{k}")).collect()
+    };
+
+    let (ins, outs) = (
+        names("in", body.inputs().len()),
+        names("out", body.outputs().len()),
+    );
+
+    let in_types = body
+        .inputs()
+        .iter()
+        .map(|&v| format!("{}, ", type_name(body.type_of(v).dtype)))
+        .collect::<String>();
+
+    let out_types = body
+        .outputs()
+        .iter()
+        .map(|&v| format!("{}, ", type_name(body.type_of(v).dtype)))
+        .collect::<String>();
+
+    let in_spans = layouts.spans[..ins.len()]
+        .iter()
+        .map(|s| format!("{s}, "))
+        .collect::<String>();
+
+    let out_spans = layouts.spans[ins.len()..]
+        .iter()
+        .map(|s| format!("{s}, "))
+        .collect::<String>();
+
+    let in_type_names = body
+        .inputs()
+        .iter()
+        .map(|&v| format!("\"{}\", ", type_name(body.type_of(v).dtype)))
+        .collect::<String>();
+
+    let out_type_names = body
+        .outputs()
+        .iter()
+        .map(|&v| format!("\"{}\", ", type_name(body.type_of(v).dtype)))
+        .collect::<String>();
+
+    let red_type_names = red_list
+        .iter()
+        .map(|t| format!("\"{t}\", "))
+        .collect::<String>();
+
+    let in_k_str = in_kinds
+        .iter()
+        .map(|k| format!("\"{k}\", "))
+        .collect::<String>();
+
+    let out_k_str = out_kinds
+        .iter()
+        .map(|k| format!("\"{k}\", "))
+        .collect::<String>();
+
+    let source = format!(
+        r#"import operator
+
+import cuda.bindings.driver as cuda
+import cutlass
+import cutlass.cute as cute
+from cutlass import Int32, Int64
+
+from lumen.codegen.elementwise.cuda.kernel import FAST_MATH
+from lumen.codegen.row.cuda.kernel import TiledRowKernel, add_bf16, add_f16, reduce_stage
+
+math = {math}
+TILED = True
+IN_TYPES = ({in_type_names})
+OUT_TYPES = ({out_type_names})
+IN_KINDS = ({in_k_str})
+OUT_KINDS = ({out_k_str})
+RED_TYPES = ({red_type_names})
+
+
+@cute.jit
+def TILED_BODY(
+    ins,
+    outs,
+    fins,
+    fouts,
+    tXs,
+    tXr,
+    row,
+    cluster_y,
+    tid,
+    rows,
+    width: cutlass.Constexpr,
+    tpr: cutlass.Constexpr,
+    cluster_n: cutlass.Constexpr,
+    is_even_N: cutlass.Constexpr,
+    reload_smem: cutlass.Constexpr,
+    tXpX,
+    tXcX,
+    loop_shape: cutlass.Constexpr,
+    bufs,
+    mbar_ptr,
+):
+{unpack_ins}{unpack_outs}{unpack_fins}{unpack_fouts}{code}
+
+@cute.jit
+def launch(
+    {tensors},
+    rows: Int64,
+    blocks: Int32,
+    stream: cuda.CUstream,
+    vecsize: cutlass.Constexpr,
+    threads_per_row: cutlass.Constexpr,
+    num_threads: cutlass.Constexpr,
+    cluster_n: cutlass.Constexpr,
+    reload_smem: cutlass.Constexpr,
+):
+    kernel = TiledRowKernel(
+        TILED_BODY,
+        ({in_types}),
+        ({out_types}),
+        IN_KINDS,
+        OUT_KINDS,
+        ({in_spans}),
+        ({out_spans}),
+        {n},
+        ({red_types}),
+        vecsize,
+        threads_per_row,
+        num_threads,
+        cluster_n,
+        reload_smem,
+    )
+    kernel.launch([{ins}], [{outs}], rows, blocks, stream)
+"#,
+        math = match crate::graph_compiler::config::config().fast_math {
+            true => "FAST_MATH",
+            false => "cute.math",
+        },
+        unpack_ins = unpack("in", "ins", ins.len()),
+        unpack_outs = unpack("out", "outs", outs.len()),
+        unpack_fins = unpack("fin", "fins", ins.len()),
+        unpack_fouts = unpack("fout", "fouts", outs.len()),
+        tensors = [ins.clone(), outs.clone()].concat().join(", "),
+        ins = ins.join(", "),
+        outs = outs.join(", "),
+    );
+
+    let mut hasher = DefaultHasher::new();
+    source.hash(&mut hasher);
+
+    (format!("cuda_row_tiled_{:016x}", hasher.finish()), source)
+}
+
 impl RowCodegen for Cuda {
     type Code = (String, String);
     type Options = Layouts;
@@ -311,6 +816,9 @@ from lumen.codegen.elementwise.cuda.kernel import FAST_MATH
 from lumen.codegen.row.cuda.kernel import RowKernel, add_bf16, add_f16, reduce_stage
 
 math = {math}
+IN_TYPES = ({in_type_names})
+OUT_TYPES = ({out_type_names})
+RED_TYPES = ({red_names})
 
 
 @cute.jit
@@ -346,6 +854,27 @@ def launch(
                 true => "FAST_MATH",
                 false => "cute.math",
             },
+            in_type_names = body
+                .inputs()
+                .iter()
+                .map(|&v| format!("\"{}\", ", type_name(body.type_of(v).dtype)))
+                .collect::<String>(),
+            out_type_names = body
+                .outputs()
+                .iter()
+                .map(|&v| format!("\"{}\", ", type_name(body.type_of(v).dtype)))
+                .collect::<String>(),
+            red_names = reductions
+                .iter()
+                .map(|node| {
+                    let out_dtype = body.type_of(node.output).dtype;
+                    let acc_dtype = match out_dtype {
+                        DType::F16 | DType::BF16 => DType::F32,
+                        d => d,
+                    };
+                    format!("\"{}\", ", cute_type(acc_dtype).expect("a CuTe dtype"))
+                })
+                .collect::<String>(),
             unpack_ins = unpack("in", ins.len()),
             unpack_outs = unpack("out", outs.len()),
             fin_aliases = fin_aliases(ins.len()),
@@ -375,20 +904,24 @@ def launch(
     }
 }
 
-pub(crate) fn generated(
-    step: &StepBase,
-    layouts: Layouts,
-) -> Result<Arc<(String, String)>, String> {
-    let key = layouts
+fn layout_key(layouts: &Layouts, tag: u8) -> u64 {
+    layouts
         .inputs
         .iter()
         .chain(&layouts.outputs)
         .chain(std::iter::once(&layouts.spans))
-        .fold(0u64, |h, s| {
+        .fold(u64::from(tag), |h, s| {
             let mut hasher = DefaultHasher::new();
             (h, s).hash(&mut hasher);
             hasher.finish()
-        });
+        })
+}
+
+pub(crate) fn generated(
+    step: &StepBase,
+    layouts: Layouts,
+) -> Result<Arc<(String, String)>, String> {
+    let key = layout_key(&layouts, 0);
 
     step.memo.get(key, || {
         let by_value = vec![false; layouts.inputs.len()];
@@ -398,6 +931,25 @@ pub(crate) fn generated(
         };
 
         Cuda::row(body, &by_value, &layouts)
+    })
+}
+
+fn generated_tiled(
+    step: &StepBase,
+    layouts: &Layouts,
+    in_kinds: &[&str],
+    out_kinds: &[&str],
+) -> Result<Arc<(String, String)>, String> {
+    let key = layout_key(layouts, 1);
+
+    step.memo.get(key, || {
+        let by_value = vec![false; layouts.inputs.len()];
+
+        let Primitive::Fusion { body, .. } = &step.primitive else {
+            return Err("row: expected a row fusion step".into());
+        };
+
+        Ok(emit_tiled(body, &by_value, layouts, in_kinds, out_kinds))
     })
 }
 
@@ -436,15 +988,22 @@ impl Kernel for Row {
             spans: tensors.iter().map(Tensor::numel).collect(),
         };
 
+        let n = width(body);
+        let rows = row_count(body);
+
+        if let Some((in_kinds, out_kinds)) = tiled_kinds(body, &layouts) {
+            let code = generated_tiled(step, &layouts, &in_kinds, &out_kinds)?;
+            let (name, source) = code.as_ref();
+
+            if crate::graph_compiler::python::cuda_row(name, source, &tensors, rows, n)? {
+                return Ok(());
+            }
+        }
+
         let code = generated(step, layouts)?;
         let (name, source) = code.as_ref();
 
-        crate::graph_compiler::python::cuda_row(
-            name,
-            source,
-            &tensors,
-            row_count(body),
-            width(body),
-        )
+        crate::graph_compiler::python::cuda_row(name, source, &tensors, rows, n)?;
+        Ok(())
     }
 }

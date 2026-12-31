@@ -1323,9 +1323,8 @@ pub(crate) fn cuda_row(
     tensors: &[crate::Tensor],
     rows: usize,
     width: usize,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     current(&tensors[0]);
-    crate::profiler::launched::launched(name, || Some(source.to_string()));
 
     #[cfg(lumen_cuda_linked)]
     {
@@ -1345,15 +1344,11 @@ pub(crate) fn cuda_row(
         let key = format!("{}|{width}", driver::key(name, device, &values));
 
         let kernel = driver::compiled(&key, || {
-            let dtypes = tensors
-                .iter()
-                .map(|t| crate::codegen::devices::cuda::cute_type(t.dtype()))
-                .collect::<Option<Vec<&str>>>()
-                .ok_or(format!("{name}: a dtype CuTe has no type for"))?;
-
             let aligned = values
                 .iter()
                 .all(|v| matches!(v.class(), Class::Pointer(_, true)));
+
+            let max_smem = driver::max_shared_memory(device)?;
 
             Python::attach(|py| {
                 let (function, warps, shared, plain, types, cluster, rows_per_block): (
@@ -1367,14 +1362,16 @@ pub(crate) fn cuda_row(
                 ) = py
                     .import("lumen.codegen.row.cuda.kernel")?
                     .getattr("compile")?
-                    .call1((name, source, dtypes, aligned, width))?
+                    .call1((name, source, aligned, width, max_smem))?
                     .extract()?;
 
-                ROWS_PER_BLOCK
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get_or_insert_with(HashMap::new)
-                    .insert(function, rows_per_block);
+                if function != 0 {
+                    ROWS_PER_BLOCK
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get_or_insert_with(HashMap::new)
+                        .insert(function, rows_per_block);
+                }
 
                 Ok(driver::Compiled {
                     function,
@@ -1388,6 +1385,10 @@ pub(crate) fn cuda_row(
             .map_err(|e: PyErr| e.to_string())
         })?;
 
+        if kernel.function == 0 {
+            return Ok(false);
+        }
+
         let rows_per_block = ROWS_PER_BLOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1399,12 +1400,15 @@ pub(crate) fn cuda_row(
 
         let blocks = rows.div_ceil(rows_per_block);
         values.push(Value::Int(rows as i128));
+        crate::profiler::launched::launched(name, || Some(source.to_string()));
 
         Cuda::launch(CudaLaunch {
             kernel: &kernel,
             grid: [blocks, kernel.cluster as usize, 1],
             values: &values,
-        })
+        })?;
+
+        Ok(true)
     }
 
     #[cfg(not(lumen_cuda_linked))]
