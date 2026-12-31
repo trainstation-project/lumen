@@ -31,12 +31,7 @@ impl super::Supports for Mps {
                 ));
             }
 
-            if node.primitive.is_transcendental() && x.dtype == DType::BF16 {
-                return Err(format!(
-                    "{}: has no bfloat16 kernel on MPS, got {x}: convert to float32 first (x.to(dtype=float32))",
-                    node.primitive.name()
-                ));
-            }
+            super::check_transcendental(node, x, &[DType::BF16], "MPS")?;
 
             if let DotGeneral { .. } = node.primitive {
                 let y = graph.type_of(node.inputs[1]);

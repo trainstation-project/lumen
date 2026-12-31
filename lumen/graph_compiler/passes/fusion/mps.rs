@@ -17,22 +17,12 @@ fn backend(config: &CompilerConfig) -> Backend {
         },
     };
 
+    // The Metal GEMM's epilogue functor sees one element, not a thread's pair (`swap_epilogues: false`).
     Backend {
-        fusible,
         max_inputs: 29,
-        max_aux: 4,
-        multi_output_fusion: config.multi_output_fusion,
         reduction_epilogues: config.reduction_epilogues,
-        contraction_epilogues: config.contraction_epilogues,
-        dot_epilogue: |_, _| true,
-        expansion: |graph, dot, concat| {
-            crate::codegen::regions::expansion(graph, dot, concat).is_some()
-        },
         row_dot,
-        // The Metal GEMM's epilogue functor sees one element, not a thread's pair.
-        swap_epilogues: false,
-        combine_epilogues: false,
-        update_epilogues: false,
+        ..Backend::new(fusible, config)
     }
 }
 

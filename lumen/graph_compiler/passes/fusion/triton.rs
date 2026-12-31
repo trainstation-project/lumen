@@ -2,7 +2,6 @@ use crate::codegen::dot_general::triton::gemv_body;
 use crate::codegen::dot_general::triton::row::{dot_row_fits, row_dot};
 use crate::codegen::fusion::triton::fusible;
 use crate::codegen::fusion::triton::named;
-use crate::codegen::regions::expansion;
 use crate::graph::{Graph, Var};
 use crate::graph_compiler::device::{DeviceModule, Triton};
 use crate::graph_compiler::passes::fusion::{Backend, fuse};
@@ -17,18 +16,12 @@ fn backend(m: &DeviceModule<'_, Triton>) -> Backend {
     };
 
     Backend {
-        fusible,
-        max_inputs: usize::MAX,
-        max_aux: 4,
-        multi_output_fusion: config.multi_output_fusion,
         reduction_epilogues: config.reduction_epilogues,
-        contraction_epilogues: config.contraction_epilogues,
-        dot_epilogue: |_, _| true,
-        expansion: |graph, dot, concat| expansion(graph, dot, concat).is_some(),
         row_dot,
         swap_epilogues: true,
         combine_epilogues: true,
         update_epilogues: true,
+        ..Backend::new(fusible, config)
     }
 }
 
