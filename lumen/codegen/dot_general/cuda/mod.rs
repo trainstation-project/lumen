@@ -105,6 +105,30 @@ fn stored(value: String, dtype: DType) -> String {
     }
 }
 
+fn used(code: &str, prefix: &str, count: usize) -> Vec<usize> {
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+
+    (0..count)
+        .filter(|&k| {
+            let name = format!("{prefix}{k}");
+            let mut rest = code;
+
+            while let Some(pos) = rest.find(&name) {
+                let before = rest[..pos].chars().next_back();
+                let after = rest[pos + name.len()..].chars().next();
+
+                if before.is_none_or(|c| !is_ident(c)) && after.is_none_or(|c| !is_ident(c)) {
+                    return true;
+                }
+
+                rest = &rest[pos + name.len()..];
+            }
+
+            false
+        })
+        .collect()
+}
+
 impl GemmCodegen for Cuda {
     type Code = (String, String);
     type Options = Layouts;
@@ -317,13 +341,34 @@ impl GemmCodegen for Cuda {
             }
         }
 
-        let tensors = || body.inputs().iter().chain(outputs);
+        let used_ins = used(&code, "in", body.inputs().len());
+        let used_outs = used(&code, "out", outputs.len());
 
-        let unpack = |prefix: &str, count: usize| -> String {
-            (0..count)
-                .map(|k| format!("    {prefix}{k} = {prefix}s[{k}]\n"))
+        let unpack = |prefix: &str, indices: &[usize]| -> String {
+            indices
+                .iter()
+                .enumerate()
+                .map(|(i, k)| format!("    {prefix}{k} = {prefix}s[{i}]\n"))
                 .collect()
         };
+
+        let used_vars: Vec<Var> = used_ins
+            .iter()
+            .map(|&k| body.inputs()[k])
+            .chain(used_outs.iter().map(|&k| outputs[k]))
+            .collect();
+
+        let used_spans: Vec<usize> = used_ins
+            .iter()
+            .map(|&k| layouts.spans[k])
+            .chain(
+                used_outs
+                    .iter()
+                    .map(|&k| layouts.spans[body.inputs().len() + k]),
+            )
+            .collect();
+
+        let indices = |ks: &[usize]| -> String { ks.iter().map(|k| format!("{k}, ")).collect() };
 
         let source = format!(
             r#"import cutlass
@@ -334,11 +379,15 @@ from lumen.codegen.elementwise.cuda.kernel import FAST_MATH, vectors
 # The math functions EPILOGUE calls: CuTe's, or their fast approximations under config.compiler.fast_math.
 math = {math}
 
-# The CuTe type each tensor is stored as (a bool's a byte) and the elements it spans: the fusion's inputs, then its
-# outputs.
+# The CuTe type each tensor is stored as (a bool's a byte) and the elements it spans: the fusion's used inputs,
+# then its used outputs.
 TYPES = ({types})
 SPANS = ({spans})
 INPUTS = {inputs}
+ALL_INPUTS = {all_inputs}
+ALL_OUTPUTS = {all_outputs}
+USED_INS = ({used_in_indices})
+USED_OUTS = ({used_out_indices})
 
 # Elements of the product in a vector EPILOGUE takes.
 VECTOR = {lanes}
@@ -353,20 +402,24 @@ def EPILOGUE(ins, outs, acc, l, m, n, aligned: cutlass.Constexpr):
                 true => "FAST_MATH",
                 false => "cute.math",
             },
-            types = tensors()
+            types = used_vars
+                .iter()
                 .map(|&v| match body.type_of(v).dtype {
                     DType::Bool => format!("{}, ", unsigned(8)),
                     d => format!("{}, ", cute_type(d).expect("a CuTe dtype")),
                 })
                 .collect::<String>(),
-            spans = layouts
-                .spans
+            spans = used_spans
                 .iter()
                 .map(|n| format!("{n}, "))
                 .collect::<String>(),
-            inputs = body.inputs().len(),
-            unpack_ins = unpack("in", body.inputs().len()),
-            unpack_outs = unpack("out", outputs.len()),
+            inputs = used_ins.len(),
+            all_inputs = body.inputs().len(),
+            all_outputs = outputs.len(),
+            used_in_indices = indices(&used_ins),
+            used_out_indices = indices(&used_outs),
+            unpack_ins = unpack("in", &used_ins),
+            unpack_outs = unpack("out", &used_outs),
         );
 
         let mut hasher = DefaultHasher::new();

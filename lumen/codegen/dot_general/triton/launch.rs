@@ -305,6 +305,30 @@ fn operands<'a>(body: &Graph, dot: &Node, inputs: &'a [Tensor]) -> (&'a Tensor, 
     (operand(0), operand(1))
 }
 
+#[cfg_attr(not(lumen_cuda_linked), allow(unused_mut, unused_variables))]
+fn fit_stages(
+    mut config: Config,
+    flags: codegen::EpilogueFlags,
+    elem_bytes: usize,
+    device: crate::Device,
+) -> Config {
+    #[cfg(lumen_cuda_linked)]
+    if let crate::Device::Cuda(id) = device
+        && let Ok(limit) = crate::runtime::kernel::cuda::driver::max_shared_memory(id)
+    {
+        let halves = flags.group > 1 && !flags.interleaved;
+        let a_rows = if halves && flags.rows { 2 } else { 1 } * config.block_m;
+        let b_cols = if halves && !flags.rows { 2 } else { 1 } * config.block_n;
+        let stage_bytes = (a_rows + b_cols) * config.block_k * elem_bytes;
+
+        while config.stages > 1 && (config.stages - 1) * stage_bytes > limit {
+            config.stages -= 1;
+        }
+    }
+
+    config
+}
+
 pub(crate) fn gemm(
     step: &StepBase,
     inputs: &[Tensor],
@@ -337,7 +361,26 @@ pub(crate) fn gemm(
         (Primitive::Fusion { name, .. }, None) if name == DOT_ROW && prepared.combine.is_none() => {
             codegen::untuned_row_gemm(cols)
         }
-        _ => CONFIGS[UNTUNED],
+        _ => {
+            let elem_bytes = match &step.primitive {
+                Primitive::Fusion { body, .. } => codegen::gemm_dot(body)
+                    .map(|dot| {
+                        body.type_of(dot.inputs[0])
+                            .dtype
+                            .size_of()
+                            .max(body.type_of(dot.inputs[1]).dtype.size_of())
+                    })
+                    .unwrap_or(inputs[0].dtype().size_of()),
+                _ => inputs[0].dtype().size_of().max(inputs[1].dtype().size_of()),
+            };
+
+            fit_stages(
+                CONFIGS[UNTUNED],
+                prepared.flags,
+                elem_bytes,
+                inputs[0].device(),
+            )
+        }
     };
 
     let Primitive::Fusion { body, .. } = &step.primitive else {

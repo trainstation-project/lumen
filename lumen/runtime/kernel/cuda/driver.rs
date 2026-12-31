@@ -198,6 +198,7 @@ type DeviceGet = unsafe extern "C" fn(*mut c_int, c_int) -> c_int;
 type DeviceAttribute = unsafe extern "C" fn(*mut c_int, c_int, c_int) -> c_int;
 
 const MULTIPROCESSOR_COUNT: c_int = 16;
+const MAX_SHARED_MEMORY_PER_BLOCK_OPTIN: c_int = 97;
 
 pub(crate) struct Driver {
     pub(crate) launch: LaunchKernel,
@@ -262,32 +263,44 @@ pub(crate) fn driver() -> Result<&'static Driver, String> {
         .map_err(Clone::clone)
 }
 
-pub(crate) fn sm_count(device: usize) -> Result<usize, String> {
-    static COUNTS: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
+fn device_attribute(device: usize, attribute: c_int, what: &str) -> Result<usize, String> {
+    static VALUES: Mutex<Option<HashMap<(usize, c_int), usize>>> = Mutex::new(None);
 
-    let mut counts = COUNTS.lock().unwrap_or_else(PoisonError::into_inner);
-    let counts = counts.get_or_insert_with(HashMap::new);
+    let mut values = VALUES.lock().unwrap_or_else(PoisonError::into_inner);
+    let values = values.get_or_insert_with(HashMap::new);
 
-    if let Some(&count) = counts.get(&device) {
-        return Ok(count);
+    if let Some(&value) = values.get(&(device, attribute)) {
+        return Ok(value);
     }
 
     let driver = driver()?;
-    let (mut handle, mut count) = (0, 0);
+    let (mut handle, mut value) = (0, 0);
 
     let read = unsafe {
         match (driver.device_get)(&mut handle, device as c_int) {
-            0 => (driver.device_attribute)(&mut count, MULTIPROCESSOR_COUNT, handle),
+            0 => (driver.device_attribute)(&mut value, attribute, handle),
             e => e,
         }
     };
 
     match read {
-        0 => Ok(*counts.entry(device).or_insert(count as usize)),
+        0 => Ok(*values.entry((device, attribute)).or_insert(value as usize)),
         e => Err(format!(
-            "reading cuda:{device}'s SM count failed (CUDA driver error {e})"
+            "reading cuda:{device}'s {what} failed (CUDA driver error {e})"
         )),
     }
+}
+
+pub(crate) fn sm_count(device: usize) -> Result<usize, String> {
+    device_attribute(device, MULTIPROCESSOR_COUNT, "SM count")
+}
+
+pub(crate) fn max_shared_memory(device: usize) -> Result<usize, String> {
+    device_attribute(
+        device,
+        MAX_SHARED_MEMORY_PER_BLOCK_OPTIN,
+        "max opt-in shared memory",
+    )
 }
 
 fn captured_nodes() -> Option<usize> {
