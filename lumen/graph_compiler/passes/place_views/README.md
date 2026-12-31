@@ -7,5 +7,5 @@ instead of a copy.
 
 - `mod.rs` - the rule (`fusion_reads_strided`, which MPS codegen calls too), the `StridedOperands` trait (the
   operand layouts a device's GEMM reads in place) and the `PlaceViews` pass.
-- `cpu.rs`, `mps.rs`, `triton.rs`, `tpu.rs` - each device's `StridedOperands`: CPU accepts no strided dot operands,
-  MPS's `reads_strided`, Triton's any strides, TPU's slices of whole tiles (`dot_general::tpu::slice_view`).
+- `cpu.rs`, `cuda.rs`, `mps.rs`, `triton.rs`, `tpu.rs` - each device's `StridedOperands`: CPU and CUDA accept no
+  strided dot operands, MPS's `reads_strided`, Triton's any strides, TPU's slices of whole tiles (`dot_general::tpu::slice_view`).

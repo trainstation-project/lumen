@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use super::{Access, Dropout, Matcher, Score, Strides, body_of, fits32};
 
 mod cpu;
+mod cuda;
 #[cfg(lumen_mps_linked)]
 mod mps;
 mod tpu;
@@ -59,6 +60,7 @@ pub(crate) fn backward_of_body_strided(body: &Graph, strides: &Strides) -> Optio
 
 pub(crate) fn fuse_backward(
     graph: &Graph,
+    supports: impl Fn(&Backward) -> bool,
     together: impl Fn(&Backward) -> bool,
     mut kernel: impl FnMut(&Graph) -> String,
 ) -> Graph {
@@ -70,6 +72,9 @@ pub(crate) fn fuse_backward(
 
     for i in 0..nodes.len() {
         let Some(b) = m.backward(i) else { continue };
+        if !supports(&b) {
+            continue;
+        }
         let together = together(&b);
 
         let Some(b) = (if together { plain.backward(i) } else { Some(b) }) else {
@@ -466,6 +471,9 @@ impl<'a> Matcher<'a> {
 
 pub(crate) trait AttentionBackwards: Module {
     fn together(&self) -> impl Fn(&Backward) -> bool + 'static;
+    fn supports(&self) -> impl Fn(&Backward) -> bool + 'static {
+        |_| true
+    }
     fn backward_kernel(&mut self) -> String;
 }
 
@@ -479,7 +487,8 @@ impl<M: AttentionBackwards> CompilerPass<M> for FlashAttentionBackward {
     fn apply(&mut self, m: &mut M) -> Result<(), String> {
         let graph = m.graph().clone();
         let together = m.together();
-        *m.graph_mut() = fuse_backward(&graph, together, |_| m.backward_kernel());
+        let supports = m.supports();
+        *m.graph_mut() = fuse_backward(&graph, supports, together, |_| m.backward_kernel());
         Ok(())
     }
 }

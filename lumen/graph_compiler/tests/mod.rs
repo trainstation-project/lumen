@@ -852,6 +852,31 @@ fn a_device_runs_its_passes_in_order_and_dumps_each() {
 }
 
 #[test]
+fn cuda_runs_the_shared_gpu_pass_container() {
+    use super::Options;
+    use super::device::{Cuda, DeviceModule};
+    use super::pass_container::Passes;
+
+    let mut graph = Graph::new();
+    let x = graph.input(ty(&[4]));
+    let exp = apply(&mut graph, Exp, &[x]);
+    let square = apply(&mut graph, Mul, &[exp, exp]);
+    graph.set_outputs(&[square]).unwrap();
+
+    let options = Options::default();
+    let mut module = DeviceModule::<Cuda>::new(&graph, &options);
+    Cuda::run(&mut module).unwrap();
+
+    assert!(
+        module
+            .graph
+            .nodes()
+            .iter()
+            .any(|node| matches!(node.primitive, Primitive::Fusion { .. }))
+    );
+}
+
+#[test]
 fn attention_strides_record_only_strided_operands() {
     use super::passes::attention::Strides;
     let mut g = Graph::new();
@@ -1451,15 +1476,23 @@ fn devices_run_the_passes_they_list() {
             pass_name::ROW_PICKS,
             pass_name::TAKE_ALONG_AXIS,
             pass_name::GATHER_ROWS,
-            pass_name::DOT_STRENGTH,
-            pass_name::SPLIT_K,
             pass_name::MERGE_DOTS_BACKWARD,
             pass_name::MERGE_DOTS,
             super::passes::attention::FORWARD,
+            super::passes::attention::BACKWARD,
             pass_name::SIMPLIFY,
             pass_name::SWAP_PAIRS,
+            pass_name::DOT_STRENGTH,
+            pass_name::SPLIT_K,
+            pass_name::CANONICALIZE_DOTS,
+            pass_name::DYNAMIC_UPDATE_SLICES,
+            pass_name::NORMALIZATION_DIAMONDS,
+            pass_name::PLACE_CONCATS,
             pass_name::FUSION,
-            pass_name::ALONE
+            pass_name::PLACE_VIEWS,
+            pass_name::ALONE,
+            pass_name::CONCATS,
+            pass_name::HORIZONTAL_FUSION,
         ]
     );
 
