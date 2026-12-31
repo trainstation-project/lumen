@@ -48,8 +48,10 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 22. `canonicalize_dots` - transpose dot operands into the layout the matmul kernels read [mps, triton, tpu].
 23. `normalization_diamonds` (`FusedDiamonds`) - replace normalization rows with `row` fusions [tpu].
 24. `dot_rows` - fuse a matmul into the `row` fusion that reads its whole rows [tpu].
-25. `gather_rows` - join a row gather (an embedding lookup) with the `row` fusion reading its rows, whose kernel
-    fetches them itself; the gathered value an extra output when the residual reads it [tpu].
+25. `gather_rows` - join a row gather (an embedding lookup) into a fitting TPU `row` fusion, which fetches the
+    rows itself; keep the gathered value as an extra output when the residual reads it. Identity on CPU, CUDA,
+    MPS and Triton. Runs after `unsupported` on CPU, after `take_along_axis` on CUDA, MPS and Triton, and after
+    `dot_rows` on TPU [every device].
 26. `dynamic_update_slices` (`Updates`) - chains of `dynamic_update_slice` become one in-place fusion [mps, triton, tpu].
 27. `normalization_diamonds` (`Diamonds`) - find normalization rows and keep them for fusion [mps, triton].
 28. `fuse_dots` - fuse TPU matmuls with their slices, stacked lhs and epilogues [tpu].
@@ -66,9 +68,9 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 
 - `mod.rs` - the `Module` and `CompilerPass` traits.
 - `names.rs` - constants for pass names, used by each pass and the pass-list tests.
-- `gather_rows.rs` - the `gather_rows` pass (a single file: its code is the same wherever it runs).
+- `gather_rows/` - the TPU row-gather rewrite and the device implementations, including identities.
 - `canonicalize_dots/`, `split_k/`, `dot_rows/`, `fuse_dots/` - device-specific dot passes, each with its own shared rewrite and backend implementations.
 - `fold_dot_reshapes.rs`, `dot_strength.rs` - shared dot passes with no device-specific logic.
-- Folders with each device's answers beside the pass: `alone/`, `attention/`, `diamonds/`, `fusion/`,
+- Folders with each device's answers beside the pass: `alone/`, `attention/`, `diamonds/`, `fusion/`, `gather_rows/`,
   `horizontal/`, `layout_assignment/`, `place_concats/`, `place_views/`, `unsupported/` (each with a README); `neural_engine/`,
   `merge_dots/` and `updates/` group their files.

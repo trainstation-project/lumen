@@ -1,7 +1,7 @@
-use super::names::GATHER_ROWS;
 use crate::DType;
+use crate::codegen::devices::tpu::Tpu;
 use crate::graph::{FUSION_SEPARATOR, Graph, Node, Primitive, Var, intern};
-use crate::graph_compiler::passes::{CompilerPass, Module};
+use crate::graph_compiler::passes::gather_rows::GathersRows;
 
 /// `(gather node, optional reshape, row operand slot)`.
 type Joined = (usize, Option<usize>, usize);
@@ -294,17 +294,8 @@ fn emit(out: &mut Graph, map: &mut [Var], graph: &Graph, i: usize, joined: Optio
     }
 }
 
-pub(crate) struct GatherRows {
-    pub(crate) fits: fn(&Graph) -> bool,
-}
-
-impl<M: Module> CompilerPass<M> for GatherRows {
-    fn name(&self) -> &'static str {
-        GATHER_ROWS
-    }
-
-    fn apply(&mut self, m: &mut M) -> Result<(), String> {
-        *m.graph_mut() = gather_rows(m.graph(), self.fits);
-        Ok(())
+impl GathersRows for Tpu {
+    fn rewrite(graph: &mut Graph) {
+        *graph = gather_rows(graph, crate::codegen::row::tpu::fits);
     }
 }
