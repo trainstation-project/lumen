@@ -7,21 +7,10 @@ use crate::graph_compiler::passes::diamonds::Row;
 use crate::graph_compiler::passes::fusion::{self as shared, Backend};
 
 fn backend(config: &CompilerConfig) -> Backend {
-    // Without `linear_reordering`, joining a row wider than one tile reads the rows back anyway.
-    let row_dot: fn(&Graph) -> bool = match config.linear_reordering {
-        true => |body| crate::codegen::dot_general::mps::row_dot(body).is_some(),
-        false => |body| {
-            crate::codegen::dot_general::mps::row_dot(body).is_some()
-                && crate::codegen::row::mps::row_shape(body).1
-                    <= crate::codegen::dot_general::mps::ROW_TILE
-        },
-    };
-
     // The Metal GEMM's epilogue functor sees one element, not a thread's pair (`swap_epilogues: false`).
     Backend {
         max_inputs: 29,
         reduction_epilogues: config.reduction_epilogues,
-        row_dot,
         ..Backend::new(fusible, config)
     }
 }

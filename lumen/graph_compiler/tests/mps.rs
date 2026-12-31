@@ -27,7 +27,7 @@ fn ty(dtype: DType, shape: &[usize]) -> TensorType {
 fn fuse(g: &Graph) -> Graph {
     let config = CompilerConfig::default();
 
-    crate::graph_compiler::passes::fusion::mps::fuse(
+    let fused = crate::graph_compiler::passes::fusion::mps::fuse(
         g,
         &crate::graph_compiler::passes::diamonds::diamonds(g, fusion::fusible),
         &[],
@@ -37,7 +37,9 @@ fn fuse(g: &Graph) -> Graph {
                 .unwrap()
                 .0
         },
-    )
+    );
+
+    crate::graph_compiler::passes::dot_rows::mps::merge(&fused, &config)
 }
 
 fn fused_primitives(g: &Graph, inputs: &[Tensor]) -> Vec<&'static str> {
