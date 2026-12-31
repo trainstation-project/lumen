@@ -19,4 +19,8 @@ impl super::Forms for Tpu {
     fn bytes(t: &TensorType) -> usize {
         crate::device::tpu::layout::bytes(t.dtype, &t.shape).unwrap_or(usize::MAX)
     }
+
+    fn rewrite(graph: &mut Graph) {
+        *graph = super::assign::<Self>(graph);
+    }
 }

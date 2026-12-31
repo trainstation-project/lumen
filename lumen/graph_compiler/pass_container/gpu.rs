@@ -78,7 +78,6 @@ where
     passes.push(Box::new(Unsupported::of::<D>()));
     passes.push(Box::new(RowPicks));
     passes.push(Box::new(TakeAlongAxis));
-    passes.push(Box::new(GatherRows));
 
     if fuse && config.fused_linear_cross_entropy {
         passes.push(Box::new(ChunkedCrossEntropy));
@@ -97,14 +96,17 @@ where
     if fuse && config.flash_attention {
         passes.push(Box::new(FlashAttention));
         passes.push(Box::new(FlashAttentionBackward));
+        passes.push(Box::new(AttentionLayouts));
     }
 
     if fuse && config.fused_linear_cross_entropy {
         passes.push(Box::new(LinearCrossEntropy));
     }
 
+    passes.push(Box::new(FoldDotReshapes));
     passes.push(Box::new(Simplify { matched: true }));
     passes.push(Box::new(SwapPairs));
+    passes.push(Box::new(SinkReshapes));
     passes.push(Box::new(DotStrength));
 
     if config.neural_engine {
@@ -121,6 +123,12 @@ where
         passes.push(Box::new(SplitK));
     }
 
+    if fuse && config.merge_dots && late_merge {
+        passes.push(Box::new(MergeDots {
+            target: target.take().expect("one merge target"),
+        }));
+    }
+
     passes.push(Box::new(CanonicalizeDots::of::<D>()));
 
     if fuse {
@@ -129,10 +137,16 @@ where
 
     if fuse && config.normalization_diamonds {
         passes.push(Box::new(Diamonds::of::<D>()));
+        passes.push(Box::new(DotRows));
+        passes.push(Box::new(GatherRows));
     }
 
     if fuse {
+        passes.push(Box::new(FuseDots));
         passes.push(Box::new(PlaceConcats));
+    }
+
+    if fuse || always_fuse {
         passes.push(Box::new(Fusion));
     }
 
