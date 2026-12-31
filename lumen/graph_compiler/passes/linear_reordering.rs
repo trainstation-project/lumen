@@ -1,5 +1,6 @@
 //! Moves linear operand factors past matmuls (CODA); shifts rounding to the unscaled value.
 
+use super::names::LINEAR_REORDERING;
 use crate::DType;
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::passes::{CompilerPass, Module};
@@ -258,7 +259,7 @@ pub(crate) struct LinearReordering {
 
 impl<M: Module> CompilerPass<M> for LinearReordering {
     fn name(&self) -> &'static str {
-        "linear_reordering"
+        LINEAR_REORDERING
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {

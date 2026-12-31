@@ -144,7 +144,7 @@ impl Updates {
 
 impl<M: Module> CompilerPass<M> for Updates {
     fn name(&self) -> &'static str {
-        "dynamic_update_slices"
+        crate::graph_compiler::passes::names::DYNAMIC_UPDATE_SLICES
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {

@@ -1,3 +1,4 @@
+use super::names::NEURAL_ENGINE;
 use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::CompilerPass;
 
@@ -23,7 +24,7 @@ pub(crate) struct NeuralEngine;
 
 impl<D: Offloads> CompilerPass<DeviceModule<'_, D>> for NeuralEngine {
     fn name(&self) -> &'static str {
-        "neural_engine"
+        NEURAL_ENGINE
     }
 
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {

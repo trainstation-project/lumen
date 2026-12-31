@@ -3,6 +3,7 @@ pub(crate) mod mps;
 mod tpu;
 mod triton;
 
+use super::names::HORIZONTAL_FUSION;
 use crate::codegen::layout::{MAX_HEROES, transpose_tiling};
 use crate::graph::{Graph, Node, Primitive, Scope, Var, intern};
 use crate::graph_compiler::device::DeviceModule;
@@ -531,7 +532,7 @@ impl HorizontalFusion {
 
 impl<D: HorizontallyFuses> CompilerPass<DeviceModule<'_, D>> for HorizontalFusion {
     fn name(&self) -> &'static str {
-        "horizontal_fusion"
+        HORIZONTAL_FUSION
     }
 
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {

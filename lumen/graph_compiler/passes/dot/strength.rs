@@ -107,7 +107,7 @@ pub(crate) struct DotStrength;
 
 impl<M: Module> CompilerPass<M> for DotStrength {
     fn name(&self) -> &'static str {
-        "dot_strength"
+        crate::graph_compiler::passes::names::DOT_STRENGTH
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {

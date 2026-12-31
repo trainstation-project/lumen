@@ -60,7 +60,7 @@ impl CanonicalizeDots {
 
 impl<D: DotLayouts> CompilerPass<DeviceModule<'_, D>> for CanonicalizeDots {
     fn name(&self) -> &'static str {
-        "canonicalize_dots"
+        crate::graph_compiler::passes::names::CANONICALIZE_DOTS
     }
 
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {

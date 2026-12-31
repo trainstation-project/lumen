@@ -587,7 +587,7 @@ pub(crate) struct FuseDots;
 
 impl<D: FusesDots> CompilerPass<DeviceModule<'_, D>> for FuseDots {
     fn name(&self) -> &'static str {
-        "fuse_dots"
+        crate::graph_compiler::passes::names::FUSE_DOTS
     }
 
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {

@@ -1,3 +1,4 @@
+use super::names::SINK_RESHAPES;
 use crate::graph::{Graph, Node, Primitive, TensorType, Var};
 use crate::graph_compiler::elementwise;
 use crate::graph_compiler::passes::cse::Cse;
@@ -331,7 +332,7 @@ pub(crate) struct SinkReshapes;
 
 impl<M: Module> CompilerPass<M> for SinkReshapes {
     fn name(&self) -> &'static str {
-        "sink_reshapes"
+        SINK_RESHAPES
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {

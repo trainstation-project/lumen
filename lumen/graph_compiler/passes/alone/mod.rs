@@ -4,6 +4,7 @@ mod mps;
 mod tpu;
 mod triton;
 
+use super::names::ALONE;
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::passes::CompilerPass;
 
@@ -19,7 +20,7 @@ pub(crate) struct Alone;
 
 impl<M: Lone> CompilerPass<M> for Alone {
     fn name(&self) -> &'static str {
-        "alone"
+        ALONE
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {

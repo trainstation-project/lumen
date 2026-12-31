@@ -1,3 +1,4 @@
+use super::names::PRESERVE_PRECISION;
 use crate::graph::{Graph, Primitive, Var};
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
@@ -39,7 +40,7 @@ pub(crate) struct PreservePrecision;
 
 impl<M: Module> CompilerPass<M> for PreservePrecision {
     fn name(&self) -> &'static str {
-        "preserve_precision"
+        PRESERVE_PRECISION
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {

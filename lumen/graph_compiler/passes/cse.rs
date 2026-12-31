@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use super::names::CSE;
 use crate::graph::{Graph, Primitive, Var};
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
@@ -9,7 +10,7 @@ pub(crate) struct Cse;
 
 impl<M: Module> CompilerPass<M> for Cse {
     fn name(&self) -> &'static str {
-        "cse"
+        CSE
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {
