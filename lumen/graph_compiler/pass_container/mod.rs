@@ -150,7 +150,6 @@ where
 
     if fuse && config.normalization_diamonds {
         passes.push(Box::new(Diamonds::of::<D>()));
-        passes.push(Box::new(DotRows));
         passes.push(Box::new(GatherRows));
     }
 
@@ -161,6 +160,10 @@ where
 
     if fuse || always_fuse {
         passes.push(Box::new(Fusion));
+    }
+
+    if fuse && config.contraction_epilogues {
+        passes.push(Box::new(DotRows));
     }
 
     passes.push(Box::new(LayoutAssignment::of::<D>()));

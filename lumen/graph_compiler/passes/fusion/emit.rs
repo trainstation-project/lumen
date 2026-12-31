@@ -3,7 +3,6 @@ use super::dot_epilogues::DotEpilogues;
 use super::reduction_epilogues::ReductionEpilogues;
 use super::{Backend, label};
 use crate::graph::{Graph, Primitive, Var};
-use crate::graph_compiler::passes::diamonds::Row;
 
 pub(super) type Fusions = Vec<Option<(Vec<usize>, Vec<Var>)>>;
 
@@ -84,97 +83,6 @@ pub(super) fn fusions(
             host.iter_mut()
                 .filter(|h| **h == Some(f))
                 .for_each(|h| *h = None);
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn row_dots(
-    a: &Analysis,
-    rows: &[Row],
-    backend: &Backend,
-    dots: &DotEpilogues,
-    root: &mut [bool],
-    host: &mut Vec<Option<usize>>,
-    fusions: &mut Fusions,
-) {
-    let (graph, nodes, producer, is_output, live) =
-        (a.graph, a.nodes, &a.producer, &a.is_output, &a.live);
-
-    let dot_end = &dots.end;
-    let row_root = |i: usize| rows.iter().any(|r| r.root == i);
-
-    for d in 0..nodes.len() {
-        let dot = matches!(nodes[d].primitive, Primitive::DotGeneral { .. });
-
-        if !backend.contraction_epilogues || !dot || !live[d] {
-            continue;
-        }
-
-        let p = dot_end[d].unwrap_or(d);
-        let v = nodes[p].output;
-
-        if !root[p] || host[p].is_some() {
-            continue;
-        }
-
-        let Some(f) = (0..nodes.len()).find(|&f| {
-            fusions[f]
-                .as_ref()
-                .is_some_and(|(_, reads)| reads.contains(&v))
-                && row_root(f)
-        }) else {
-            continue;
-        };
-
-        let read_by = |w: Var| -> Vec<usize> {
-            (0..nodes.len())
-                .filter(|&i| live[i] && root[i] && host[i].is_none())
-                .filter(|&i| match &fusions[i] {
-                    Some((_, reads)) => reads.contains(&w),
-                    None => nodes[i].inputs.contains(&w),
-                })
-                .collect()
-        };
-
-        let written: Vec<Var> = std::iter::once(v)
-            .chain(
-                (0..nodes.len())
-                    .filter(|&h| host[h] == Some(p))
-                    .map(|h| nodes[h].output),
-            )
-            .collect();
-
-        // Every value the dot fusion writes must be read only at or after the row fusion.
-        if !written.iter().all(|&w| read_by(w).iter().all(|&i| i >= f)) {
-            continue;
-        }
-
-        let elsewhere = is_output[v] || read_by(v).iter().any(|&i| i != f);
-        let before = host.clone();
-        root[p] = false;
-
-        for h in host.iter_mut().filter(|h| **h == Some(p)) {
-            *h = Some(f);
-        }
-
-        if elsewhere {
-            host[p] = Some(f);
-        }
-
-        let hosted = |q: usize| (root[q] || host[q].is_some()) && host[q] != Some(f);
-
-        let starts: Vec<usize> = std::iter::once(f)
-            .chain((0..nodes.len()).filter(|&h| host[h] == Some(f)))
-            .collect();
-
-        let (members, reads) = members(graph, producer, hosted, &starts);
-        let others: Vec<Var> = starts[1..].iter().map(|&h| nodes[h].output).collect();
-        let body = body(graph, &members, &reads, nodes[f].output, &others);
-
-        match reads.len() <= backend.max_inputs && (backend.row_dot)(&body) {
-            true => fusions[f] = Some((members, reads)),
-            false => (root[p], *host) = (true, before),
         }
     }
 }

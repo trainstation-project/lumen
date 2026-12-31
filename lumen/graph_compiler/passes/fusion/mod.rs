@@ -27,7 +27,6 @@ pub(crate) struct Backend {
     pub contraction_epilogues: bool,
     pub dot_epilogue: fn(&Graph, &Node) -> bool,
     pub expansion: fn(&Graph, &Node, &Node) -> bool,
-    pub row_dot: fn(&Graph) -> bool,
     /// Allow distance-1 `SwapPairs` (threads hold adjacent elements side by side).
     pub swap_epilogues: bool,
     pub combine_epilogues: bool,
@@ -47,7 +46,6 @@ impl Backend {
             expansion: |graph, dot, concat| {
                 crate::codegen::regions::expansion(graph, dot, concat).is_some()
             },
-            row_dot: |_| false,
             swap_epilogues: false,
             combine_epilogues: false,
             update_epilogues: false,
@@ -91,17 +89,7 @@ pub(crate) fn fuse(
     let reductions = reduction_epilogues::reduction_epilogues(&a, &rows, backend, &dots);
     let mut root = hosts::roots(&a, &rows, &reductions, &dots);
     let mut host = hosts::hosts(&a, &rows, backend, &root, &reductions, &dots);
-    let mut fusions = emit::fusions(&a, backend, &mut root, &mut host);
-
-    emit::row_dots(
-        &a,
-        &rows,
-        backend,
-        &dots,
-        &mut root,
-        &mut host,
-        &mut fusions,
-    );
+    let fusions = emit::fusions(&a, backend, &mut root, &mut host);
 
     emit::emitted(
         &a,
