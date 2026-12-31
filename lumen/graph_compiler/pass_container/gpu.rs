@@ -2,6 +2,7 @@ use super::Pass;
 use crate::graph::{Graph, Node};
 use crate::graph_compiler::CompilerConfig;
 use crate::graph_compiler::device::{Device, DeviceModule};
+use crate::graph_compiler::passes::IdentityPass;
 use crate::graph_compiler::passes::alone::{Alone, Lone};
 use crate::graph_compiler::passes::attention::{
     AttentionBackwards, Attentions, FlashAttention, FlashAttentionBackward,
@@ -23,7 +24,8 @@ use crate::graph_compiler::passes::place_views::{PlaceViews, StridedOperands};
 use crate::graph_compiler::passes::preserve_precision::PreservePrecision;
 use crate::graph_compiler::passes::row_picks::{PicksRows, RowPicks};
 use crate::graph_compiler::passes::simplify::Simplify;
-use crate::graph_compiler::passes::split_k::{SplitK, SplitsK};
+use crate::graph_compiler::passes::split_k::SplitK;
+use crate::graph_compiler::passes::swap_pairs::SwapPairs as SwapPairsPass;
 use crate::graph_compiler::passes::swap_pairs::SwapPairs;
 use crate::graph_compiler::passes::take_along_axis::TakeAlongAxis;
 use crate::graph_compiler::passes::unsupported::{Supports, Unsupported};
@@ -45,9 +47,10 @@ where
         + NormalizationRows
         + Offloads
         + PicksRows
-        + SplitsK
         + StridedOperands
-        + Supports,
+        + Supports
+        + IdentityPass<SplitK>
+        + IdentityPass<SwapPairsPass>,
     DeviceModule<'a, D>: Attentions + AttentionBackwards + Lone + Rechecks,
 {
     let fuse = config.fuse;

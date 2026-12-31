@@ -832,7 +832,17 @@ fn a_device_runs_its_passes_in_order_and_dumps_each() {
             "cpu.01.cse.txt",
             "cpu.02.simplify.txt",
             "cpu.03.unsupported.txt",
-            "cpu.04.simplify.txt"
+            "cpu.04.row_picks.txt",
+            "cpu.05.take_along_axis.txt",
+            "cpu.06.gather_rows.txt",
+            "cpu.07.simplify.txt",
+            "cpu.08.swap_pairs.txt",
+            "cpu.09.dot_strength.txt",
+            "cpu.10.split_k.txt",
+            "cpu.11.canonicalize_dots.txt",
+            "cpu.12.place_views.txt",
+            "cpu.13.alone.txt",
+            "cpu.14.concats.txt"
         ]
     );
 
@@ -1420,8 +1430,16 @@ fn devices_run_the_passes_they_list() {
             pass_name::SIMPLIFY,
             pass_name::UNSUPPORTED,
             pass_name::ROW_PICKS,
+            pass_name::TAKE_ALONG_AXIS,
             pass_name::GATHER_ROWS,
             pass_name::SIMPLIFY,
+            pass_name::SWAP_PAIRS,
+            pass_name::DOT_STRENGTH,
+            pass_name::SPLIT_K,
+            pass_name::CANONICALIZE_DOTS,
+            pass_name::PLACE_VIEWS,
+            pass_name::ALONE,
+            pass_name::CONCATS,
         ]
     );
     assert_eq!(
@@ -1433,6 +1451,8 @@ fn devices_run_the_passes_they_list() {
             pass_name::ROW_PICKS,
             pass_name::TAKE_ALONG_AXIS,
             pass_name::GATHER_ROWS,
+            pass_name::DOT_STRENGTH,
+            pass_name::SPLIT_K,
             pass_name::MERGE_DOTS_BACKWARD,
             pass_name::MERGE_DOTS,
             super::passes::attention::FORWARD,
@@ -1490,8 +1510,8 @@ fn devices_run_the_passes_they_list() {
             pass_name::SWAP_PAIRS,
             pass_name::SINK_RESHAPES,
             pass_name::DOT_STRENGTH,
-            pass_name::MERGE_DOTS,
             pass_name::SPLIT_K,
+            pass_name::MERGE_DOTS,
             pass_name::CANONICALIZE_DOTS,
             pass_name::NORMALIZATION_DIAMONDS,
             pass_name::DOT_ROWS,

@@ -67,12 +67,12 @@ impl Passes for Tpu {
         passes.push(Box::new(SinkReshapes));
         passes.push(Box::new(DotStrength));
 
-        if fuse && config.merge_dots {
-            passes.push(Box::new(MergeDots { target }));
-        }
-
         if config.split_k {
             passes.push(Box::new(SplitK));
+        }
+
+        if fuse && config.merge_dots {
+            passes.push(Box::new(MergeDots { target }));
         }
 
         passes.push(Box::new(CanonicalizeDots::of::<Self>()));

@@ -4,6 +4,7 @@ use crate::graph_compiler::passes::diamonds::Row;
 pub(crate) use crate::graph_compiler::{constant, elementwise, label};
 
 mod analysis;
+mod cpu;
 mod cuda;
 mod dot_epilogues;
 mod emit;

@@ -1,5 +1,6 @@
 use super::{Access, Dropout, Matcher, Score, Strides, body_of, fits32};
 
+mod cpu;
 mod cuda;
 #[cfg(lumen_mps_linked)]
 mod mps;

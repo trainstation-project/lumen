@@ -1,28 +1,13 @@
 use super::{Pass, Passes};
 use crate::graph_compiler::CompilerConfig;
 use crate::graph_compiler::device::{Cpu, DeviceModule};
-use crate::graph_compiler::passes::cse::Cse;
-use crate::graph_compiler::passes::gather_rows::GatherRows;
-use crate::graph_compiler::passes::preserve_precision::PreservePrecision;
-use crate::graph_compiler::passes::row_picks::RowPicks;
-use crate::graph_compiler::passes::simplify::Simplify;
-use crate::graph_compiler::passes::unsupported::Unsupported;
 
 impl Passes for Cpu {
     fn passes<'a>(config: &CompilerConfig) -> Vec<Pass<DeviceModule<'a, Cpu>>> {
-        let mut passes: Vec<Pass<DeviceModule<'a, Cpu>>> = Vec::new();
+        let mut config = config.clone();
+        config.fuse = false;
+        config.linear_reordering = false;
 
-        if config.preserve_precision {
-            passes.push(Box::new(PreservePrecision));
-        }
-
-        passes.push(Box::new(Cse));
-        passes.push(Box::new(Simplify { matched: false }));
-        passes.push(Box::new(Unsupported::of::<Self>()));
-        passes.push(Box::new(RowPicks));
-        passes.push(Box::new(GatherRows));
-        passes.push(Box::new(Simplify { matched: true }));
-
-        passes
+        super::gpu::passes::<Cpu>(&config, |_, _| false, 1, 1)
     }
 }

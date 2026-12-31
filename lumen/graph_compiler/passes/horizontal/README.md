@@ -12,5 +12,6 @@ kernel fits the device's buffer limit).
   grouping, 64 buffers; with `fuse`.
 - `tpu.rs` - TPU's candidates (non-scalar `elementwise` fusions of TPU-fusible nodes not written into a concat),
   grouping by shape, 32 buffers; always.
+- `cpu.rs` - CPU's candidate rule always rejects nodes; CPU disables fusion in the shared GPU pass container.
 
 MPS merges kernels inside its own fusion pass instead (`fusion/mps.rs`).

@@ -1,20 +1,25 @@
 use super::names::SWAP_PAIRS;
 use crate::graph::{Graph, Node, Primitive, Var};
-use crate::graph_compiler::passes::{CompilerPass, Module};
+use crate::graph_compiler::device::{Device, DeviceModule};
+use crate::graph_compiler::passes::{CompilerPass, IdentityPass, Module};
 use crate::{DType, Scalar};
+
+mod cpu;
+mod cuda;
+#[cfg(lumen_mps_linked)]
+mod mps;
+mod tpu;
+mod triton;
 
 pub(crate) struct SwapPairs;
 
-impl<M: Module> CompilerPass<M> for SwapPairs {
+impl<D: Device + IdentityPass<SwapPairs>> CompilerPass<DeviceModule<'_, D>> for SwapPairs {
     fn name(&self) -> &'static str {
         SWAP_PAIRS
     }
 
-    fn apply(&mut self, m: &mut M) -> Result<(), String> {
-        if let Some(graph) = swapped(m.graph()) {
-            *m.graph_mut() = graph;
-        }
-
+    fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
+        D::rewrite(m.graph_mut());
         Ok(())
     }
 }
