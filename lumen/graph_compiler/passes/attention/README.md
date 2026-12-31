@@ -10,7 +10,7 @@ Flash attention. These passes find forward and backward attention written as pri
 - `layouts.rs` - the `AttentionLayouts` pass and `TiledAttentions` trait for TPU whole-tile kernels.
 - `tpu.rs` - TPU's `TiledAttentions` implementation.
 
-Gates: both directions run with `flash_attention`, and `fuse` too on MPS, Triton and CUDA. TPU runs both without `fuse`; CPU runs neither.
+Gates: both directions run with `fuse` and `flash_attention` on MPS, Triton, CUDA and TPU; CPU runs neither.
 
 ## Invariants
 
