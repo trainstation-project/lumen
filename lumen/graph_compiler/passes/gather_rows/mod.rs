@@ -1,7 +1,15 @@
 use super::names::GATHER_ROWS;
 use crate::DType;
 use crate::graph::{FUSION_SEPARATOR, Graph, Node, Primitive, Var, intern};
+use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
+
+mod cpu;
+mod cuda;
+#[cfg(lumen_mps_linked)]
+mod mps;
+mod tpu;
+mod triton;
 
 /// `(gather node, optional reshape, row operand slot)`.
 type Joined = (usize, Option<usize>, usize);
@@ -294,17 +302,19 @@ fn emit(out: &mut Graph, map: &mut [Var], graph: &Graph, i: usize, joined: Optio
     }
 }
 
-pub(crate) struct GatherRows {
-    pub(crate) fits: fn(&Graph) -> bool,
+pub(crate) trait GathersRows {
+    fn rewrite(graph: &Graph) -> Graph;
 }
 
-impl<M: Module> CompilerPass<M> for GatherRows {
+pub(crate) struct GatherRows;
+
+impl<D: GathersRows> CompilerPass<DeviceModule<'_, D>> for GatherRows {
     fn name(&self) -> &'static str {
         GATHER_ROWS
     }
 
-    fn apply(&mut self, m: &mut M) -> Result<(), String> {
-        *m.graph_mut() = gather_rows(m.graph(), self.fits);
+    fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
+        *m.graph_mut() = D::rewrite(m.graph());
         Ok(())
     }
 }

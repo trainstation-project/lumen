@@ -12,6 +12,7 @@ use crate::graph_compiler::passes::cse::Cse;
 use crate::graph_compiler::passes::diamonds::{Diamonds, NormalizationRows};
 use crate::graph_compiler::passes::dot_strength::DotStrength;
 use crate::graph_compiler::passes::fusion::{Fuses, Fusion};
+use crate::graph_compiler::passes::gather_rows::{GatherRows, GathersRows};
 use crate::graph_compiler::passes::horizontal::{HorizontalFusion, HorizontallyFuses};
 use crate::graph_compiler::passes::linear_cross_entropy::LinearCrossEntropy;
 use crate::graph_compiler::passes::linear_reordering::LinearReordering;
@@ -37,6 +38,7 @@ where
     D: Device
         + DotLayouts
         + Fuses
+        + GathersRows
         + HorizontallyFuses
         + Merges
         + NormalizationRows
@@ -64,6 +66,7 @@ where
     passes.push(Box::new(Simplify { matched: false }));
     passes.push(Box::new(Unsupported::of::<D>()));
     passes.push(Box::new(TakeAlongAxis));
+    passes.push(Box::new(GatherRows));
 
     if fuse && config.fused_linear_cross_entropy {
         passes.push(Box::new(ChunkedCrossEntropy));

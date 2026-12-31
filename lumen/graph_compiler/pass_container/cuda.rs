@@ -5,6 +5,7 @@ use crate::graph_compiler::passes::alone::Alone;
 use crate::graph_compiler::passes::attention::FlashAttention;
 use crate::graph_compiler::passes::cse::Cse;
 use crate::graph_compiler::passes::fusion::Fusion;
+use crate::graph_compiler::passes::gather_rows::GatherRows;
 use crate::graph_compiler::passes::merge_dots::{MergeDots, MergeDotsBackward, Target};
 use crate::graph_compiler::passes::preserve_precision::PreservePrecision;
 use crate::graph_compiler::passes::simplify::Simplify;
@@ -34,6 +35,7 @@ impl Passes for Cuda {
         passes.push(Box::new(Simplify { matched: false }));
         passes.push(Box::new(Unsupported::of::<Self>()));
         passes.push(Box::new(TakeAlongAxis));
+        passes.push(Box::new(GatherRows));
 
         // The merged gradients are sliced in a GEMM epilogue, so the backward merge needs them.
         if fuse && config.contraction_epilogues && config.merge_dots {
