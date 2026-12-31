@@ -165,7 +165,20 @@ def test_dump_to_writes_each_pass(compiler, tmp_path, device):
             lumen.graph_compiler.Plan(graph, d)
     steps = {p.name.split(".", 1)[1] for p in tmp_path.iterdir()}
     assert {"cpu.00.input.txt", "cpu.01.cse.txt", "cpu.02.simplify.txt"} <= steps
-    assert {"cpu.03.unsupported.txt", "cpu.04.simplify.txt"} <= steps
+    assert {
+        "cpu.03.unsupported.txt",
+        "cpu.04.row_picks.txt",
+        "cpu.05.take_along_axis.txt",
+        "cpu.06.gather_rows.txt",
+        "cpu.07.simplify.txt",
+        "cpu.08.swap_pairs.txt",
+        "cpu.09.dot_strength.txt",
+        "cpu.10.split_k.txt",
+        "cpu.11.canonicalize_dots.txt",
+        "cpu.12.place_views.txt",
+        "cpu.13.alone.txt",
+        "cpu.14.concats.txt",
+    } <= steps
     if "mps" in devices:
         mps = sorted(s for s in steps if s.startswith("mps."))
         tail = ["place_views", "alone", "concats", "horizontal_fusion"]
