@@ -295,7 +295,7 @@ fn emit(out: &mut Graph, map: &mut [Var], graph: &Graph, i: usize, joined: Optio
 }
 
 impl GathersRows for Tpu {
-    fn rewrite(graph: &Graph) -> Graph {
-        gather_rows(graph, crate::codegen::row::tpu::fits)
+    fn rewrite(graph: &mut Graph) {
+        *graph = gather_rows(graph, crate::codegen::row::tpu::fits);
     }
 }

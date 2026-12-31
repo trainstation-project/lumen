@@ -11,7 +11,7 @@ mod tpu;
 mod triton;
 
 pub(crate) trait GathersRows {
-    fn rewrite(graph: &Graph) -> Graph;
+    fn rewrite(graph: &mut Graph);
 }
 
 pub(crate) struct GatherRows;
@@ -22,7 +22,7 @@ impl<D: GathersRows> CompilerPass<DeviceModule<'_, D>> for GatherRows {
     }
 
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
-        *m.graph_mut() = D::rewrite(m.graph());
+        D::rewrite(m.graph_mut());
         Ok(())
     }
 }
