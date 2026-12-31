@@ -22,7 +22,7 @@ use crate::graph::Primitive;
 use crate::graph::TensorType;
 use crate::graph::Var;
 use crate::graph_compiler::CompilerConfig;
-use crate::graph_compiler::passes::dot::canonicalize::matmul_order;
+use crate::graph_compiler::passes::canonicalize_dots::matmul_order;
 use crate::plan::step::mps::Encoding;
 use crate::plan::{Buffer, MpsStep, StepBase};
 use crate::runtime::kernel::Launch as _;

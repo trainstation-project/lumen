@@ -1,12 +1,19 @@
+use super::{CompilerConfig, Options};
+use crate::graph::Graph;
+
 pub(crate) mod alone;
 #[cfg_attr(not(lumen_mps_linked), allow(dead_code))]
 pub(crate) mod attention;
+pub(crate) mod canonicalize_dots;
 #[cfg_attr(not(lumen_mps_linked), allow(dead_code))]
 pub(crate) mod chunked_cross_entropy;
 #[cfg_attr(not(lumen_mps_linked), allow(dead_code))]
 pub(crate) mod cse;
 pub(crate) mod diamonds;
-pub(crate) mod dot;
+pub(crate) mod dot_rows;
+pub(crate) mod dot_strength;
+pub(crate) mod fold_dot_reshapes;
+pub(crate) mod fuse_dots;
 pub(crate) mod fusion;
 pub(crate) mod gather_rows;
 pub(crate) mod horizontal;
@@ -23,14 +30,12 @@ pub(crate) mod preserve_precision;
 pub(crate) mod row_picks;
 pub(crate) mod simplify;
 pub(crate) mod sink_reshapes;
+pub(crate) mod split_k;
 pub(crate) mod swap_pairs;
 #[cfg_attr(not(lumen_mps_linked), allow(dead_code))]
 pub(crate) mod take_along_axis;
 pub(crate) mod unsupported;
 pub(crate) mod updates;
-
-use super::{CompilerConfig, Options};
-use crate::graph::Graph;
 
 pub(crate) trait Module {
     fn graph(&self) -> &Graph;
