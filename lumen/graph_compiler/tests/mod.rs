@@ -1423,6 +1423,7 @@ fn devices_run_the_passes_they_list() {
             "merge_dots_backward",
             "merge_dots",
             super::passes::attention::FORWARD,
+            "linear_cross_entropy",
             "simplify",
             "swap_pairs",
             "fusion",
