@@ -1198,37 +1198,6 @@ impl<D: NormalizationRows> CompilerPass<DeviceModule<'_, D>> for Diamonds {
     }
 }
 
-pub(crate) trait FusedRows {
-    fn fusible(graph: &crate::graph::Graph, node: &crate::graph::Node) -> bool;
-    fn fits(body: &crate::graph::Graph) -> bool;
-}
-
-pub(crate) struct FusedDiamonds {
-    pub fusible: Fusible,
-    pub fits: fn(&Graph) -> bool,
-}
-
-impl FusedDiamonds {
-    pub(crate) fn of<D: FusedRows>() -> Self {
-        FusedDiamonds {
-            fusible: D::fusible,
-            fits: D::fits,
-        }
-    }
-}
-
-impl<D: FusedRows> CompilerPass<DeviceModule<'_, D>> for FusedDiamonds {
-    fn name(&self) -> &'static str {
-        NORMALIZATION_DIAMONDS
-    }
-
-    fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
-        let rows = diamonds(m.graph(), self.fusible);
-        *m.graph_mut() = fused(m.graph(), &rows, self.fusible, self.fits);
-        Ok(())
-    }
-}
-
 pub(crate) fn partials(
     graph: &Graph,
     mut rows: Vec<Row>,

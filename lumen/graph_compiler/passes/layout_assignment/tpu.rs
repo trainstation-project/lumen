@@ -4,8 +4,8 @@ use crate::graph::{Graph, TensorType};
 impl super::Forms for Tpu {
     fn takes(name: &str, body: &Graph) -> bool {
         match name {
-            crate::graph_compiler::passes::attention::FORWARD
-            | crate::graph_compiler::passes::attention::BACKWARD => {
+            crate::graph_compiler::passes::attention_forward::FORWARD
+            | crate::graph_compiler::passes::attention_backward::BACKWARD => {
                 crate::codegen::attention::tpu::kernel(name, body).is_ok()
             }
             crate::codegen::fusion::ROW => crate::codegen::row::tpu::fits(body),

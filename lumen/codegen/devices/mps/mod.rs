@@ -16,7 +16,8 @@ use crate::codegen::row::RowCodegen;
 use crate::codegen::store::mps::loads;
 use crate::graph::{Graph, Primitive, TensorType};
 use crate::graph_compiler::device::{Device, DeviceModule};
-use crate::graph_compiler::passes::attention::{self, Strides};
+use crate::graph_compiler::passes::attention_backward as attention_bwd;
+use crate::graph_compiler::passes::attention_forward::{self as attention, Strides};
 use crate::graph_compiler::{CompilerConfig, Options};
 use crate::plan::step::mps::{Encoding, Unsupported};
 use crate::plan::{Buffer, CpuPlan, MpsPlan, MpsStep, Plan, PlanOptions, Step as _, StepBase};
@@ -276,7 +277,7 @@ pub(crate) fn codegen(mut plan: CpuPlan, options: &Options) -> Result<MpsPlan, S
                     ..Strides::default()
                 };
 
-                let b = attention::backward_of_body_strided(body, &strides)
+                let b = attention_bwd::backward_of_body_strided(body, &strides)
                     .expect("an attention backward");
 
                 Mps::backward(body, &b, &strides)?

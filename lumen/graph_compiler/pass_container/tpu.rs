@@ -1,7 +1,7 @@
 use super::{Pass, Passes};
 use crate::graph_compiler::CompilerConfig;
 use crate::graph_compiler::device::{DeviceModule, Tpu};
-use crate::graph_compiler::passes::merge_dots::Target;
+use crate::graph_compiler::passes::merge_dots_forward::Target;
 
 impl Passes for Tpu {
     /// TPU merges forward dots late over whole vector lanes and always runs `Fusion`.

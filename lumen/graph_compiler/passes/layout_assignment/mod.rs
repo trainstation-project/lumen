@@ -1,4 +1,9 @@
+mod cpu;
+mod cuda;
+#[cfg(lumen_mps_linked)]
+mod mps;
 mod tpu;
+mod triton;
 
 use std::collections::HashMap;
 
@@ -17,12 +22,6 @@ pub(crate) trait Forms: Sized {
 
     fn rewrite(_: &mut Graph) {}
 }
-
-impl Forms for crate::graph_compiler::device::Cpu {}
-impl Forms for crate::graph_compiler::device::Cuda {}
-#[cfg(lumen_mps_linked)]
-impl Forms for crate::codegen::devices::mps::Mps {}
-impl Forms for crate::graph_compiler::device::Triton {}
 
 fn link(graph: &Graph, i: usize) -> Option<Vec<Primitive>> {
     let node = &graph.nodes()[i];

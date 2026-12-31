@@ -1,11 +1,16 @@
+mod cpu;
+mod cuda;
+#[cfg(lumen_mps_linked)]
+mod mps;
 mod tpu;
+mod triton;
 
 use crate::DType;
 use crate::graph::{FUSION_SEPARATOR, Graph, Node, Primitive, TensorType, Var, intern};
 use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::elementwise;
 use crate::graph_compiler::passes::CompilerPass;
-use crate::graph_compiler::passes::attention::reshaped;
+use crate::graph_compiler::passes::attention_forward::reshaped;
 use crate::graph_compiler::passes::place_concats::in_place_concats;
 use crate::tensor::contiguous_strides;
 use std::collections::HashMap;
@@ -594,12 +599,6 @@ pub(crate) trait FusesDots: Sized {
         Ok(())
     }
 }
-
-impl FusesDots for crate::graph_compiler::device::Cpu {}
-impl FusesDots for crate::graph_compiler::device::Cuda {}
-#[cfg(lumen_mps_linked)]
-impl FusesDots for crate::codegen::devices::mps::Mps {}
-impl FusesDots for crate::graph_compiler::device::Triton {}
 
 pub(crate) struct FuseDots;
 

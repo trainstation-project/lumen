@@ -4,7 +4,8 @@ use crate::codegen::devices::mps::{Kernel, request};
 use crate::graph::{Graph, Node, Primitive};
 use crate::graph_compiler::device::Mps;
 use crate::graph_compiler::elementwise;
-use crate::graph_compiler::passes::attention;
+use crate::graph_compiler::passes::attention_backward as attention_bwd;
+use crate::graph_compiler::passes::attention_forward as attention;
 
 pub(crate) const HORIZONTAL_BUFFERS: usize = 30;
 
@@ -21,7 +22,7 @@ pub(crate) fn horizontal_candidate(graph: &Graph, node: &Node) -> bool {
 
             !reduces
                 && attention::of_body(body).is_none()
-                && attention::backward_of_body(body).is_none()
+                && attention_bwd::backward_of_body(body).is_none()
                 && crate::codegen::kinds::gemm_dot(body).is_none()
         }
         p => elementwise(p) && crate::codegen::fusion::mps::fusible(graph, node),

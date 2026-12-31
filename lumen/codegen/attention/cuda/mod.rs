@@ -1,7 +1,8 @@
 use crate::codegen::kernel::Kernel;
 use crate::graph::{Graph, Primitive, Var};
-use crate::graph_compiler::passes::attention::of_body;
-use crate::graph_compiler::passes::attention::{self, Access, Attention, Score, Strides, Term};
+use crate::graph_compiler::passes::attention_forward::{
+    self as attention, Access, Attention, Score, Strides, Term, of_body,
+};
 use crate::plan::CudaStep;
 use crate::plan::StepBase;
 use crate::plan::step::Tensors;

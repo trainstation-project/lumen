@@ -8,7 +8,7 @@ use crate::codegen::kernel::Runner;
 use crate::codegen::kinds::gemm_dot;
 use crate::graph::Primitive;
 use crate::graph_compiler::device::{Device, DeviceModule};
-use crate::graph_compiler::passes::attention::FORWARD;
+use crate::graph_compiler::passes::attention_forward::FORWARD;
 use crate::graph_compiler::{Options, plan_options};
 use crate::plan::step::Tensors;
 use crate::plan::step::cuda::CudaTimer;

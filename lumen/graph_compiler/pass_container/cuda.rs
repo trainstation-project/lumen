@@ -1,7 +1,7 @@
 use super::{Pass, Passes};
 use crate::graph_compiler::CompilerConfig;
 use crate::graph_compiler::device::{Cuda, DeviceModule};
-use crate::graph_compiler::passes::merge_dots::Target;
+use crate::graph_compiler::passes::merge_dots_forward::Target;
 
 impl Passes for Cuda {
     fn passes<'a>(config: &CompilerConfig) -> Vec<Pass<DeviceModule<'a, Cuda>>> {

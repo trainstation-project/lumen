@@ -7,7 +7,8 @@ pub(crate) mod triton;
 
 use crate::DType;
 use crate::graph::Graph;
-use crate::graph_compiler::passes::attention::{Attention, Backward, Dropout, Score, Strides};
+use crate::graph_compiler::passes::attention_backward::Backward;
+use crate::graph_compiler::passes::attention_forward::{Attention, Dropout, Score, Strides};
 
 pub(crate) trait AttentionCodegen {
     type Code;

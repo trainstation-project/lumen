@@ -10,7 +10,7 @@ fn pending(producer: &Node) -> Option<Kernel> {
     }
 }
 
-fn slot_writes(
+pub(crate) fn slot_writes(
     m: &DeviceModule<'_, Mps>,
     concat: &Node,
     k: usize,
@@ -24,8 +24,10 @@ fn slot_writes(
             let at = m.graph.concat_operand_view(concat, k);
             let views = std::collections::HashMap::from([(index, (at.offset, at.strides))]);
             !atomic
-                && crate::graph_compiler::passes::attention::backward_of_body_into(body, views)
-                    .is_some()
+                && crate::graph_compiler::passes::attention_backward::backward_of_body_into(
+                    body, views,
+                )
+                .is_some()
         }
         (Some(Kernel::Fusion), Primitive::Fusion { body, .. }) => writes_views(body),
         (None, p) if before_fusion => {
@@ -47,11 +49,5 @@ fn slot_writes(
 impl super::Slots for DeviceModule<'_, Mps> {
     fn writes(&self, concat: &Node, k: usize, producer: &Node, index: usize) -> bool {
         slot_writes(self, concat, k, producer, index, true)
-    }
-}
-
-impl super::Rechecks for DeviceModule<'_, Mps> {
-    fn written(&self, concat: &Node, k: usize, producer: &Node, index: usize) -> bool {
-        slot_writes(self, concat, k, producer, index, false)
     }
 }

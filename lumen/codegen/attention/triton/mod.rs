@@ -11,8 +11,9 @@ use crate::codegen::emitter::Emit;
 use crate::codegen::emitter::triton::Emitter;
 use crate::codegen::store::triton::load;
 use crate::graph::Graph;
-use crate::graph_compiler::passes::attention::{
-    Access, Attention, Backward, Dropout, Score, Strides, Term,
+use crate::graph_compiler::passes::attention_backward::Backward;
+use crate::graph_compiler::passes::attention_forward::{
+    Access, Attention, Dropout, Score, Strides, Term,
 };
 use crate::plan::TritonStep;
 use crate::plan::step::Tensors;

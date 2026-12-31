@@ -7,7 +7,7 @@ use crate::codegen::reduction::mps::has_epilogue;
 use crate::graph::Primitive::*;
 use crate::graph::{Graph, Primitive, TensorType, Var};
 use crate::graph_compiler::CompilerConfig;
-use crate::graph_compiler::passes::merge_dots::{Target, merge_dots};
+use crate::graph_compiler::passes::merge_dots_forward::{Target, merge_dots};
 use crate::plan::Plan as _;
 use crate::plan::tests::mps::{available, check, check_within, exact_values, values};
 use crate::plan::tests::{data, mlp};

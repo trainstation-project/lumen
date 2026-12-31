@@ -9,8 +9,9 @@ use crate::device::tpu::layout::Layout;
 use crate::device::tpu::layout::lanes;
 use crate::graph::{Graph, Node, Primitive, TensorType, Var};
 use crate::graph_compiler::elementwise;
-use crate::graph_compiler::passes::attention::{
-    self, Access, Attention, Backward, Dropout, Score, Strides,
+use crate::graph_compiler::passes::attention_backward::{self as attention_bwd, Backward};
+use crate::graph_compiler::passes::attention_forward::{
+    self as attention, Access, Attention, Dropout, Score, Strides,
 };
 #[cfg(lumen_tpu_linked)]
 use crate::plan::StepBase;
@@ -215,7 +216,7 @@ pub(crate) fn kernel(name: &str, body: &Graph) -> Result<(&'static str, String),
             Tpu::forward(body, &a, &strides)
         }
         _ => {
-            let b = attention::backward_of_body(body)
+            let b = attention_bwd::backward_of_body(body)
                 .ok_or("flash attention backward on TPU: no attention backward in its body")?;
 
             Tpu::backward(body, &b, &strides)

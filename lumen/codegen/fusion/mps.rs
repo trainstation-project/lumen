@@ -1,7 +1,9 @@
 use crate::DType;
 use crate::codegen::kinds::{gemm_dot, reduction_root, row_reductions};
 use crate::graph::{Graph, Node, Primitive};
-use crate::graph_compiler::passes::{attention, place_views};
+use crate::graph_compiler::passes::{
+    attention_backward as attention_bwd, attention_forward as attention, place_views,
+};
 pub(crate) use crate::graph_compiler::{elementwise, label};
 use crate::plan::StepBase;
 
@@ -63,7 +65,7 @@ pub(crate) fn loads_strided(body: &Graph, k: usize) -> bool {
     let template = |p: &Primitive| matches!(p, Primitive::DotGeneral { .. });
 
     attention::of_body(body).is_none()
-        && attention::backward_of_body(body).is_none()
+        && attention_bwd::backward_of_body(body).is_none()
         && !body
             .nodes()
             .iter()
@@ -84,7 +86,7 @@ pub(crate) fn loads_views(step: &StepBase) -> bool {
 
 pub(crate) fn fusion_reads_strided(body: &Graph, k: usize, strides: &[usize]) -> bool {
     attention::of_body(body).is_none()
-        && attention::backward_of_body(body).is_none()
+        && attention_bwd::backward_of_body(body).is_none()
         && place_views::fusion_reads_strided(
             body,
             k,

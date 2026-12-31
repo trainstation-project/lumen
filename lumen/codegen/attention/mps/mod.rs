@@ -10,8 +10,9 @@ use crate::codegen::kernel::Kernel;
 use crate::codegen::random::RandomCodegen;
 use crate::graph::Primitive;
 use crate::graph::{Graph, Var};
-use crate::graph_compiler::passes::attention::{
-    self, Access, Attention, Backward, Dropout, Score, Strides, Term, grid_batch,
+use crate::graph_compiler::passes::attention_backward::Backward;
+use crate::graph_compiler::passes::attention_forward::{
+    self as attention, Access, Attention, Dropout, Score, Strides, Term, grid_batch,
 };
 use crate::plan::step::mps::Encoding;
 use crate::plan::{MpsStep, StepBase};
@@ -614,7 +615,7 @@ impl Kernel for FlashAttention {
 
         let strides = crate::runtime::kernel::mps::attention_strides(step, body);
 
-        match crate::graph_compiler::passes::attention::of_body_strided(body, &strides) {
+        match crate::graph_compiler::passes::attention_forward::of_body_strided(body, &strides) {
             Some(a) => crate::codegen::attention::mps::tunings(&a),
             None => Vec::new(),
         }
@@ -627,10 +628,11 @@ impl Kernel for FlashAttention {
 
         let strides = crate::runtime::kernel::mps::attention_strides(step, body);
 
-        crate::graph_compiler::passes::attention::of_body_strided(body, &strides).is_some_and(|a| {
-            !crate::codegen::attention::mps::decodes(&a)
-                && crate::codegen::attention::mps::fits(&a, tuning)
-        })
+        crate::graph_compiler::passes::attention_forward::of_body_strided(body, &strides)
+            .is_some_and(|a| {
+                !crate::codegen::attention::mps::decodes(&a)
+                    && crate::codegen::attention::mps::fits(&a, tuning)
+            })
     }
 
     fn prepare(&self, step: &MpsStep, tunings: &[Self::Config]) -> Result<(), String> {
@@ -678,7 +680,7 @@ fn variants_of(step: &MpsStep, tunings: &[Tuning]) -> Result<Vec<String>, String
     };
 
     let strides = crate::runtime::kernel::mps::attention_strides(step, body);
-    let a = crate::graph_compiler::passes::attention::of_body_strided(body, &strides)
+    let a = crate::graph_compiler::passes::attention_forward::of_body_strided(body, &strides)
         .expect("an attention it was tuned for");
 
     let generate = |&tuning: &Tuning| {
@@ -696,11 +698,12 @@ pub(crate) fn runs(step: &StepBase) -> bool {
 
     let strides = crate::runtime::kernel::mps::attention_strides(step, body);
 
-    crate::graph_compiler::passes::attention::of_body_strided(body, &strides)
+    crate::graph_compiler::passes::attention_forward::of_body_strided(body, &strides)
         .is_some_and(|a| !crate::codegen::attention::mps::decodes(&a))
 }
 
 pub(crate) fn attention_reads_strided(body: &Graph, strides: &[usize]) -> bool {
     strides.last().is_none_or(|&s| s == 1)
-        && (attention::of_body(body).is_some() || attention::backward_of_body(body).is_some())
+        && (attention::of_body(body).is_some()
+            || crate::graph_compiler::passes::attention_backward::backward_of_body(body).is_some())
 }

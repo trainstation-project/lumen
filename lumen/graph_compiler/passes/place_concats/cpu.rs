@@ -6,9 +6,3 @@ impl super::Slots for DeviceModule<'_, Cpu> {
         false
     }
 }
-
-impl super::Rechecks for DeviceModule<'_, Cpu> {
-    fn written(&self, _: &Node, _: usize, _: &Node, _: usize) -> bool {
-        false
-    }
-}

@@ -1,6 +1,6 @@
 use super::passes::Module;
 use super::passes::diamonds::{Row, RowsModule};
-use super::passes::merge_dots::{Blocks, Packs};
+use super::passes::merge_dots_forward::{Blocks, Packs};
 use super::{CompilerConfig, Options};
 pub(crate) use crate::codegen::devices::{cuda::Cuda, tpu::Tpu, triton::Triton};
 use crate::graph::Graph;
