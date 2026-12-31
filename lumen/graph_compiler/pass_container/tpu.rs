@@ -74,9 +74,7 @@ impl Passes for Tpu {
         if config.normalization_diamonds {
             passes.push(Box::new(FusedDiamonds::of::<Self>()));
             passes.push(Box::new(DotRows));
-            passes.push(Box::new(GatherRows {
-                fits: crate::codegen::row::tpu::fits,
-            }));
+            passes.push(Box::new(GatherRows));
         }
 
         passes.push(Box::new(Updates::of::<Self>()));

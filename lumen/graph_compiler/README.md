@@ -46,6 +46,6 @@ and execution: graph -> the device's pass list -> codegen (`Device::lower`) -> p
   `scalars` (input indices passed to kernels by value).
 - `plan_options` treats packed blocks as parameters and keeps each member input alive while its block is
   read.
-- A device runs only the passes its list adds, so the CPU's is just `unsupported` and `simplify`.
+- A device runs only the passes its list adds; device-specific passes can be identity rewrites where that device has no matching optimization.
 - With `dump_to` set, each run of a device's passes writes the graph before the first pass and after every pass to
   `<dir>/<run>.<device>.<step>.<pass>.txt`. Each pass runs inside a profiler range `<device>::<pass>`.

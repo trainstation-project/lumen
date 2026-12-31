@@ -1419,6 +1419,7 @@ fn devices_run_the_passes_they_list() {
             pass_name::CSE,
             pass_name::SIMPLIFY,
             pass_name::UNSUPPORTED,
+            pass_name::GATHER_ROWS,
             pass_name::SIMPLIFY,
         ]
     );
@@ -1429,6 +1430,7 @@ fn devices_run_the_passes_they_list() {
             pass_name::SIMPLIFY,
             pass_name::UNSUPPORTED,
             pass_name::TAKE_ALONG_AXIS,
+            pass_name::GATHER_ROWS,
             pass_name::MERGE_DOTS_BACKWARD,
             pass_name::MERGE_DOTS,
             super::passes::attention::FORWARD,
@@ -1447,6 +1449,7 @@ fn devices_run_the_passes_they_list() {
             pass_name::SIMPLIFY,
             pass_name::UNSUPPORTED,
             pass_name::TAKE_ALONG_AXIS,
+            pass_name::GATHER_ROWS,
             pass_name::CHUNKED_CROSS_ENTROPY,
             pass_name::MERGE_DOTS_BACKWARD,
             pass_name::MERGE_DOTS,
