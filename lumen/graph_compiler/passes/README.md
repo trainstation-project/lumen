@@ -67,8 +67,8 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 - `mod.rs` - the `Module` and `CompilerPass` traits.
 - `names.rs` - constants for pass names, used by each pass and the pass-list tests.
 - `gather_rows.rs` - the `gather_rows` pass (a single file: its code is the same wherever it runs).
-- `dot/` - the dot passes (`canonicalize`, `fold_reshapes`, `fuse`, `rows`, `split_k`, `strength`) and
-  each device's answers to them (`mps.rs`, `triton.rs`, `tpu.rs`).
+- `canonicalize_dots/`, `split_k/`, `dot_rows/`, `fuse_dots/` - device-specific dot passes, each with its own shared rewrite and backend implementations.
+- `fold_dot_reshapes.rs`, `dot_strength.rs` - shared dot passes with no device-specific logic.
 - Folders with each device's answers beside the pass: `alone/`, `attention/`, `diamonds/`, `fusion/`,
   `horizontal/`, `layout_assignment/`, `place_concats/`, `place_views/`, `unsupported/` (each with a README); `neural_engine/`,
   `merge_dots/` and `updates/` group their files.

@@ -1,12 +1,6 @@
 use crate::codegen::devices::mps::Mps;
+use crate::codegen::dot_general::mps::{gemv, skinny_rows};
 use crate::graph::Primitive;
-
-impl super::canonicalize::DotLayouts for Mps {
-    fn readable(dot: &Primitive, operands: [&crate::graph::TensorType; 2], k: usize) -> bool {
-        let strides = crate::tensor::contiguous_strides(&operands[k].shape);
-        crate::codegen::dot_general::mps::reads_strided(dot, operands, k, &strides)
-    }
-}
 
 /// Most rows of a skinny product kept whole: its lanes already split K, while split, each chunk runs on a
 /// tiled GEMM of mostly-padding 32-row tiles. On an M4 Pro, bf16 [4, 4096] · [4096, 1024] runs 59 µs split
@@ -28,7 +22,7 @@ fn chunks(m: usize, n: usize, k: usize) -> Option<usize> {
     Some((k / 16 / tiles).next_power_of_two().clamp(2, 32))
 }
 
-impl super::split_k::SplitsK for Mps {
+impl super::SplitsK for Mps {
     const TARGET: usize = 256;
 
     fn tiles(m: usize, n: usize) -> usize {
@@ -41,7 +35,6 @@ impl super::split_k::SplitsK for Mps {
         rhs: &crate::graph::TensorType,
         out: &crate::graph::TensorType,
     ) -> bool {
-        use crate::codegen::dot_general::mps::{gemv, skinny_rows};
         gemv(dot, lhs, rhs, out).is_some()
             || skinny_rows(dot, lhs, rhs, out).is_some_and(|m| m <= WHOLE_ROWS)
     }

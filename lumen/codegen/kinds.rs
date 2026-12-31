@@ -1,4 +1,6 @@
+use crate::graph::Primitive::*;
 use crate::graph::{Graph, Node, Primitive};
+use crate::graph_compiler::passes::split_k::MAX_SPLIT;
 use crate::graph_compiler::{constant, elementwise};
 
 pub(crate) fn gemm_dot(body: &Graph) -> Option<&Node> {
@@ -9,7 +11,6 @@ pub(crate) fn gemm_dot(body: &Graph) -> Option<&Node> {
 
 /// Body's only reduction if reachable from output 0 through elementwise/reshape nodes alone.
 pub(crate) fn reduction_root(body: &Graph) -> Option<&Node> {
-    use Primitive::*;
     let nodes = body.nodes();
     let mut producer = vec![None; body.types.len()];
 
@@ -44,8 +45,6 @@ pub(crate) fn reduction_root(body: &Graph) -> Option<&Node> {
 
 /// Body's only reduction if it sums axis 0 (≤ `MAX_SPLIT` chunks) of an input and feeds all outputs.
 pub(crate) fn combine_root(body: &Graph) -> Option<&Node> {
-    use crate::graph_compiler::passes::dot::split_k::MAX_SPLIT;
-
     let mut reductions = body.nodes().iter().filter(|n| {
         matches!(
             n.primitive,

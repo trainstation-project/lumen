@@ -4,12 +4,13 @@ use crate::graph_compiler::device::{DeviceModule, Tpu};
 use crate::graph_compiler::passes::alone::Alone;
 use crate::graph_compiler::passes::attention::layouts::AttentionLayouts;
 use crate::graph_compiler::passes::attention::{FlashAttention, FlashAttentionBackward};
+use crate::graph_compiler::passes::canonicalize_dots::CanonicalizeDots;
 use crate::graph_compiler::passes::cse::Cse;
 use crate::graph_compiler::passes::diamonds::FusedDiamonds;
-use crate::graph_compiler::passes::dot::{
-    canonicalize::CanonicalizeDots, fold_reshapes::FoldDotReshapes, fuse::FuseDots, rows::DotRows,
-    strength::DotStrength,
-};
+use crate::graph_compiler::passes::dot_rows::DotRows;
+use crate::graph_compiler::passes::dot_strength::DotStrength;
+use crate::graph_compiler::passes::fold_dot_reshapes::FoldDotReshapes;
+use crate::graph_compiler::passes::fuse_dots::FuseDots;
 use crate::graph_compiler::passes::fusion::Fusion;
 use crate::graph_compiler::passes::gather_rows::GatherRows;
 use crate::graph_compiler::passes::horizontal::HorizontalFusion;

@@ -6,12 +6,11 @@ use crate::graph_compiler::passes::alone::{Alone, Lone};
 use crate::graph_compiler::passes::attention::{
     AttentionBackwards, Attentions, FlashAttention, FlashAttentionBackward,
 };
+use crate::graph_compiler::passes::canonicalize_dots::{CanonicalizeDots, DotLayouts};
 use crate::graph_compiler::passes::chunked_cross_entropy::ChunkedCrossEntropy;
 use crate::graph_compiler::passes::cse::Cse;
 use crate::graph_compiler::passes::diamonds::{Diamonds, NormalizationRows};
-use crate::graph_compiler::passes::dot::canonicalize::{CanonicalizeDots, DotLayouts};
-use crate::graph_compiler::passes::dot::split_k::{SplitK, SplitsK};
-use crate::graph_compiler::passes::dot::strength::DotStrength;
+use crate::graph_compiler::passes::dot_strength::DotStrength;
 use crate::graph_compiler::passes::fusion::{Fuses, Fusion};
 use crate::graph_compiler::passes::horizontal::{HorizontalFusion, HorizontallyFuses};
 use crate::graph_compiler::passes::linear_cross_entropy::LinearCrossEntropy;
@@ -22,6 +21,7 @@ use crate::graph_compiler::passes::place_concats::{Concats, PlaceConcats, Rechec
 use crate::graph_compiler::passes::place_views::{PlaceViews, StridedOperands};
 use crate::graph_compiler::passes::preserve_precision::PreservePrecision;
 use crate::graph_compiler::passes::simplify::Simplify;
+use crate::graph_compiler::passes::split_k::{SplitK, SplitsK};
 use crate::graph_compiler::passes::swap_pairs::SwapPairs;
 use crate::graph_compiler::passes::take_along_axis::TakeAlongAxis;
 use crate::graph_compiler::passes::unsupported::{Supports, Unsupported};

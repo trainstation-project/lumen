@@ -1,8 +1,11 @@
+mod tpu;
+
 use crate::DType;
 use crate::graph::{FUSION_SEPARATOR, Graph, Node, Primitive, TensorType, Var, intern};
 use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::elementwise;
 use crate::graph_compiler::passes::CompilerPass;
+use crate::graph_compiler::passes::attention::reshaped;
 use crate::graph_compiler::passes::place_concats::in_place_concats;
 use crate::tensor::contiguous_strides;
 use std::collections::HashMap;
@@ -192,8 +195,6 @@ fn heads<D: FusesDots>(
     before: &impl Fn(Var) -> bool,
     v: Var,
 ) -> Option<Heads> {
-    use crate::graph_compiler::passes::attention::reshaped;
-
     let nodes = graph.nodes();
     let shape = &graph.type_of(v).shape;
     let rank = shape.len();
