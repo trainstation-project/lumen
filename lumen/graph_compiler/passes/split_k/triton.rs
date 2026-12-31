@@ -1,6 +1,7 @@
 use crate::codegen::devices::triton::Triton;
 use crate::codegen::dot_general::triton::{CONFIGS, UNTUNED};
 use crate::graph::Primitive;
+use crate::graph_compiler::passes::IdentityPass;
 
 /// Tiles a Triton split aims for: on an H100, outputs of 64 or more 128x128 tiles already keep the GPU busy (a
 /// 1024x1024 bfloat16 matmul is slower split), while 16 tiles gain about 2x.
@@ -22,5 +23,11 @@ impl super::SplitRules for Triton {
         _: &crate::graph::TensorType,
     ) -> bool {
         crate::codegen::dot_general::triton::gemv(dot, lhs, rhs)
+    }
+}
+
+impl IdentityPass<super::SplitK> for Triton {
+    fn rewrite(graph: &mut crate::graph::Graph) {
+        *graph = super::split::<Triton>(graph);
     }
 }

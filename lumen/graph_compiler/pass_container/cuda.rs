@@ -4,12 +4,14 @@ use crate::graph_compiler::device::{Cuda, DeviceModule};
 use crate::graph_compiler::passes::alone::Alone;
 use crate::graph_compiler::passes::attention::FlashAttention;
 use crate::graph_compiler::passes::cse::Cse;
+use crate::graph_compiler::passes::dot_strength::DotStrength;
 use crate::graph_compiler::passes::fusion::Fusion;
 use crate::graph_compiler::passes::gather_rows::GatherRows;
 use crate::graph_compiler::passes::merge_dots::{MergeDots, MergeDotsBackward, Target};
 use crate::graph_compiler::passes::preserve_precision::PreservePrecision;
 use crate::graph_compiler::passes::row_picks::RowPicks;
 use crate::graph_compiler::passes::simplify::Simplify;
+use crate::graph_compiler::passes::split_k::SplitK;
 use crate::graph_compiler::passes::swap_pairs::SwapPairs;
 use crate::graph_compiler::passes::take_along_axis::TakeAlongAxis;
 use crate::graph_compiler::passes::unsupported::Unsupported;
@@ -38,6 +40,11 @@ impl Passes for Cuda {
         passes.push(Box::new(RowPicks));
         passes.push(Box::new(TakeAlongAxis));
         passes.push(Box::new(GatherRows));
+        passes.push(Box::new(DotStrength));
+
+        if config.split_k {
+            passes.push(Box::new(SplitK));
+        }
 
         // The merged gradients are sliced in a GEMM epilogue, so the backward merge needs them.
         if fuse && config.contraction_epilogues && config.merge_dots {

@@ -48,3 +48,7 @@ pub(crate) trait CompilerPass<M> {
     fn name(&self) -> &'static str;
     fn apply(&mut self, module: &mut M) -> Result<(), String>;
 }
+
+pub(crate) trait IdentityPass<P> {
+    fn rewrite(_: &mut Graph) {}
+}

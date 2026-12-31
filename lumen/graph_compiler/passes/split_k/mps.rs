@@ -1,6 +1,7 @@
 use crate::codegen::devices::mps::Mps;
 use crate::codegen::dot_general::mps::{gemv, skinny_rows};
 use crate::graph::Primitive;
+use crate::graph_compiler::passes::IdentityPass;
 
 /// Most rows of a skinny product kept whole: its lanes already split K, while split, each chunk runs on a
 /// tiled GEMM of mostly-padding 32-row tiles. On an M4 Pro, bf16 [4, 4096] · [4096, 1024] runs 59 µs split
@@ -41,5 +42,11 @@ impl super::SplitRules for Mps {
 
     fn chunks(m: usize, n: usize, k: usize) -> Option<usize> {
         chunks(m, n, k)
+    }
+}
+
+impl IdentityPass<super::SplitK> for Mps {
+    fn rewrite(graph: &mut crate::graph::Graph) {
+        *graph = super::split::<Mps>(graph);
     }
 }

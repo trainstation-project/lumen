@@ -1,6 +1,4 @@
-use crate::graph::Graph;
 use crate::graph_compiler::device::Tpu;
+use crate::graph_compiler::passes::IdentityPass;
 
-impl super::SplitsK for Tpu {
-    fn rewrite(_: &mut Graph) {}
-}
+impl IdentityPass<super::SplitK> for Tpu {}

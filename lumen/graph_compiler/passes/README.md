@@ -29,7 +29,7 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
    update as large as its operand being the update) [every device].
 4. `unsupported` - reject ops the device has no kernel for [cpu, cuda, mps, triton, tpu].
 5. `row_picks` - rewrite flat per-row gathers into one-hot selects and row sums to keep the TPU input two-dimensional; identity elsewhere [every device].
-6. `take_along_axis` - lower `take_along_axis` to a flat `gather` [cuda, mps, triton].
+6. `take_along_axis` - lower `take_along_axis` to a flat `gather` [cpu, cuda, mps, triton].
 7. `chunked_cross_entropy` - replay a cross entropy per row chunk when the logits are already chunked [mps, triton].
 8. `merge_dots_backward` - merge gradient dots that share an operand [cuda, mps, triton, tpu with `fuse` and `contraction_epilogues`].
 9. `merge_dots` - merge forward dots sharing an operand into one dot against a packed weight block [cuda, mps, triton; tpu with `fuse`].
@@ -41,12 +41,14 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 15. `simplify` (`matched: true`) - full simplification, including structural rewrites [every device, CPU too].
 16. `swap_pairs` - swaps of a last axis's partners written as slices and a concatenation become `SwapPairs { distance }`: adjacent pairs (`distance` 1, an interleaved rotary's), or each `d` elements' halves (`d / 2`, a rotate-half rotary's; a negated half becomes a sign multiply). Kernels read the partner at `j ^ distance`; a Triton GEMM accumulator swaps adjacent pairs in registers [cuda, mps, triton, tpu].
 17. `sink_reshapes` - compute a matmul product's elementwise readers before the reshape splitting its last axis, so they stay in the GEMM's epilogue [tpu].
-18. `dot_strength` - vector-vector dots become multiply plus reduce-sum [mps, triton, tpu].
+18. `dot_strength` - vector-vector dots become multiply plus reduce-sum [cpu, cuda, mps, triton, tpu].
 19. `merge_dots` - TPU's dot merging, after simplification, packing whole vector lanes [tpu].
-20. `neural_engine` - offload float16 GEMM regions over fixed weights to the Apple Neural Engine [mps].
+20. `neural_engine` - offload float16 GEMM regions over fixed weights to the Apple Neural Engine on MPS; identity
+    on CPU when enabled.
 21. `linear_reordering` - move a per-row or per-column factor of a matmul operand to its output [mps, triton].
-22. `split_k` - split long-K, few-tile matmuls into partial products over K chunks [mps, triton].
-23. `canonicalize_dots` - transpose dot operands into the layout the matmul kernels read [mps, triton, tpu].
+22. `split_k` - split long-K, few-tile matmuls into partial products over K chunks on MPS and Triton; identity on
+    CPU, CUDA and TPU.
+23. `canonicalize_dots` - transpose dot operands into the layout the matmul kernels read; identity on CPU [cpu, mps, triton, tpu].
 24. `normalization_diamonds` (`FusedDiamonds`) - replace normalization rows with `row` fusions [tpu with `fuse`].
 25. `dot_rows` - fuse a matmul into the `row` fusion that reads its whole rows [tpu with `fuse`].
 26. `gather_rows` - join a row gather (an embedding lookup) into a fitting TPU `row` fusion, which fetches the
@@ -60,10 +62,14 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 31. `fusion` - group elementwise chains, reductions, rows and epilogues into `Fusion` kernels [cuda, mps and triton with `fuse`; TPU always, one operation per kernel when `fuse` is off].
 32. `layout_assignment` - store each group of values joined by reshapes and transposes in the one form its kernels
     write and read through, dropping the copies between them [tpu].
-33. `place_views` - slices read only by GEMMs become strided views [mps, triton, tpu].
-34. `alone` - wrap leftover nodes that only a generated kernel can compute into one-node fusions [cuda, mps, triton, tpu].
-35. `concats` - copy the concatenations fusion could not place in place [mps, triton, tpu].
+33. `place_views` - slices read only by GEMMs become strided views; identity on CPU [cpu, mps, triton, tpu].
+34. `alone` - wrap leftover nodes that only a generated kernel can compute into one-node fusions; identity on CPU
+    [cpu, cuda, mps, triton, tpu].
+35. `concats` - copy the concatenations fusion could not place in place; identity on CPU [cpu, mps, triton, tpu].
 36. `horizontal_fusion` - merge independent small kernels of the same kind into one launch [triton, tpu with `fuse`].
+
+CPU uses the shared GPU pass container with `fuse` and linear reordering disabled; device hooks that require a
+kernel backend use identity rules on CPU.
 
 On TPU, `fuse` disables multi-op and specialized fusion. The `Fusion` pass remains to wrap each eligible operation
 in its own kernel, since TPU codegen requires fusion nodes; `Alone` still wraps standalone concatenations and
@@ -71,7 +77,7 @@ slices, and layout assignment handles the resulting fusion bodies.
 
 ## Other files
 
-- `mod.rs` - the `Module` and `CompilerPass` traits.
+- `mod.rs` - the `Module`, `CompilerPass` and device-specific `IdentityPass<P>` traits.
 - `names.rs` - constants for pass names, used by each pass and the pass-list tests.
 - `gather_rows/`, `row_picks/` - TPU row rewrites and device implementations, including identities.
 - `canonicalize_dots/`, `split_k/`, `dot_rows/`, `fuse_dots/` - device-specific dot passes, each with its own shared rewrite and backend implementations.

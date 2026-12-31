@@ -1,3 +1,5 @@
+mod cpu;
+mod cuda;
 #[cfg(lumen_mps_linked)]
 mod mps;
 mod tpu;
@@ -5,7 +7,7 @@ mod triton;
 
 use crate::graph::{Graph, Primitive, TensorType, Var};
 use crate::graph_compiler::device::DeviceModule;
-use crate::graph_compiler::passes::{CompilerPass, Module};
+use crate::graph_compiler::passes::{CompilerPass, IdentityPass, Module};
 
 pub(crate) const MAX_SPLIT: usize = 8;
 const MIN_CHUNK: usize = 256;
@@ -177,19 +179,9 @@ pub(crate) trait SplitRules {
     }
 }
 
-pub(crate) trait SplitsK {
-    fn rewrite(graph: &mut Graph);
-}
-
-impl<D: SplitRules> SplitsK for D {
-    fn rewrite(graph: &mut Graph) {
-        *graph = split::<D>(graph);
-    }
-}
-
 pub(crate) struct SplitK;
 
-impl<D: SplitsK> CompilerPass<DeviceModule<'_, D>> for SplitK {
+impl<D: IdentityPass<SplitK>> CompilerPass<DeviceModule<'_, D>> for SplitK {
     fn name(&self) -> &'static str {
         crate::graph_compiler::passes::names::SPLIT_K
     }

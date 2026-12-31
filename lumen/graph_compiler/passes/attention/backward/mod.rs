@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use super::{Access, Dropout, Matcher, Score, Strides, body_of, fits32};
 
+mod cpu;
 #[cfg(lumen_mps_linked)]
 mod mps;
 mod tpu;
