@@ -29,7 +29,7 @@ when the flags it runs with are set (`flash_attention`, `split_k`, ...), and its
 - Pattern passes: `merge_dots`, `flash_attention`, `fused_linear_cross_entropy` (+
   `fused_linear_cross_entropy_num_chunks`), `normalization_diamonds`, `split_k`, `linear_reordering`,
   `preserve_precision`, `neural_engine`.
-- Fusion: `fuse` (master switch for fusion on MPS, CUDA and Triton), `reduction_epilogues`,
+- Fusion: `fuse` (master switch for fusion on MPS, CUDA, Triton and TPU), `reduction_epilogues`,
   `contraction_epilogues`, `multi_output_fusion`, `horizontal_fusion`, `online_softmax`, `row_cache`.
 - Backend and runtime: `use_triton_backend`, `autotune`, `deterministic`, `cuda_graphs`, `fast_math`,
   `memory_limit`, `dump_to`, `prefetch_weights` (TPU: the kernel before a matmul starts its first weight block).

@@ -31,11 +31,11 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 5. `row_picks` - rewrite flat per-row gathers into one-hot selects and row sums to keep the TPU input two-dimensional; identity elsewhere [every device].
 6. `take_along_axis` - lower `take_along_axis` to a flat `gather` [cuda, mps, triton].
 7. `chunked_cross_entropy` - replay a cross entropy per row chunk when the logits are already chunked [mps, triton].
-8. `merge_dots_backward` - merge gradient dots that share an operand [cuda, mps, triton, tpu].
-9. `merge_dots` - merge forward dots sharing an operand into one dot against a packed weight block [cuda, mps, triton].
-10. `flash_attention` - replace `softmax(QK^T)V` with a `flash_attention` fusion [cuda, mps, triton, tpu].
-11. `flash_attention_backward` - replace attention gradients with backward fusions [mps, triton, tpu].
-12. `attention_layouts` - fold attention output layout chains and `delta` into the fusions [tpu].
+8. `merge_dots_backward` - merge gradient dots that share an operand [cuda, mps, triton, tpu with `fuse` and `contraction_epilogues`].
+9. `merge_dots` - merge forward dots sharing an operand into one dot against a packed weight block [cuda, mps, triton; tpu with `fuse`].
+10. `flash_attention` - replace `softmax(QK^T)V` with a `flash_attention` fusion [cuda, mps, triton, tpu with `fuse`].
+11. `flash_attention_backward` - replace attention gradients with backward fusions [mps, triton, tpu with `fuse`].
+12. `attention_layouts` - fold attention output layout chains and `delta` into the fusions [tpu with `fuse`].
 13. `linear_cross_entropy` - replace `cross_entropy(h @ w, target)` with one `LinearCrossEntropy` op [mps, triton].
 14. `fold_dot_reshapes` - fold a reshape flattening leading dims into a 2-D dot's lhs [tpu].
 15. `simplify` (`matched: true`) - full simplification, including structural rewrites [every device, CPU too].
@@ -47,23 +47,27 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 21. `linear_reordering` - move a per-row or per-column factor of a matmul operand to its output [mps, triton].
 22. `split_k` - split long-K, few-tile matmuls into partial products over K chunks [mps, triton].
 23. `canonicalize_dots` - transpose dot operands into the layout the matmul kernels read [mps, triton, tpu].
-24. `normalization_diamonds` (`FusedDiamonds`) - replace normalization rows with `row` fusions [tpu].
-25. `dot_rows` - fuse a matmul into the `row` fusion that reads its whole rows [tpu].
+24. `normalization_diamonds` (`FusedDiamonds`) - replace normalization rows with `row` fusions [tpu with `fuse`].
+25. `dot_rows` - fuse a matmul into the `row` fusion that reads its whole rows [tpu with `fuse`].
 26. `gather_rows` - join a row gather (an embedding lookup) into a fitting TPU `row` fusion, which fetches the
     rows itself; keep the gathered value as an extra output when the residual reads it. Identity on CPU, CUDA,
     MPS and Triton. Runs after `unsupported` on CPU, after `take_along_axis` on CUDA, MPS and Triton, and after
-    `dot_rows` on TPU [every device].
-27. `dynamic_update_slices` (`Updates`) - chains of `dynamic_update_slice` become one in-place fusion [mps, triton, tpu].
+    `dot_rows` on TPU when `fuse` and `normalization_diamonds` are on [every device].
+27. `dynamic_update_slices` (`Updates`) - chains of `dynamic_update_slice` become one in-place fusion [mps, triton; tpu with `fuse`].
 28. `normalization_diamonds` (`Diamonds`) - find normalization rows and keep them for fusion [mps, triton].
-29. `fuse_dots` - fuse TPU matmuls with their slices, stacked lhs and epilogues [tpu].
-30. `place_concats` - let producers write directly into their concatenation slot [mps, triton, tpu].
-31. `fusion` - group elementwise chains, reductions, rows and epilogues into `Fusion` kernels [cuda, mps, triton, tpu].
+29. `fuse_dots` - fuse TPU matmuls with their slices, stacked lhs and epilogues [tpu with `fuse`].
+30. `place_concats` - let producers write directly into their concatenation slot [mps, triton; tpu with `fuse`].
+31. `fusion` - group elementwise chains, reductions, rows and epilogues into `Fusion` kernels [cuda, mps and triton with `fuse`; TPU always, one operation per kernel when `fuse` is off].
 32. `layout_assignment` - store each group of values joined by reshapes and transposes in the one form its kernels
     write and read through, dropping the copies between them [tpu].
 33. `place_views` - slices read only by GEMMs become strided views [mps, triton, tpu].
 34. `alone` - wrap leftover nodes that only a generated kernel can compute into one-node fusions [cuda, mps, triton, tpu].
 35. `concats` - copy the concatenations fusion could not place in place [mps, triton, tpu].
-36. `horizontal_fusion` - merge independent small kernels of the same kind into one launch [triton, tpu].
+36. `horizontal_fusion` - merge independent small kernels of the same kind into one launch [triton, tpu with `fuse`].
+
+On TPU, `fuse` disables multi-op and specialized fusion. The `Fusion` pass remains to wrap each eligible operation
+in its own kernel, since TPU codegen requires fusion nodes; `Alone` still wraps standalone concatenations and
+slices, and layout assignment handles the resulting fusion bodies.
 
 ## Other files
 

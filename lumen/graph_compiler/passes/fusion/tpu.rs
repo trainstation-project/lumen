@@ -109,10 +109,14 @@ fn groups(graph: &Graph, join: &[Join]) -> Groups {
     Groups { group, reduces }
 }
 
-fn planned(graph: &Graph, held: &[bool]) -> Groups {
+fn planned(graph: &Graph, held: &[bool], fuse: bool) -> Groups {
     let mut join: Vec<Join> = held
         .iter()
-        .map(|&h| if h { Join::Bare } else { Join::Any })
+        .map(|&h| match (h, fuse) {
+            (true, _) => Join::Bare,
+            (false, true) => Join::Any,
+            (false, false) => Join::Alone,
+        })
         .collect();
 
     loop {
@@ -285,7 +289,7 @@ fn shared_broadcasts(graph: &Graph) -> Graph {
     let nodes = graph.nodes();
     let small = small_groups(graph);
     let held: Vec<bool> = small.iter().map(Option::is_some).collect();
-    let Groups { group, .. } = planned(graph, &held);
+    let Groups { group, .. } = planned(graph, &held, true);
 
     let takes = |r: usize| group[r].filter(|_| small[r].is_none());
 
@@ -354,14 +358,20 @@ fn shared_broadcasts(graph: &Graph) -> Graph {
     out.prune().0
 }
 
-pub(crate) fn elementwise_fusion(graph: &Graph) -> Graph {
+pub(crate) fn elementwise_fusion(graph: &Graph, fuse: bool) -> Graph {
     // Small groups read graph inputs alone, so they move to the start before any reader.
-    let moved = shared_broadcasts(&first(graph, &small_groups(graph)));
+    let moved = match fuse {
+        true => shared_broadcasts(&first(graph, &small_groups(graph))),
+        false => graph.clone(),
+    };
     let graph = &moved;
     let nodes = graph.nodes();
-    let small = small_groups(graph);
+    let small = match fuse {
+        true => small_groups(graph),
+        false => vec![None; nodes.len()],
+    };
     let held: Vec<bool> = small.iter().map(Option::is_some).collect();
-    let Groups { mut group, reduces } = planned(graph, &held);
+    let Groups { mut group, reduces } = planned(graph, &held, fuse);
 
     for (i, &s) in small.iter().enumerate() {
         if s.is_some() {
@@ -422,7 +432,7 @@ pub(crate) fn elementwise_fusion(graph: &Graph) -> Graph {
 
 impl super::Fuses for Tpu {
     fn fuse(m: &mut DeviceModule<'_, Tpu>) -> Result<(), String> {
-        m.graph = elementwise_fusion(&m.graph);
+        m.graph = elementwise_fusion(&m.graph, m.options.config.fuse);
         Ok(())
     }
 }
