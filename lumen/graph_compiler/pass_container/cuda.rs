@@ -1,6 +1,7 @@
 use super::{Pass, Passes};
 use crate::graph_compiler::CompilerConfig;
 use crate::graph_compiler::device::{Cuda, DeviceModule};
+use crate::graph_compiler::passes::merge_dots::Target;
 
 impl Passes for Cuda {
     fn passes<'a>(config: &CompilerConfig) -> Vec<Pass<DeviceModule<'a, Cuda>>> {
@@ -8,6 +9,13 @@ impl Passes for Cuda {
         config.fused_linear_cross_entropy = false;
         config.linear_reordering = false;
 
-        super::gpu::passes::<Cuda>(&config, crate::codegen::fusion::cuda::fusible, 8, 1)
+        let target = Target {
+            reads: crate::codegen::fusion::cuda::fusible,
+            views: true,
+            lanes: 1,
+            columns: 8,
+        };
+
+        super::gpu::passes::<Cuda>(&config, target, 1, false, false)
     }
 }

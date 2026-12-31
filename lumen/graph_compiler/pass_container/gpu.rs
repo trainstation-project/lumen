@@ -1,9 +1,9 @@
 use super::Pass;
-use crate::graph::{Graph, Node};
 use crate::graph_compiler::CompilerConfig;
 use crate::graph_compiler::device::{Device, DeviceModule};
 use crate::graph_compiler::passes::IdentityPass;
 use crate::graph_compiler::passes::alone::{Alone, Lone};
+use crate::graph_compiler::passes::attention::layouts::{AttentionLayouts, TiledAttentions};
 use crate::graph_compiler::passes::attention::{
     AttentionBackwards, Attentions, FlashAttention, FlashAttentionBackward,
 };
@@ -11,10 +11,14 @@ use crate::graph_compiler::passes::canonicalize_dots::{CanonicalizeDots, DotLayo
 use crate::graph_compiler::passes::chunked_cross_entropy::ChunkedCrossEntropy;
 use crate::graph_compiler::passes::cse::Cse;
 use crate::graph_compiler::passes::diamonds::{Diamonds, NormalizationRows};
+use crate::graph_compiler::passes::dot_rows::{DotRows, FullRows};
 use crate::graph_compiler::passes::dot_strength::DotStrength;
+use crate::graph_compiler::passes::fold_dot_reshapes::FoldDotReshapes;
+use crate::graph_compiler::passes::fuse_dots::{FuseDots, FusesDots};
 use crate::graph_compiler::passes::fusion::{Fuses, Fusion};
 use crate::graph_compiler::passes::gather_rows::{GatherRows, GathersRows};
 use crate::graph_compiler::passes::horizontal::{HorizontalFusion, HorizontallyFuses};
+use crate::graph_compiler::passes::layout_assignment::{Forms, LayoutAssignment};
 use crate::graph_compiler::passes::linear_cross_entropy::LinearCrossEntropy;
 use crate::graph_compiler::passes::linear_reordering::LinearReordering;
 use crate::graph_compiler::passes::merge_dots::{MergeDots, MergeDotsBackward, Target};
@@ -24,8 +28,8 @@ use crate::graph_compiler::passes::place_views::{PlaceViews, StridedOperands};
 use crate::graph_compiler::passes::preserve_precision::PreservePrecision;
 use crate::graph_compiler::passes::row_picks::{PicksRows, RowPicks};
 use crate::graph_compiler::passes::simplify::Simplify;
+use crate::graph_compiler::passes::sink_reshapes::{SinkReshapes, Sinks};
 use crate::graph_compiler::passes::split_k::SplitK;
-use crate::graph_compiler::passes::swap_pairs::SwapPairs as SwapPairsPass;
 use crate::graph_compiler::passes::swap_pairs::SwapPairs;
 use crate::graph_compiler::passes::take_along_axis::TakeAlongAxis;
 use crate::graph_compiler::passes::unsupported::{Supports, Unsupported};
@@ -33,34 +37,36 @@ use crate::graph_compiler::passes::updates::{Merges, Updates};
 
 pub(crate) fn passes<'a, D>(
     config: &CompilerConfig,
-    reads: fn(&Graph, &Node) -> bool,
-    columns: usize,
+    target: Target,
     row_tile: usize,
+    late_merge: bool,
+    always_fuse: bool,
 ) -> Vec<Pass<DeviceModule<'a, D>>>
 where
     D: Device
         + DotLayouts
+        + Forms
+        + FullRows
         + Fuses
+        + FusesDots
         + GathersRows
         + HorizontallyFuses
         + Merges
         + NormalizationRows
         + Offloads
         + PicksRows
+        + Sinks
         + StridedOperands
         + Supports
+        + TiledAttentions
+        + IdentityPass<FoldDotReshapes>
         + IdentityPass<SplitK>
-        + IdentityPass<SwapPairsPass>,
+        + IdentityPass<SwapPairs>
+        + IdentityPass<TakeAlongAxis>,
     DeviceModule<'a, D>: Attentions + AttentionBackwards + Lone + Rechecks,
 {
     let fuse = config.fuse;
-    let target = Target {
-        reads,
-        views: true,
-        lanes: 1,
-        columns,
-    };
-
+    let mut target = Some(target);
     let mut passes: Vec<Pass<DeviceModule<'a, D>>> = Vec::new();
 
     if config.preserve_precision {
@@ -82,8 +88,10 @@ where
         passes.push(Box::new(MergeDotsBackward));
     }
 
-    if fuse && config.merge_dots {
-        passes.push(Box::new(MergeDots { target }));
+    if fuse && config.merge_dots && !late_merge {
+        passes.push(Box::new(MergeDots {
+            target: target.take().expect("one merge target"),
+        }));
     }
 
     if fuse && config.flash_attention {
@@ -128,6 +136,7 @@ where
         passes.push(Box::new(Fusion));
     }
 
+    passes.push(Box::new(LayoutAssignment::of::<D>()));
     passes.push(Box::new(PlaceViews::of::<D>()));
     passes.push(Box::new(Alone));
     passes.push(Box::new(Concats));
