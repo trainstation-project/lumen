@@ -1,8 +1,7 @@
 use crate::autotune::Autotuner;
 use crate::codegen::attention::cuda::FlashAttention;
 use crate::codegen::devices::triton::bits;
-use crate::codegen::dot_general::cuda::Gemm;
-use crate::codegen::dot_general::cuda::matmul;
+use crate::codegen::dot_general::cuda::{Gemm, LinearCrossEntropy, matmul};
 use crate::codegen::elementwise::cuda::{Elementwise, Layouts};
 use crate::codegen::elementwise::cuda::{extent, generated};
 use crate::codegen::kernel::Runner;
@@ -13,7 +12,7 @@ use crate::graph_compiler::passes::attention::FORWARD;
 use crate::graph_compiler::{Options, plan_options};
 use crate::plan::step::Tensors;
 use crate::plan::step::cuda::CudaTimer;
-use crate::plan::{CpuPlan, CudaPlan, CudaStep, Plan, Step as _};
+use crate::plan::{CpuPlan, CudaPlan, CudaStep, Plan, PlanOptions, Step as _};
 use crate::{DType, Scalar};
 use std::sync::Arc;
 
@@ -80,7 +79,10 @@ pub(crate) fn codegen(plan: CpuPlan, _: &Options) -> Result<CudaPlan, String> {
             matches!(&step.primitive, Primitive::Fusion { name, .. } if name == FORWARD);
 
         if outputs.clone().all(|(_, ty)| ty.numel() == 0)
-            || matches!(step.primitive, Primitive::DotGeneral { .. })
+            || matches!(
+                step.primitive,
+                Primitive::DotGeneral { .. } | Primitive::LinearCrossEntropy
+            )
             || attention
         {
             continue;
@@ -108,6 +110,7 @@ pub(crate) fn codegen(plan: CpuPlan, _: &Options) -> Result<CudaPlan, String> {
 
         let kernel: Arc<dyn Runner<CudaStep, Tensors>> = match &base.primitive {
             Primitive::DotGeneral { .. } => Arc::new(Gemm),
+            Primitive::LinearCrossEntropy => Arc::new(LinearCrossEntropy),
             Primitive::Fusion { name, .. } if name == FORWARD => Arc::new(FlashAttention),
             Primitive::Fusion { body, .. } if gemm_dot(body).is_some() => Arc::new(Gemm),
             _ => Arc::new(Elementwise),
@@ -115,6 +118,19 @@ pub(crate) fn codegen(plan: CpuPlan, _: &Options) -> Result<CudaPlan, String> {
 
         Ok(CudaStep { base, kernel })
     })
+}
+
+fn scratch_bytes(
+    p: &Primitive,
+    inputs: &[&crate::graph::TensorType],
+    _: &crate::graph::TensorType,
+) -> usize {
+    match p {
+        Primitive::LinearCrossEntropy => {
+            crate::codegen::dot_general::cuda::linear_cross_entropy_scratch(inputs[0], inputs[1])
+        }
+        _ => 0,
+    }
 }
 
 impl Device for Cuda {
@@ -133,12 +149,20 @@ impl Device for Cuda {
         } = module;
 
         if let Some(node) = fused.nodes().iter().find(|n| {
+            let lce = matches!(n.primitive, Primitive::LinearCrossEntropy)
+                && crate::codegen::dot_general::cuda::supports(
+                    fused.type_of(n.inputs[0]),
+                    fused.type_of(n.inputs[1]),
+                    fused.type_of(n.inputs[2]),
+                );
+
             !matches!(
                 n.primitive,
                 Primitive::Fusion { .. }
                     | Primitive::FusionOutput { .. }
                     | Primitive::Reshape { .. }
             ) && !matmul(&fused, n)
+                && !lce
         }) {
             return Err(format!(
                 "{}: the CUDA (CuTe DSL) backend has no kernel for it yet; turn \
@@ -148,7 +172,11 @@ impl Device for Cuda {
         }
 
         let config = &options.config;
-        let plan = plan_options(&fused, options, config, &packed, Vec::new());
+
+        let plan = PlanOptions {
+            scratch: Some(scratch_bytes),
+            ..plan_options(&fused, options, config, &packed, Vec::new())
+        };
         let mut plan = CpuPlan::compile_with(&fused, &plan);
         plan.packed = packed;
         plan.interleaved = interleaved;

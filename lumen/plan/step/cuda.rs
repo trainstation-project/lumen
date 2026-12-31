@@ -86,8 +86,17 @@ impl Timer for CudaTimer {
 
         let inputs = step.inputs.iter().map(|(_, ty)| input(ty)).collect();
         let outs = step.extra_outputs.iter().map(|(_, ty)| zeros(ty)).collect();
-        // CuTe launches allocate nothing, so they need no scratch.
-        Ok(Some((inputs, zeros(&step.output.1), outs, None)))
+
+        let scratch = step.scratch.map(|(_, bytes)| {
+            Tensor::zeros(
+                &[bytes],
+                TensorOptions::new()
+                    .dtype(crate::DType::U8)
+                    .device(self.device),
+            )
+        });
+
+        Ok(Some((inputs, zeros(&step.output.1), outs, scratch)))
     }
 
     fn run(&self, tensors: &Tensors, step: &CudaStep, _: usize) -> Result<(), String> {

@@ -6,7 +6,6 @@ use crate::graph_compiler::passes::merge_dots::Target;
 impl Passes for Cuda {
     fn passes<'a>(config: &CompilerConfig) -> Vec<Pass<DeviceModule<'a, Cuda>>> {
         let mut config = config.clone();
-        config.fused_linear_cross_entropy = false;
         config.linear_reordering = false;
 
         let target = Target {
