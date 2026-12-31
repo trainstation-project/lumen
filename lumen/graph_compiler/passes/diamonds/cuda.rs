@@ -8,7 +8,7 @@ impl super::NormalizationRows for Cuda {
         fewest_groups: usize::MAX,
     };
 
-    fn fusible(_: &Graph, _: &Node) -> bool {
-        false
+    fn fusible(graph: &Graph, node: &Node) -> bool {
+        crate::codegen::fusion::cuda::fusible(graph, node)
     }
 }

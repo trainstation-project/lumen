@@ -24,7 +24,8 @@ fn named(body: &Graph) -> String {
 impl super::Fuses for Cuda {
     fn fuse(m: &mut DeviceModule<'_, Cuda>) -> Result<(), String> {
         let backend = backend(m);
-        m.graph = fuse(&m.graph, &[], &[], &backend, |body, _| named(body));
+        m.graph = fuse(&m.graph, &m.rows, &[], &backend, |body, _| named(body));
+        m.rows.clear();
         Ok(())
     }
 }

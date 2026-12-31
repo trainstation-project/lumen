@@ -121,6 +121,7 @@ pub(crate) struct Compiled {
     pub(crate) warps: u32,
     pub(crate) shared: u32,
     pub(crate) plain: bool,
+    pub(crate) cluster: u32,
     /// `constexpr` where Triton specialized the parameter away.
     pub(crate) types: Vec<String>,
 }
@@ -180,6 +181,38 @@ pub(crate) type LaunchKernel = unsafe extern "C" fn(
     *mut *mut c_void,
 ) -> c_int;
 
+#[repr(C)]
+pub(crate) struct LaunchAttribute {
+    pub(crate) id: c_int,
+    pub(crate) _pad: c_int,
+    pub(crate) value: [u8; 64],
+}
+
+#[repr(C)]
+pub(crate) struct LaunchConfig {
+    pub(crate) grid_dim_x: c_uint,
+    pub(crate) grid_dim_y: c_uint,
+    pub(crate) grid_dim_z: c_uint,
+    pub(crate) block_dim_x: c_uint,
+    pub(crate) block_dim_y: c_uint,
+    pub(crate) block_dim_z: c_uint,
+    pub(crate) shared_mem_bytes: c_uint,
+    pub(crate) _pad0: c_uint,
+    pub(crate) stream: *mut c_void,
+    pub(crate) attrs: *mut LaunchAttribute,
+    pub(crate) num_attrs: c_uint,
+    pub(crate) _pad1: c_uint,
+}
+
+pub(crate) const CU_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION: c_int = 4;
+
+pub(crate) type LaunchKernelEx = unsafe extern "C" fn(
+    *const LaunchConfig,
+    *mut c_void,
+    *mut *mut c_void,
+    *mut *mut c_void,
+) -> c_int;
+
 pub(crate) type ErrorString = unsafe extern "C" fn(c_int, *mut *const c_char) -> c_int;
 
 type CaptureInfo = unsafe extern "C" fn(
@@ -202,6 +235,7 @@ const MAX_SHARED_MEMORY_PER_BLOCK_OPTIN: c_int = 97;
 
 pub(crate) struct Driver {
     pub(crate) launch: LaunchKernel,
+    pub(crate) launch_ex: Option<LaunchKernelEx>,
     pub(crate) error: ErrorString,
     capture_info: CaptureInfo,
     graph_nodes: GraphNodes,
@@ -241,6 +275,12 @@ pub(crate) fn driver() -> Result<&'static Driver, String> {
                     launch: std::mem::transmute::<*mut c_void, LaunchKernel>(symbol(
                         "cuLaunchKernel",
                     )?),
+                    launch_ex: {
+                        let name = CString::new("cuLaunchKernelEx").expect("no NUL");
+                        let f = dlsym(handle, name.as_ptr());
+                        (!f.is_null())
+                            .then(|| std::mem::transmute::<*mut c_void, LaunchKernelEx>(f))
+                    },
                     error: std::mem::transmute::<*mut c_void, ErrorString>(symbol(
                         "cuGetErrorString",
                     )?),
