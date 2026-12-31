@@ -11,7 +11,7 @@ use crate::graph::ir::python::PyGraph;
 use crate::graph::tracing::trace::current_graph;
 use crate::graph::tracing::trace::rules::{self as r, Any};
 use crate::graph::tracing::trace::tensor::{T, shape, var_of};
-use crate::graph_compiler::passes::attention::{Score, traced};
+use crate::graph_compiler::passes::attention_forward::{Score, traced};
 
 /// FlashAttention-2 backward from saved log-sum-exp.
 pub(crate) struct Attention {

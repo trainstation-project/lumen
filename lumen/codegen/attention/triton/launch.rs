@@ -3,7 +3,9 @@ use crate::codegen::attention::triton::{AttentionConfig, untuned_attention};
 use crate::codegen::devices::triton as codegen;
 use crate::codegen::elementwise::triton::{copy, fill};
 use crate::graph::{Primitive, Var};
-use crate::graph_compiler::passes::attention::{self, BACKWARD, FORWARD, Strides};
+use crate::graph_compiler::passes::attention_backward as attention_bwd;
+use crate::graph_compiler::passes::attention_backward::BACKWARD;
+use crate::graph_compiler::passes::attention_forward::{self as attention, FORWARD, Strides};
 use crate::plan::StepBase;
 use crate::plan::step::triton::layouts;
 use crate::runtime::kernel::triton::{Function, Launches};
@@ -130,8 +132,8 @@ fn prepare(step: &StepBase, strides: &Strides) -> Result<Prepared, String> {
         });
     }
 
-    let b =
-        attention::backward_of_body_strided(body, strides).ok_or("a backward flash attention")?;
+    let b = attention_bwd::backward_of_body_strided(body, strides)
+        .ok_or("a backward flash attention")?;
 
     let gradients = crate::codegen::attention::triton::gradients(&b);
 

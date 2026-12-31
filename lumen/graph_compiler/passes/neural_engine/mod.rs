@@ -2,23 +2,22 @@ use super::names::NEURAL_ENGINE;
 use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::CompilerPass;
 
+mod cpu;
+mod cuda;
 #[cfg(lumen_mps_linked)]
 pub(crate) mod mil;
 #[cfg(lumen_mps_linked)]
 pub(crate) mod mps;
 #[cfg(lumen_mps_linked)]
 pub(crate) mod proto;
+mod tpu;
+mod triton;
 
 pub(crate) trait Offloads: Sized {
     fn offload(_m: &mut DeviceModule<'_, Self>) -> Result<(), String> {
         Ok(())
     }
 }
-
-impl Offloads for crate::graph_compiler::device::Cpu {}
-impl Offloads for crate::graph_compiler::device::Cuda {}
-impl Offloads for crate::graph_compiler::device::Tpu {}
-impl Offloads for crate::graph_compiler::device::Triton {}
 
 pub(crate) struct NeuralEngine;
 

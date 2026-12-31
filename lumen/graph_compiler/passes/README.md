@@ -10,7 +10,7 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
   pass it runs and pushes it, inside an `if` on the config flags it runs with; a pass reading its device's answers
   through a trait is built with `X::of::<Device>()`.
 - A pass whose code is the same on every device that runs it is one file, `passes/<pass>.rs`, with no trait: the
-  device lists that run it add it (`swap_pairs.rs`, `sink_reshapes.rs`). A value a device gives it is a field the
+  device lists that run it add it (`swap_pairs/mod.rs`, `sink_reshapes/mod.rs`). A value a device gives it is a field the
   list sets (`linear_reordering.rs`'s row tile, `updates`' chain lengths, `merge_dots`' `Target`).
 - A pass with code of its own per device is a folder, `passes/<pass>/`: `mod.rs` holds the shared matching and
   rewriting and the trait the pass reads its device answers through (what is fusible, kernel names, limits); each

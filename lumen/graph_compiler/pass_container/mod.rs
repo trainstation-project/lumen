@@ -9,12 +9,14 @@ use crate::graph::Graph;
 use crate::graph_compiler::CompilerConfig;
 use crate::graph_compiler::device::{Device, DeviceModule};
 use crate::graph_compiler::passes::alone::{Alone, Lone};
-use crate::graph_compiler::passes::attention::layouts::{AttentionLayouts, TiledAttentions};
-use crate::graph_compiler::passes::attention::{
-    AttentionBackwards, Attentions, FlashAttention, FlashAttentionBackward,
+use crate::graph_compiler::passes::attention_backward::{
+    AttentionBackwards, FlashAttentionBackward,
 };
+use crate::graph_compiler::passes::attention_forward::{Attentions, FlashAttention};
+use crate::graph_compiler::passes::attention_layouts::{AttentionLayouts, TiledAttentions};
 use crate::graph_compiler::passes::canonicalize_dots::{CanonicalizeDots, DotLayouts};
 use crate::graph_compiler::passes::chunked_cross_entropy::ChunkedCrossEntropy;
+use crate::graph_compiler::passes::concats::{Concats, Rechecks};
 use crate::graph_compiler::passes::cse::Cse;
 use crate::graph_compiler::passes::diamonds::{Diamonds, NormalizationRows};
 use crate::graph_compiler::passes::dot_rows::{DotRows, FullRows};
@@ -27,9 +29,10 @@ use crate::graph_compiler::passes::horizontal::{HorizontalFusion, HorizontallyFu
 use crate::graph_compiler::passes::layout_assignment::{Forms, LayoutAssignment};
 use crate::graph_compiler::passes::linear_cross_entropy::LinearCrossEntropy;
 use crate::graph_compiler::passes::linear_reordering::LinearReordering;
-use crate::graph_compiler::passes::merge_dots::{MergeDots, MergeDotsBackward, Target};
+use crate::graph_compiler::passes::merge_dots_backward::MergeDotsBackward;
+use crate::graph_compiler::passes::merge_dots_forward::{MergeDots, Target};
 use crate::graph_compiler::passes::neural_engine::{NeuralEngine, Offloads};
-use crate::graph_compiler::passes::place_concats::{Concats, PlaceConcats, Rechecks};
+use crate::graph_compiler::passes::place_concats::PlaceConcats;
 use crate::graph_compiler::passes::place_views::{PlaceViews, StridedOperands};
 use crate::graph_compiler::passes::preserve_precision::PreservePrecision;
 use crate::graph_compiler::passes::row_picks::{PicksRows, RowPicks};

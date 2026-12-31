@@ -1,13 +1,12 @@
 mod cpu;
 mod cuda;
 #[cfg(lumen_mps_linked)]
-mod mps;
+pub(crate) mod mps;
 pub(crate) mod tpu;
-mod triton;
+pub(crate) mod triton;
 
 use crate::graph::{Graph, Node, Primitive};
 use crate::graph_compiler::passes::CompilerPass;
-use crate::graph_compiler::passes::alone::wrapped;
 
 /// Cheap elementwise/layout ops fuse into consumers anyway, so only standalone kernels are worth placing.
 pub(crate) fn worth(producer: &Node) -> bool {
@@ -106,16 +105,6 @@ pub(crate) trait Slots: crate::graph_compiler::passes::Module {
     }
 }
 
-pub(crate) trait Rechecks: Slots + crate::graph_compiler::passes::alone::Lone {
-    fn written(
-        &self,
-        concat: &crate::graph::Node,
-        k: usize,
-        producer: &crate::graph::Node,
-        index: usize,
-    ) -> bool;
-}
-
 pub(crate) struct PlaceConcats;
 
 impl<M: Slots> CompilerPass<M> for PlaceConcats {
@@ -134,51 +123,6 @@ impl<M: Slots> CompilerPass<M> for PlaceConcats {
             if let Primitive::Concatenate { in_place, .. } = &mut m.graph_mut().nodes[c].primitive {
                 *in_place = true;
             }
-        }
-
-        Ok(())
-    }
-}
-
-pub(crate) struct Concats;
-
-impl<M: Rechecks> CompilerPass<M> for Concats {
-    fn name(&self) -> &'static str {
-        super::names::CONCATS
-    }
-
-    fn apply(&mut self, m: &mut M) -> Result<(), String> {
-        let valid = in_place_concats(
-            m.graph(),
-            |c, k, p, index| m.written(c, k, p, index),
-            |_, _, p, _| worth(p),
-        );
-
-        let mut unmarked = false;
-
-        for (i, node) in m.graph_mut().nodes.iter_mut().enumerate() {
-            if let Primitive::Concatenate { in_place, .. } = &mut node.primitive
-                && *in_place
-                && !valid.contains(&i)
-            {
-                *in_place = false;
-                unmarked = true;
-            }
-        }
-
-        if unmarked {
-            let copying = |n: &Node| {
-                matches!(
-                    n.primitive,
-                    Primitive::Concatenate {
-                        in_place: false,
-                        ..
-                    }
-                )
-            };
-
-            let graph = m.graph().clone();
-            *m.graph_mut() = wrapped(&graph, &[], copying, M::kernel);
         }
 
         Ok(())

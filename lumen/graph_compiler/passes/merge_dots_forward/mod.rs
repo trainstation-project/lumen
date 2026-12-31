@@ -1,0 +1,806 @@
+use std::collections::HashMap;
+
+use crate::DType;
+use crate::graph::ir::primitive::free_dims;
+use crate::graph::{Graph, Node, Primitive, TensorType, Var};
+use crate::graph_compiler::passes::merge_dots_backward::{
+    Interleaving, arrange, interleaved_gradients,
+};
+use crate::graph_compiler::passes::simplify::roundings;
+use crate::graph_compiler::passes::{CompilerPass, Module};
+
+use crate::graph_compiler::{combined, elementwise};
+
+pub(crate) struct Target {
+    /// Whether `node` reads operands in place so result slices need no copy.
+    pub(crate) reads: fn(&Graph, &Node) -> bool,
+    pub(crate) views: bool,
+    /// Trailing dims must be multiples of this for whole-block use.
+    pub(crate) lanes: usize,
+    /// GEMM column tile width for interleaved regions.
+    pub(crate) columns: usize,
+}
+
+struct Group {
+    shared: Var,
+    side: usize,
+    primitive: Primitive,
+    rounding: Option<DType>,
+    /// Other operand type with concat dim zeroed.
+    other: TensorType,
+    dimension: usize,
+    chain: Vec<Link>,
+    nodes: Vec<usize>,
+    weights: Vec<Var>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Link {
+    primitive: Primitive,
+    /// `(operand position, scalar full)` for a broadcast constant operand.
+    splat: Option<(usize, Primitive)>,
+}
+
+/// Per block: `(input positions, concat dim)`.
+pub(crate) type Packs = Vec<(Vec<usize>, usize)>;
+
+/// Returns `(graph, packs, interleaved region sizes per block)`.
+pub(crate) fn merge_dots(
+    graph: &Graph,
+    packable: &[bool],
+    donated: &[bool],
+    target: &Target,
+) -> (Graph, Packs, Vec<Vec<usize>>) {
+    let nodes = graph.nodes();
+
+    let is_packable = |v: Var| {
+        let i = graph.inputs().iter().position(|&i| i == v);
+        i.is_some_and(|i| packable.get(i) == Some(&true))
+    };
+
+    let of_inputs = |node: &Node| {
+        matches!(node.primitive, Primitive::Concatenate { .. })
+            && node.inputs.iter().all(|&v| is_packable(v))
+    };
+
+    // Exclude concatenates of packable inputs; they become the block.
+    let mut reads = vec![0; graph.types.len()];
+
+    for &v in nodes
+        .iter()
+        .filter(|node| !of_inputs(node))
+        .flat_map(|node| &node.inputs)
+        .chain(graph.outputs())
+    {
+        reads[v] += 1;
+    }
+
+    let mut position: Vec<Option<usize>> = vec![None; graph.types.len()];
+    let mut alone = vec![false; graph.types.len()];
+
+    for (i, &v) in graph.inputs().iter().enumerate() {
+        if packable.get(i) == Some(&true) && reads[v] >= 1 {
+            position[v] = Some(i);
+            alone[v] = reads[v] == 1;
+        }
+    }
+
+    let mut producer: Vec<Option<usize>> = vec![None; graph.types.len()];
+
+    for (i, node) in nodes.iter().enumerate() {
+        producer[node.output] = Some(i);
+    }
+
+    let roundings = roundings(graph);
+    let product = |i: usize| nodes[roundings[i].unwrap_or(i)].output;
+    let rounding = |i: usize| roundings[i].map(|c| graph.type_of(nodes[c].output).dtype);
+
+    let splat = |v: Var| -> Option<Primitive> {
+        let b = &nodes[producer[v]?];
+
+        let Primitive::BroadcastInDim { .. } = b.primitive else {
+            return None;
+        };
+
+        let f = &nodes[producer[b.inputs[0]]?];
+
+        matches!(&f.primitive, Primitive::Full { shape, .. } if shape.is_empty())
+            .then(|| f.primitive.clone())
+    };
+
+    let weight_of = |v: Var| -> Option<(Var, Vec<Link>)> {
+        let (mut chain, mut x) = (Vec::new(), v);
+        while position[x].is_none() {
+            if x != v && reads[x] != 1 {
+                return None;
+            }
+
+            let node = &nodes[producer[x]?];
+
+            if !elementwise(&node.primitive) {
+                return None;
+            }
+
+            let (next, constant) = match *node.inputs.as_slice() {
+                [a] => (a, None),
+                [a, b] => match (splat(a), splat(b)) {
+                    (None, Some(f)) => (a, Some((1, f))),
+                    (Some(f), None) => (b, Some((0, f))),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+
+            chain.push(Link {
+                primitive: node.primitive.clone(),
+                splat: constant,
+            });
+
+            x = next;
+        }
+        chain.reverse();
+        Some((x, chain))
+    };
+
+    let mut read_in_place = vec![true; graph.types.len()];
+
+    if !target.views {
+        for &v in graph.outputs() {
+            read_in_place[v] = false;
+        }
+    }
+
+    let in_place = |node: &&Node| {
+        (target.reads)(graph, node) || matches!(node.primitive, Primitive::DotGeneral { .. })
+    };
+
+    for node in nodes.iter().filter(|node| !in_place(node)) {
+        node.inputs.iter().for_each(|&v| read_in_place[v] = false);
+    }
+
+    let mut groups: Vec<Group> = Vec::new();
+
+    for (i, node) in nodes.iter().enumerate() {
+        if !matches!(node.primitive, Primitive::DotGeneral { .. }) || !read_in_place[product(i)] {
+            continue;
+        }
+
+        let mut candidates = Vec::new();
+
+        for side in 0..2 {
+            let Some((w, chain)) = weight_of(node.inputs[1 - side]) else {
+                continue;
+            };
+
+            let other = graph.type_of(node.inputs[1 - side]);
+
+            let Some(dimension) = concat_dimension(&node.primitive, side, other.shape.len()) else {
+                continue;
+            };
+
+            let i = position[w].expect("a packable input");
+            // A block concatenated along a non-leading dim stores each weight strided, which is only
+            // possible when the weight is neither donated nor read elsewhere.
+            let strided = other.shape[..dimension].iter().any(|&n| n != 1);
+
+            if strided && (donated.get(i) == Some(&true) || !alone[w]) {
+                continue;
+            }
+
+            let tiled = other
+                .shape
+                .iter()
+                .rev()
+                .take(2)
+                .all(|n| n.is_multiple_of(target.lanes));
+
+            let whole = side == 0 && !strided && tiled;
+
+            if !target.views && !whole {
+                continue;
+            }
+
+            let mut key = other.clone();
+            key.shape[dimension] = 0;
+            candidates.push((side, key, dimension, chain, w));
+        }
+
+        let joins = groups.iter().position(|g| {
+            candidates.iter().any(|(side, key, dimension, chain, w)| {
+                g.shared == node.inputs[*side]
+                    && g.side == *side
+                    && g.primitive == node.primitive
+                    && g.rounding == rounding(i)
+                    && g.other == *key
+                    && g.dimension == *dimension
+                    && g.chain == *chain
+                    && !g.weights.contains(w)
+            })
+        });
+
+        match joins {
+            Some(g) => {
+                let w = candidates
+                    .iter()
+                    .find(|(side, ..)| groups[g].side == *side)
+                    .expect("the side it joins on")
+                    .4;
+
+                groups[g].nodes.push(i);
+                groups[g].weights.push(w);
+            }
+            None => groups.extend(candidates.into_iter().map(
+                |(side, other, dimension, chain, w)| Group {
+                    shared: node.inputs[side],
+                    side,
+                    primitive: node.primitive.clone(),
+                    rounding: rounding(i),
+                    other,
+                    dimension,
+                    chain,
+                    nodes: vec![i],
+                    weights: vec![w],
+                },
+            )),
+        }
+    }
+
+    let mut groups: Vec<Group> = groups
+        .into_iter()
+        .flat_map(
+            |g| match interleaves(graph, &roundings, &g, target.columns) {
+                Some((order, rest, ..)) if target.views && !rest.is_empty() => {
+                    vec![g.subset(&order), g.subset(&rest)]
+                }
+                _ => vec![g],
+            },
+        )
+        .collect();
+
+    let mut merged = vec![false; nodes.len()];
+    let mut first_of: Vec<Option<usize>> = vec![None; nodes.len()];
+    let mut packed = vec![false; graph.types.len()];
+    let mut reuses: Vec<Option<usize>> = vec![None; groups.len()];
+    let mut layouts: Vec<Option<Layout>> = vec![None; groups.len()];
+    let mut cotangents: Vec<Option<usize>> = vec![None; nodes.len()];
+    let mut pairs_of: Vec<Option<(usize, usize, usize)>> = vec![None; nodes.len()];
+
+    let weight =
+        |side: usize, i: usize| weight_of(nodes[i].inputs[1 - side]).expect("a parameter").0;
+
+    for k in 0..groups.len() {
+        let side = groups[k].side;
+        groups[k].nodes.retain(|&i| !merged[i]);
+        let weights: Vec<Var> = groups[k].nodes.iter().map(|&i| weight(side, i)).collect();
+
+        let earlier = (0..k).find(|&e| {
+            let (g, b) = (&groups[k], &groups[e]);
+
+            reuses[e].is_none()
+                && b.nodes.len() > 1
+                && b.nodes
+                    .iter()
+                    .map(|&i| weight(b.side, i))
+                    .eq(weights.iter().copied())
+                && (b.side, &b.chain, b.dimension) == (g.side, &g.chain, g.dimension)
+        });
+
+        if let Some(e) = earlier {
+            groups[k].nodes.iter().for_each(|&i| merged[i] = true);
+            first_of[groups[k].nodes[0]] = Some(k);
+            reuses[k] = Some(e);
+            layouts[k] = layouts[e].clone();
+            continue;
+        }
+
+        let g = &mut groups[k];
+        g.nodes.retain(|&i| !packed[weight(side, i)]);
+
+        if g.nodes.len() > 1 {
+            for &i in &g.nodes {
+                merged[i] = true;
+                packed[weight(side, i)] = true;
+            }
+
+            if target.views
+                && let Some((order, rest, layout, rewrites)) =
+                    interleaves(graph, &roundings, g, target.columns)
+                && rest.is_empty()
+            {
+                g.nodes = order.iter().map(|&j| g.nodes[j]).collect();
+                g.weights = order.iter().map(|&j| g.weights[j]).collect();
+                layouts[k] = Some(layout);
+
+                for &c in &rewrites.cotangents {
+                    cotangents[c] = Some(k);
+                }
+
+                for &(s, j, axis) in &rewrites.slices {
+                    pairs_of[s] = Some((k, j, axis));
+                }
+            }
+
+            first_of[g.nodes[0]] = Some(k);
+        }
+    }
+
+    for i in 0..nodes.len() {
+        if let (true, Some(c)) = (merged[i], roundings[i]) {
+            merged[c] = true;
+        }
+    }
+
+    let mut packs = Vec::new();
+    let mut interleaved = Vec::new();
+    let mut tupled: HashMap<(Var, usize, usize), Var> = HashMap::new();
+    let mut blocks: Vec<(Vec<Var>, usize, Var)> = Vec::new();
+    let mut out = Graph::new();
+    let mut map: Vec<Var> = vec![0; graph.types.len()];
+
+    for &v in graph.inputs() {
+        map[v] = out.input(graph.type_of(v).clone());
+    }
+
+    let mut parted = vec![false; graph.types.len()];
+    let mut chains: Vec<Option<Var>> = vec![None; groups.len()];
+    let mut parts: Vec<(Vec<Var>, usize, Var)> = Vec::new();
+
+    for (i, node) in nodes.iter().enumerate() {
+        out.set_origin(node);
+
+        if parted[node.output] {
+            continue;
+        }
+
+        if let Some(k) = first_of[i] {
+            let g = &groups[k];
+
+            let members: Vec<&Node> = g
+                .nodes
+                .iter()
+                .flat_map(|&m| std::iter::once(m).chain(roundings[m]))
+                .map(|m| &nodes[m])
+                .collect();
+
+            out.set_origins(&members);
+            let mut operands = [map[g.shared]; 2];
+
+            let value = match reuses[k] {
+                Some(e) => chains[e].expect("an earlier group's block"),
+                None => {
+                    let others: Vec<Var> = g
+                        .nodes
+                        .iter()
+                        .map(|&m| {
+                            weight_of(nodes[m].inputs[1 - g.side])
+                                .expect("a parameter")
+                                .0
+                        })
+                        .collect();
+
+                    let types: Vec<&TensorType> =
+                        others.iter().map(|&v| graph.type_of(v)).collect();
+
+                    let block = Primitive::Concatenate {
+                        dimension: g.dimension,
+                        in_place: false,
+                    }
+                    .infer(&types)
+                    .expect("operands equal but in the dimension");
+
+                    packs.push((
+                        others.iter().filter_map(|&v| position[v]).collect(),
+                        g.dimension,
+                    ));
+
+                    interleaved.push(
+                        layouts[k]
+                            .as_ref()
+                            .map_or(vec![1; g.nodes.len()], |l| l.regions.clone()),
+                    );
+
+                    let block = out.input(block);
+                    blocks.push((others.clone(), g.dimension, block));
+                    let mut value = block;
+
+                    for link in &g.chain {
+                        let mut ins = vec![value];
+
+                        if let Some((k, full)) = &link.splat {
+                            let s = out.apply(full.clone(), &[]).expect("a scalar");
+                            let shape = out.type_of(value).shape.clone();
+
+                            let b = Primitive::BroadcastInDim {
+                                shape,
+                                broadcast_dimensions: Vec::new(),
+                            };
+
+                            ins.insert(*k, out.apply(b, &[s]).expect("a splat"));
+                        }
+
+                        value = out
+                            .apply(link.primitive.clone(), &ins)
+                            .expect("the chain, of the block");
+                    }
+
+                    chains[k] = Some(value);
+                    value
+                }
+            };
+
+            operands[1 - g.side] = value;
+
+            parts.push((
+                g.nodes
+                    .iter()
+                    .map(|&m| nodes[m].inputs[1 - g.side])
+                    .collect(),
+                g.dimension,
+                value,
+            ));
+
+            if layouts[k].is_none() && !g.chain.is_empty() {
+                let shape = out.type_of(value).shape.clone();
+                let mut start = 0;
+
+                for &m in &g.nodes {
+                    let v = nodes[m].inputs[1 - g.side];
+                    let n = graph.type_of(v).shape[g.dimension];
+
+                    if parted[v] {
+                        start += n;
+                        continue;
+                    }
+
+                    let (mut starts, mut limits) = (vec![0; shape.len()], shape.clone());
+                    (starts[g.dimension], limits[g.dimension]) = (start, start + n);
+
+                    let part = Primitive::Slice {
+                        start_indices: starts,
+                        limit_indices: limits,
+                        view: false,
+                    };
+
+                    map[v] = out.apply(part, &[value]).expect("within the block");
+                    parted[v] = true;
+                    start += n;
+                }
+            }
+
+            let result = out
+                .apply(g.primitive.clone(), &operands)
+                .expect("the dots' dimension numbers");
+
+            let result = match g.rounding {
+                Some(new_dtype) => out
+                    .apply(Primitive::Cast { new_dtype }, &[result])
+                    .expect("the merged dot, rounded"),
+                None => result,
+            };
+
+            let rank = out.type_of(result).shape.len();
+
+            let dimension = match g.side {
+                0 => rank - 1,
+                _ => {
+                    let rhs = graph.type_of(node.inputs[1]).shape.len();
+                    rank - 1 - free_dims(rhs, &used_dims(&g.primitive, 1)).count()
+                }
+            };
+
+            let shape = out.type_of(result).shape.clone();
+
+            if let Some(layout) = &layouts[k] {
+                for (j, &m) in g.nodes.iter().enumerate() {
+                    out.set_origin(&nodes[m]);
+                    let member = &graph.type_of(nodes[m].output).shape;
+
+                    map[product(m)] =
+                        member_of(&mut out, &mut tupled, result, dimension, layout, j, member);
+                }
+
+                continue;
+            }
+
+            let mut start = 0;
+
+            for &m in &g.nodes {
+                let size = graph.type_of(nodes[m].output).shape[dimension];
+                let (mut starts, mut limits) = (vec![0; shape.len()], shape.clone());
+                (starts[dimension], limits[dimension]) = (start, start + size);
+
+                let slice = Primitive::Slice {
+                    start_indices: starts,
+                    limit_indices: limits,
+                    view: false,
+                };
+
+                out.set_origin(&nodes[m]);
+                map[product(m)] = out.apply(slice, &[result]).expect("within the result");
+                start += size;
+            }
+
+            continue;
+        }
+
+        if merged[i] {
+            continue;
+        }
+
+        if let (
+            Some(k),
+            Primitive::Concatenate {
+                dimension: axis, ..
+            },
+        ) = (cotangents[i], &node.primitive)
+        {
+            let layout = layouts[k].as_ref().expect("an interleaved group");
+            let parts: Vec<Var> = node.inputs.iter().map(|&v| map[v]).collect();
+            map[node.output] = arrange(&mut out, &parts, *axis, layout);
+            continue;
+        }
+
+        if let Some((k, j, axis)) = pairs_of[i] {
+            let layout = layouts[k].as_ref().expect("an interleaved group");
+            let shape = &graph.type_of(node.output).shape;
+
+            map[node.output] = member_of(
+                &mut out,
+                &mut tupled,
+                map[node.inputs[0]],
+                axis,
+                layout,
+                j,
+                shape,
+            );
+
+            continue;
+        }
+
+        if let Primitive::Concatenate { dimension, .. } = node.primitive
+            && let Some(&(_, _, block)) = blocks
+                .iter()
+                .chain(&parts)
+                .find(|(others, d, _)| *others == node.inputs && *d == dimension)
+        {
+            map[node.output] = block;
+            continue;
+        }
+        let inputs: Vec<Var> = node.inputs.iter().map(|&v| map[v]).collect();
+
+        map[node.output] = out
+            .apply(node.primitive.clone(), &inputs)
+            .expect("the node's own operands");
+
+        out.set_label(map[node.output], node.label);
+    }
+
+    let outputs: Vec<Var> = graph.outputs().iter().map(|&v| map[v]).collect();
+    out.set_outputs(&outputs).expect("values of the graph");
+    (out, packs, interleaved)
+}
+
+impl Group {
+    fn subset(&self, members: &[usize]) -> Group {
+        Group {
+            shared: self.shared,
+            side: self.side,
+            primitive: self.primitive.clone(),
+            rounding: self.rounding,
+            other: self.other.clone(),
+            dimension: self.dimension,
+            chain: self.chain.clone(),
+            nodes: members.iter().map(|&k| self.nodes[k]).collect(),
+            weights: members.iter().map(|&k| self.weights[k]).collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Layout {
+    /// Members per interleaved region, in member order.
+    pub(super) regions: Vec<usize>,
+    pub(super) sizes: Vec<usize>,
+}
+
+impl Layout {
+    fn region_of(&self, j: usize) -> (usize, usize, usize) {
+        let (mut member, mut offset) = (0, 0);
+
+        for &k in &self.regions {
+            if j < member + k {
+                return (offset, k, j - member);
+            }
+
+            offset += k * self.sizes[member];
+            member += k;
+        }
+
+        unreachable!("a member of the layout")
+    }
+}
+
+fn member_of(
+    out: &mut Graph,
+    cache: &mut HashMap<(Var, usize, usize), Var>,
+    value: Var,
+    axis: usize,
+    layout: &Layout,
+    j: usize,
+    shape: &[usize],
+) -> Var {
+    let (offset, k, within) = layout.region_of(j);
+    let n = layout.sizes[j];
+    let full = out.type_of(value).shape.clone();
+
+    let region = match layout.regions.len() {
+        1 => value,
+        _ => *cache.entry((value, axis, offset)).or_insert_with(|| {
+            let (mut starts, mut limits) = (vec![0; full.len()], full.clone());
+            (starts[axis], limits[axis]) = (offset, offset + k * n);
+
+            let slice = Primitive::Slice {
+                start_indices: starts,
+                limit_indices: limits,
+                view: false,
+            };
+
+            out.apply(slice, &[value]).expect("within the value")
+        }),
+    };
+
+    if k == 1 {
+        return region;
+    }
+
+    let mut tuples = out.type_of(region).shape.clone();
+    tuples.splice(axis..=axis, [n, k]);
+
+    let reshaped = *cache.entry((region, axis, usize::MAX)).or_insert_with(|| {
+        let reshape = Primitive::Reshape {
+            new_sizes: tuples.clone(),
+        };
+
+        out.apply(reshape, &[region]).expect("the same elements")
+    });
+
+    let (mut starts, mut limits) = (vec![0; tuples.len()], tuples);
+    (starts[axis + 1], limits[axis + 1]) = (within, within + 1);
+
+    let slice = Primitive::Slice {
+        start_indices: starts,
+        limit_indices: limits,
+        view: false,
+    };
+
+    let one = out.apply(slice, &[reshaped]).expect("within the tuples");
+
+    let back = Primitive::Reshape {
+        new_sizes: shape.to_vec(),
+    };
+
+    out.apply(back, &[one]).expect("the member's elements")
+}
+
+fn interleaves(
+    graph: &Graph,
+    roundings: &[Option<usize>],
+    g: &Group,
+    columns: usize,
+) -> Option<(Vec<usize>, Vec<usize>, Layout, Interleaving)> {
+    let nodes = graph.nodes();
+    let operand = |i: usize| nodes[i].inputs[1 - g.side];
+    let size = |w: Var| graph.type_of(w).shape[g.dimension];
+    let value = |i: usize| nodes[roundings[i].unwrap_or(i)].output;
+    let results: Vec<Var> = g.nodes.iter().map(|&i| value(i)).collect();
+    let sets = combined(graph, &results);
+    let mut by_set: Vec<(usize, Vec<usize>)> = Vec::new();
+
+    for (j, &set) in sets.iter().enumerate() {
+        match by_set.iter_mut().find(|(s, _)| *s == set) {
+            Some((_, members)) => members.push(j),
+            None => by_set.push((set, vec![j])),
+        }
+    }
+
+    let width = |m: &Vec<usize>| m.len() * size(g.weights[m[0]]);
+
+    let tiled = |m: &Vec<usize>| {
+        columns.is_multiple_of(m.len())
+            && m.iter()
+                .all(|&j| size(g.weights[j]) == size(g.weights[m[0]]))
+            && width(m).is_multiple_of(columns)
+    };
+
+    let mut groups: Vec<&Vec<usize>> = by_set
+        .iter()
+        .map(|(_, m)| m)
+        .filter(|m| m.len() > 1 && tiled(m))
+        .collect();
+
+    if groups.is_empty() {
+        return None;
+    }
+
+    groups.sort_by_key(|m| std::cmp::Reverse(m.len()));
+
+    let singles: Vec<&Vec<usize>> = by_set
+        .iter()
+        .map(|(_, m)| m)
+        .filter(|m| m.len() == 1 && tiled(m))
+        .collect();
+
+    let order: Vec<usize> = groups
+        .iter()
+        .chain(&singles)
+        .flat_map(|m| m.iter().copied())
+        .collect();
+
+    let rest: Vec<usize> = (0..g.nodes.len()).filter(|j| !order.contains(j)).collect();
+    let regions: Vec<usize> = groups.iter().chain(&singles).map(|m| m.len()).collect();
+    let weights: Vec<Var> = order.iter().map(|&j| g.weights[j]).collect();
+
+    let layout = Layout {
+        regions,
+        sizes: weights.iter().map(|&w| size(w)).collect(),
+    };
+
+    let operands: Vec<Var> = order.iter().map(|&j| operand(g.nodes[j])).collect();
+    let rewrites =
+        interleaved_gradients(graph, roundings, g.dimension, &weights, &operands, &layout)?;
+    Some((order, rest, layout, rewrites))
+}
+
+pub(super) fn used_dims(p: &Primitive, side: usize) -> Vec<usize> {
+    let Primitive::DotGeneral {
+        lhs_contracting,
+        rhs_contracting,
+        lhs_batch,
+        rhs_batch,
+        ..
+    } = p
+    else {
+        unreachable!("a dot")
+    };
+
+    match side {
+        0 => [lhs_batch.as_slice(), lhs_contracting].concat(),
+        _ => [rhs_batch.as_slice(), rhs_contracting].concat(),
+    }
+}
+
+fn concat_dimension(p: &Primitive, side: usize, rank: usize) -> Option<usize> {
+    free_dims(rank, &used_dims(p, 1 - side)).last()
+}
+
+pub(crate) trait Blocks {
+    fn blocks(&mut self) -> (&mut Packs, &mut Vec<Vec<usize>>);
+}
+
+pub(crate) struct MergeDots {
+    pub(crate) target: Target,
+}
+
+impl<M: Module + Blocks> CompilerPass<M> for MergeDots {
+    fn name(&self) -> &'static str {
+        crate::graph_compiler::passes::names::MERGE_DOTS
+    }
+
+    fn apply(&mut self, m: &mut M) -> Result<(), String> {
+        let options = m.options();
+
+        let donated: Vec<bool> = (0..options.packable.len())
+            .map(|i| {
+                options.donate.contains(&i) || options.donate_into.iter().any(|&(j, _)| j == i)
+            })
+            .collect();
+
+        let (graph, packed, interleaved) =
+            merge_dots(m.graph(), &options.packable, &donated, &self.target);
+
+        *m.graph_mut() = graph;
+        let (p, i) = m.blocks();
+        (*p, *i) = (packed, interleaved);
+        Ok(())
+    }
+}

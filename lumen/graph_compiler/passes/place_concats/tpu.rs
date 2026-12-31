@@ -46,23 +46,3 @@ impl super::Slots for DeviceModule<'_, Tpu> {
         true
     }
 }
-
-impl super::Rechecks for DeviceModule<'_, Tpu> {
-    /// Only an elementwise fusion's first output can be written into a window.
-    fn written(
-        &self,
-        concat: &crate::graph::Node,
-        k: usize,
-        producer: &crate::graph::Node,
-        index: usize,
-    ) -> bool {
-        let first = match &producer.primitive {
-            Primitive::Fusion { name, .. } => {
-                name != crate::codegen::fusion::ELEMENTWISE || index == 0
-            }
-            _ => true,
-        };
-
-        first && slot_writes(&self.graph, concat, k, producer)
-    }
-}

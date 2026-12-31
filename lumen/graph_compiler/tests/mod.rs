@@ -880,7 +880,7 @@ fn cuda_runs_the_shared_gpu_pass_container() {
 
 #[test]
 fn attention_strides_record_only_strided_operands() {
-    use super::passes::attention::Strides;
+    use super::passes::attention_forward::Strides;
     let mut g = Graph::new();
     let a = g.input(ty(&[2, 3]));
     let b = g.input(ty(&[2, 3]));
@@ -1482,8 +1482,8 @@ fn devices_run_the_passes_they_list() {
             pass_name::CHUNKED_CROSS_ENTROPY,
             pass_name::MERGE_DOTS_BACKWARD,
             pass_name::MERGE_DOTS,
-            super::passes::attention::FORWARD,
-            super::passes::attention::BACKWARD,
+            super::passes::attention_forward::FORWARD,
+            super::passes::attention_backward::BACKWARD,
             pass_name::ATTENTION_LAYOUTS,
             pass_name::LINEAR_CROSS_ENTROPY,
             pass_name::FOLD_DOT_RESHAPES,
@@ -1519,8 +1519,8 @@ fn devices_run_the_passes_they_list() {
             pass_name::CHUNKED_CROSS_ENTROPY,
             pass_name::MERGE_DOTS_BACKWARD,
             pass_name::MERGE_DOTS,
-            super::passes::attention::FORWARD,
-            super::passes::attention::BACKWARD,
+            super::passes::attention_forward::FORWARD,
+            super::passes::attention_backward::BACKWARD,
             pass_name::ATTENTION_LAYOUTS,
             pass_name::LINEAR_CROSS_ENTROPY,
             pass_name::FOLD_DOT_RESHAPES,
@@ -1554,8 +1554,8 @@ fn devices_run_the_passes_they_list() {
             pass_name::ROW_PICKS,
             pass_name::TAKE_ALONG_AXIS,
             pass_name::MERGE_DOTS_BACKWARD,
-            super::passes::attention::FORWARD,
-            super::passes::attention::BACKWARD,
+            super::passes::attention_forward::FORWARD,
+            super::passes::attention_backward::BACKWARD,
             pass_name::ATTENTION_LAYOUTS,
             pass_name::FOLD_DOT_RESHAPES,
             pass_name::SIMPLIFY,

@@ -6,7 +6,8 @@ write straight into their slots; `concats`, after it, copies the ones fusion lef
 ## Files
 
 - `mod.rs` - `in_place_concats`, `worth`, the `Slots` trait (which producers write a slot, and which slots are
-  worth placing), the `Rechecks` trait (the rule after fusion) and the `PlaceConcats` and `Concats` passes.
+  worth placing) and the `PlaceConcats` pass.
+- `concats.rs` - the `Rechecks` trait (the rule after fusion) and the `Concats` pass.
 - `mps.rs` - MPS's `Slots` and `Rechecks`: what its kernels can write through a slot's strides.
 - `cpu.rs` - CPU's `Slots` and `Rechecks`, both identity rules.
 - `cuda.rs` - CUDA's `Slots` and `Rechecks`, both identity rules.

@@ -12,7 +12,8 @@ use crate::codegen::row::mps::row_groups;
 use crate::codegen::store::mps::strided_load;
 pub(crate) use crate::custom_op::mps::Grid;
 use crate::graph::{Graph, Primitive, TensorType, Var, View};
-use crate::graph_compiler::passes::attention;
+use crate::graph_compiler::passes::attention_backward as attention_bwd;
+use crate::graph_compiler::passes::attention_forward as attention;
 use crate::graph_compiler::passes::horizontal::segments;
 use crate::graph_compiler::passes::neural_engine::mps as ane;
 use crate::plan::{Buffer, StepBase};
@@ -539,7 +540,7 @@ pub(crate) fn launch_of(body: &Graph) -> Launch {
         Launch::Updates
     } else if attention::of_body(body).is_some() {
         Launch::Attention
-    } else if attention::backward_of_body(body).is_some() {
+    } else if attention_bwd::backward_of_body(body).is_some() {
         Launch::AttentionBackward
     } else if gemm_dot(body).is_some() {
         Launch::Gemm
@@ -803,7 +804,8 @@ fn attention_variant(
             Mps::forward(body, &a, &strides)?
         }
         _ => {
-            let b = attention::backward_of_body_strided(body, &strides).ok_or_else(unmatched)?;
+            let b =
+                attention_bwd::backward_of_body_strided(body, &strides).ok_or_else(unmatched)?;
             Mps::backward(body, &b, &strides)?
         }
     };
@@ -956,7 +958,7 @@ pub(crate) fn encode_with(
     }
 
     if kind == Launch::AttentionBackward {
-        let b = attention::backward_of_body(body).expect("an attention backward");
+        let b = attention_bwd::backward_of_body(body).expect("an attention backward");
         let (outer, heads) = attention::grid_batch(&b.batch);
         let rows = if b.dv_out.is_some() { b.sk } else { b.sq };
         let buffers = attention_buffers(b.dropout.is_some())?;

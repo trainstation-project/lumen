@@ -75,8 +75,8 @@ impl Kernel {
 pub(crate) fn kernel(step: &StepBase) -> Result<Option<Kernel>, String> {
     match step.primitive {
         Primitive::Fusion { ref name, .. }
-            if name == crate::graph_compiler::passes::attention::FORWARD
-                || name == crate::graph_compiler::passes::attention::BACKWARD =>
+            if name == crate::graph_compiler::passes::attention_forward::FORWARD
+                || name == crate::graph_compiler::passes::attention_backward::BACKWARD =>
         {
             crate::codegen::attention::tpu::step_kernel(step).map(Some)
         }

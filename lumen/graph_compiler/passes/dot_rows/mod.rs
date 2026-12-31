@@ -1,4 +1,9 @@
+mod cpu;
+mod cuda;
+#[cfg(lumen_mps_linked)]
+mod mps;
 mod tpu;
+mod triton;
 
 use crate::graph::{FUSION_SEPARATOR, Graph, Node, Primitive, Var, intern};
 use crate::graph_compiler::device::DeviceModule;
@@ -389,12 +394,6 @@ pub(crate) trait FullRows: Sized {
         Ok(())
     }
 }
-
-impl FullRows for crate::graph_compiler::device::Cpu {}
-impl FullRows for crate::graph_compiler::device::Cuda {}
-#[cfg(lumen_mps_linked)]
-impl FullRows for crate::codegen::devices::mps::Mps {}
-impl FullRows for crate::graph_compiler::device::Triton {}
 
 pub(crate) fn apply<D: FullRows>(m: &mut DeviceModule<'_, D>) -> Result<(), String> {
     if m.options.config.contraction_epilogues {

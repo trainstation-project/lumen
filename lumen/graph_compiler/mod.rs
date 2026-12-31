@@ -11,7 +11,7 @@ pub(crate) mod utils;
 use crate::Device;
 use crate::graph::{FUSION_SEPARATOR, Graph, Primitive, Var, intern};
 pub(crate) use crate::plan::{Source, Stage, Staged};
-use passes::merge_dots::Packs;
+use passes::merge_dots_forward::Packs;
 
 pub use crate::plan::{Plan, PlanOptions};
 pub use config::CompilerConfig;

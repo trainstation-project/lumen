@@ -695,14 +695,17 @@ pub(crate) fn triton_attention(
 ) -> Result<(), String> {
     let config = launch.config;
 
-    crate::profiler::launched::launched(crate::graph_compiler::passes::attention::FORWARD, || {
-        let template = format!(
-            "# @triton.jit: lumen/codegen/attention/triton's {} kernel, BLOCK_SIZE_M={} BLOCK_SIZE_N={} stages={} warps={}\n",
-            launch.kernel, config.block_m, config.block_n, config.stages, config.warps
-        );
+    crate::profiler::launched::launched(
+        crate::graph_compiler::passes::attention_forward::FORWARD,
+        || {
+            let template = format!(
+                "# @triton.jit: lumen/codegen/attention/triton's {} kernel, BLOCK_SIZE_M={} BLOCK_SIZE_N={} stages={} warps={}\n",
+                launch.kernel, config.block_m, config.block_n, config.stages, config.warps
+            );
 
-        Some(triton_code(&template, launch.functions))
-    });
+            Some(triton_code(&template, launch.functions))
+        },
+    );
 
     let device = launch
         .tensors
@@ -1156,11 +1159,14 @@ pub(crate) fn cuda_attention(
     config: &crate::codegen::attention::cuda::Config,
 ) -> Result<(), String> {
     current(&tensors[0]);
-    crate::profiler::launched::launched(crate::graph_compiler::passes::attention::FORWARD, || None);
+    crate::profiler::launched::launched(
+        crate::graph_compiler::passes::attention_forward::FORWARD,
+        || None,
+    );
 
     #[cfg(lumen_cuda_linked)]
     {
-        use crate::graph_compiler::passes::attention::Score;
+        use crate::graph_compiler::passes::attention_forward::Score;
         use crate::runtime::kernel::cuda::driver::{self, PARAM_BYTES, Value};
 
         let Device::Cuda(device) = tensors[0].device() else {
@@ -1498,7 +1504,7 @@ fn attentions<'py>(
     py: Python<'py>,
     graph: PyRef<'_, PyGraph>,
 ) -> PyResult<Vec<Bound<'py, PyDict>>> {
-    use crate::graph_compiler::passes::attention::{Score, traced};
+    use crate::graph_compiler::passes::attention_forward::{Score, traced};
     let nodes = graph.inner.nodes();
 
     traced(&graph.inner)
