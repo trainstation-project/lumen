@@ -115,3 +115,94 @@ def compile(
     check(status, entry)
 
     return int(function), gemm.NUM_WARPS, gemm.shared_bytes, True, ["tensor"] * len(tensors) + ["*"] * len(pointers)
+
+
+INT_DTYPES = {"int32": cutlass.Int32, "int64": cutlass.Int64}
+
+
+def compile_linear_cross_entropy(
+    ab_dtype,
+    target_dtype,
+    target_stride,
+    tile,
+    aligned_m,
+    aligned_n,
+    aligned_k,
+    layouts,
+    copy_bytes=(16, 16),
+):
+    from lumen.codegen.dot_general.cuda.linear_cross_entropy import AmpereLinearCrossEntropy
+
+    if ab_dtype not in ("float16", "bfloat16"):
+        raise RuntimeError(f"linear_cross_entropy: the CUDA kernel takes float16 or bfloat16 operands, got {ab_dtype}")
+
+    if target_dtype not in INT_DTYPES:
+        raise RuntimeError(f"linear_cross_entropy: target must be int32 or int64, got {target_dtype}")
+
+    ab, tgt = DTYPES[ab_dtype], INT_DTYPES[target_dtype]
+    lce = AmpereLinearCrossEntropy(
+        cutlass.Float32,
+        ab,
+        tgt,
+        target_stride,
+        tile_shape_mnk=tile[:3],
+        NUM_WARPS=tile[3],
+        ab_stage=tile[4] or None,
+        aligned_m=aligned_m,
+        aligned_n=aligned_n,
+        aligned_k=aligned_k,
+        copy_bytes=tuple(copy_bytes),
+    )
+
+    tensors = [
+        cute.runtime.make_fake_tensor(ab, tuple(shape), stride=tuple(strides), assumed_align=width)
+        for (shape, strides), width in zip(layouts, copy_bytes)
+    ]
+    target_ptr = make_ptr(tgt, tgt.width // 8, cute.AddressSpace.gmem, assumed_align=tgt.width // 8)
+    partials = [make_ptr(cutlass.Float32, 4, cute.AddressSpace.gmem, assumed_align=4) for _ in range(3)]
+
+    compiled, cubin = compiled_cubin(lce, *tensors, target_ptr, *partials, cute.runtime.make_fake_stream())
+    (entry,) = compiled.kernel_info
+
+    status, module = cuda.cuModuleLoadData(cubin)
+    check(status, entry)
+    modules.append(module)
+    status, function = cuda.cuModuleGetFunction(module, entry.encode())
+    check(status, entry)
+
+    sizes = []
+    while (info := cuda.cuFuncGetParamInfo(function, len(sizes)))[0] == cuda.CUresult.CUDA_SUCCESS:
+        sizes.append(info[2])
+    if sizes != [8] * 6:
+        raise RuntimeError(f"linear_cross_entropy: the CUDA kernel's parameters are {sizes} bytes, not 6 addresses")
+
+    attribute = cuda.CUfunction_attribute.CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES
+    (status,) = cuda.cuFuncSetAttribute(function, attribute, lce.shared_bytes)
+    check(status, entry)
+
+    return int(function), lce.NUM_WARPS, lce.shared_bytes, True, ["tensor", "tensor", "*", "*", "*", "*"]
+
+
+def compile_linear_cross_entropy_combine(rows, tiles):
+    from lumen.codegen.dot_general.cuda.linear_cross_entropy import CrossEntropyCombine
+
+    combine = CrossEntropyCombine(rows, tiles)
+    ptrs = [make_ptr(cutlass.Float32, 4, cute.AddressSpace.gmem, assumed_align=4) for _ in range(3)]
+    compiled, cubin = compiled_cubin(combine, *ptrs, cute.runtime.make_fake_stream())
+    (entry,) = compiled.kernel_info
+
+    status, module = cuda.cuModuleLoadData(cubin)
+    check(status, entry)
+    modules.append(module)
+    status, function = cuda.cuModuleGetFunction(module, entry.encode())
+    check(status, entry)
+
+    sizes = []
+    while (info := cuda.cuFuncGetParamInfo(function, len(sizes)))[0] == cuda.CUresult.CUDA_SUCCESS:
+        sizes.append(info[2])
+    if sizes != [8] * 3:
+        raise RuntimeError(
+            f"linear_cross_entropy: the CUDA combine kernel's parameters are {sizes} bytes, not 3 addresses"
+        )
+
+    return int(function), combine.threads // 32, 0, True, ["*", "*", "*"]

@@ -11,7 +11,7 @@ steps, and the autotuner times its configs.
   fusion, with backend-specific `Options` (MPS tile configs, Triton operand/output layouts, TPU's step).
   The graph compiler's dot passes read each backend's GEMM facts here (MPS's and Triton's `ROW_TILE`, the widest
   row one GEMM tile holds whole, for `linear_reordering`); their traits and impls live in `graph_compiler/passes`.
-- `cuda/` — CUDA (CuTe DSL) GEMM.
+- `cuda/` — CUDA (CuTe DSL) GEMM and Ampere linear cross entropy.
 - `triton/` — Triton GEMM, row-epilogue GEMMs and linear cross entropy.
 - `mps/` — Metal GEMMs (tiled, MPP, skinny, GEMV, integer), row matmuls and linear cross entropy.
 - `tpu/` — Pallas GEMM and GEMM-plus-row kernels. A GEMM's rhs read as its buffer has its first block (`Prefetch`) started by the kernel before it, when that kernel can.
@@ -31,7 +31,13 @@ steps, and the autotuner times its configs.
   `Output::Product` for a plain matmul or `Output::Epilogue` carrying code from `codegen::devices::cuda::generated`.
 - `ampere.py`: `AmpereGemm`, the SM80 kernel (mma.sync, cp.async), adapted from QuACK's GEMM classes.
 - `launch.py`: compiles `AmpereGemm` per dtypes, majors, batching and tile against symbolic-extent tensors so
-  Rust launches it with a plain `cuLaunchKernel`.
+  Rust launches it with a plain `cuLaunchKernel`; also compiles `AmpereLinearCrossEntropy` and
+  `CrossEntropyCombine`.
+- `cross_entropy.rs`: `LinearCrossEntropy` (`Kernel`), `supports`, `linear_cross_entropy_scratch`,
+  `lce_configs` (`tile_n >= 128`, `tile_m % 32 == 0`) and `untuned_lce`.
+- `linear_cross_entropy.py`: `AmpereLinearCrossEntropy(AmpereGemm)` (SM80 GEMM with fused in-register fp32
+  online LSE partials and target-logit select, no `sD` logits buffer) and `CrossEntropyCombine` (one warp per
+  row combining `[b, tiles]` partials into `[2, b]`).
 
 ## triton
 

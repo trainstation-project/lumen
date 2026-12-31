@@ -35,7 +35,7 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 9. `flash_attention` - replace `softmax(QK^T)V` with a `flash_attention` fusion [cuda, mps, triton, tpu].
 10. `flash_attention_backward` - replace attention gradients with backward fusions [mps, triton, tpu].
 11. `attention_layouts` - fold attention output layout chains and `delta` into the fusions [tpu].
-12. `linear_cross_entropy` - replace `cross_entropy(h @ w, target)` with one `LinearCrossEntropy` op [mps, triton].
+12. `linear_cross_entropy` - replace `cross_entropy(h @ w, target)` with one `LinearCrossEntropy` op [cuda, mps, triton].
 13. `fold_dot_reshapes` - fold a reshape flattening leading dims into a 2-D dot's lhs [tpu].
 14. `simplify` (`matched: true`) - full simplification, including structural rewrites [every device, CPU too].
 15. `swap_pairs` - swaps of a last axis's partners written as slices and a concatenation become `SwapPairs { distance }`: adjacent pairs (`distance` 1, an interleaved rotary's), or each `d` elements' halves (`d / 2`, a rotate-half rotary's; a negated half becomes a sign multiply). Kernels read the partner at `j ^ distance`; a Triton GEMM accumulator swaps adjacent pairs in registers [cuda, mps, triton, tpu].

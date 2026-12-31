@@ -9,6 +9,7 @@ impl super::Supports for Cuda {
                 || matches!(
                     node.primitive,
                     Primitive::DotGeneral { .. }
+                        | Primitive::LinearCrossEntropy
                         | Primitive::TakeAlongAxis { .. }
                         | Primitive::ReduceSum { .. }
                         | Primitive::ReduceMax { .. }

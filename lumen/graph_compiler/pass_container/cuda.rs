@@ -5,6 +5,7 @@ use crate::graph_compiler::passes::alone::Alone;
 use crate::graph_compiler::passes::attention::FlashAttention;
 use crate::graph_compiler::passes::cse::Cse;
 use crate::graph_compiler::passes::fusion::Fusion;
+use crate::graph_compiler::passes::linear_cross_entropy::LinearCrossEntropy;
 use crate::graph_compiler::passes::merge_dots::{MergeDots, MergeDotsBackward, Target};
 use crate::graph_compiler::passes::preserve_precision::PreservePrecision;
 use crate::graph_compiler::passes::simplify::Simplify;
@@ -46,6 +47,10 @@ impl Passes for Cuda {
 
         if fuse && config.flash_attention {
             passes.push(Box::new(FlashAttention));
+        }
+
+        if fuse && config.fused_linear_cross_entropy {
+            passes.push(Box::new(LinearCrossEntropy));
         }
 
         passes.push(Box::new(Simplify { matched: true }));

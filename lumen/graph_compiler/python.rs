@@ -966,6 +966,161 @@ pub(crate) fn cuda_gemm(
     Err("dot_general: CUDA kernels launch only where lumen links CUDA".into())
 }
 
+#[cfg_attr(not(lumen_cuda_linked), allow(unused_variables))]
+pub(crate) fn cuda_linear_cross_entropy(
+    h: &crate::Tensor,
+    w_t: &crate::Tensor,
+    target: &crate::Tensor,
+    out: &crate::Tensor,
+    scratch: &crate::Tensor,
+    config: Option<&crate::codegen::dot_general::cuda::Config>,
+) -> Result<(), String> {
+    current(h);
+    crate::profiler::launched::launched("linear_cross_entropy", || None);
+
+    #[cfg(lumen_cuda_linked)]
+    {
+        use crate::runtime::kernel::cuda::driver::{self, Value};
+
+        let Device::Cuda(device) = h.device() else {
+            return Err("linear_cross_entropy: the CUDA kernel ran on a host tensor".into());
+        };
+
+        let (m, k, n) = (h.shape()[0], h.shape()[1], w_t.shape()[1]);
+
+        let config = match config {
+            Some(c) => *c,
+            None => {
+                let sms = driver::sm_count(device)?;
+                crate::codegen::dot_general::cuda::untuned_lce(m, n, sms)
+            }
+        };
+
+        let tiles = n.div_ceil(config.tile_n);
+        let tile = (
+            config.tile_m,
+            config.tile_n,
+            config.tile_k,
+            config.warps,
+            config.stages,
+        );
+        let aligned_m = m % config.tile_m == 0;
+        let aligned_n = n % config.tile_n == 0;
+        let aligned_k = k % config.tile_k == 0;
+
+        let widths = [copy_bytes(h), copy_bytes(w_t)];
+        let narrow = match widths == [16, 16] {
+            true => String::new(),
+            false => format!("|{widths:?}"),
+        };
+
+        let ab_dtype = dtype_name(h.dtype());
+        let target_dtype = dtype_name(target.dtype());
+        let target_stride = target.strides()[0];
+        let layouts: Vec<(Vec<usize>, Vec<usize>)> = [h, w_t]
+            .iter()
+            .map(|t| (t.shape().to_vec(), t.strides().to_vec()))
+            .collect();
+
+        let (a_major, a) = gemm_tensor(h, false, ["m", "k"])?;
+        let (b_major, b) = gemm_tensor(w_t, true, ["k", "n"])?;
+
+        let key = format!(
+            "lce|cuda:{device}|{ab_dtype}|{target_dtype}|{target_stride}|{a_major}{b_major}|{tile:?}|{aligned_m}{aligned_n}{aligned_k}|{layouts:?}{narrow}"
+        );
+
+        let partials = driver::compiled(&key, || {
+            Python::attach(|py| {
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("copy_bytes", &widths[..])?;
+
+                let (function, warps, shared, plain, types) = py
+                    .import("lumen.codegen.dot_general.cuda.launch")?
+                    .getattr("compile_linear_cross_entropy")?
+                    .call(
+                        (
+                            ab_dtype,
+                            target_dtype,
+                            target_stride,
+                            tile,
+                            aligned_m,
+                            aligned_n,
+                            aligned_k,
+                            layouts.clone(),
+                        ),
+                        Some(&kwargs),
+                    )?
+                    .extract()?;
+
+                Ok(driver::Compiled {
+                    function,
+                    warps,
+                    shared,
+                    plain,
+                    types,
+                })
+            })
+            .map_err(|e: PyErr| e.to_string())
+        })?;
+
+        let combine_key = format!("lce_combine|cuda:{device}|{m}|{tiles}");
+
+        let combine = driver::compiled(&combine_key, || {
+            Python::attach(|py| {
+                let (function, warps, shared, plain, types) = py
+                    .import("lumen.codegen.dot_general.cuda.launch")?
+                    .getattr("compile_linear_cross_entropy_combine")?
+                    .call1((m, tiles))?
+                    .extract()?;
+
+                Ok(driver::Compiled {
+                    function,
+                    warps,
+                    shared,
+                    plain,
+                    types,
+                })
+            })
+            .map_err(|e: PyErr| e.to_string())
+        })?;
+
+        let peaks_ptr = scratch.data_ptr() as u64;
+        let sums_ptr = peaks_ptr + (m * tiles * 4) as u64;
+        let peaks = Value::Pointer(peaks_ptr, DType::F32);
+        let sums = Value::Pointer(sums_ptr, DType::F32);
+        let out_ptr = Value::Pointer(out.data_ptr() as u64, DType::F32);
+
+        let address = |v: Value| match v {
+            Value::Struct(raw, _) => Value::Struct(raw, 8),
+            v => v,
+        };
+
+        let stage1 = [
+            address(a),
+            address(b),
+            Value::of(target),
+            peaks,
+            sums,
+            out_ptr,
+        ];
+
+        Cuda::launch(CudaLaunch {
+            kernel: &partials,
+            grid: [m.div_ceil(config.tile_m) * tiles, 1, 1],
+            values: &stage1,
+        })?;
+
+        Cuda::launch(CudaLaunch {
+            kernel: &combine,
+            grid: [m.div_ceil(4), 1, 1],
+            values: &[peaks, sums, out_ptr],
+        })
+    }
+
+    #[cfg(not(lumen_cuda_linked))]
+    Err("linear_cross_entropy: CUDA kernels launch only where lumen links CUDA".into())
+}
+
 /// Widest copy width (16/8/4/2) dividing address, contiguous extent and non-unit strides.
 #[cfg(lumen_cuda_linked)]
 fn copy_bytes(t: &crate::Tensor) -> usize {
