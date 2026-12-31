@@ -380,8 +380,26 @@ fn attentions<D: TiledAttentions>(graph: &Graph) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) trait TiledAttentions {
-    fn check(name: &str, body: &crate::graph::Graph) -> Result<(), String>;
+pub(crate) trait TiledAttentions: Sized {
+    fn check(_: &str, _: &crate::graph::Graph) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn run(_: &mut Graph) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl TiledAttentions for crate::graph_compiler::device::Cpu {}
+impl TiledAttentions for crate::graph_compiler::device::Cuda {}
+#[cfg(lumen_mps_linked)]
+impl TiledAttentions for crate::codegen::devices::mps::Mps {}
+impl TiledAttentions for crate::graph_compiler::device::Triton {}
+
+pub(crate) fn apply<D: TiledAttentions>(graph: &mut Graph) -> Result<(), String> {
+    let reshaped = reshaped_outputs(&merged_outputs(graph), takes::<D>);
+    *graph = heads_major::<D>(&delta_inside(&reshaped));
+    attentions::<D>(graph)
 }
 
 pub(crate) struct AttentionLayouts;
@@ -392,9 +410,7 @@ impl<D: TiledAttentions> CompilerPass<DeviceModule<'_, D>> for AttentionLayouts 
     }
 
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
-        let reshaped = reshaped_outputs(&merged_outputs(&m.graph), takes::<D>);
-        m.graph = heads_major::<D>(&delta_inside(&reshaped));
-        attentions::<D>(&m.graph)
+        D::run(&mut m.graph)
     }
 }
 

@@ -6,10 +6,23 @@ use super::names::LAYOUT_ASSIGNMENT;
 use crate::graph::{Graph, Primitive, TensorType, Var};
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
-pub(crate) trait Forms {
-    fn takes(name: &str, body: &Graph) -> bool;
-    fn bytes(t: &TensorType) -> usize;
+pub(crate) trait Forms: Sized {
+    fn takes(_: &str, _: &Graph) -> bool {
+        false
+    }
+
+    fn bytes(_: &TensorType) -> usize {
+        usize::MAX
+    }
+
+    fn rewrite(_: &mut Graph) {}
 }
+
+impl Forms for crate::graph_compiler::device::Cpu {}
+impl Forms for crate::graph_compiler::device::Cuda {}
+#[cfg(lumen_mps_linked)]
+impl Forms for crate::codegen::devices::mps::Mps {}
+impl Forms for crate::graph_compiler::device::Triton {}
 
 fn link(graph: &Graph, i: usize) -> Option<Vec<Primitive>> {
     let node = &graph.nodes()[i];
@@ -436,7 +449,11 @@ pub(crate) struct LayoutAssignment {
 impl LayoutAssignment {
     pub(crate) fn of<D: Forms>() -> Self {
         LayoutAssignment {
-            assign: assign::<D>,
+            assign: |graph| {
+                let mut out = graph.clone();
+                D::rewrite(&mut out);
+                out
+            },
         }
     }
 }

@@ -1,6 +1,7 @@
 use super::{Pass, Passes};
 use crate::graph_compiler::CompilerConfig;
 use crate::graph_compiler::device::{Cpu, DeviceModule};
+use crate::graph_compiler::passes::merge_dots::Target;
 
 impl Passes for Cpu {
     fn passes<'a>(config: &CompilerConfig) -> Vec<Pass<DeviceModule<'a, Cpu>>> {
@@ -8,6 +9,13 @@ impl Passes for Cpu {
         config.fuse = false;
         config.linear_reordering = false;
 
-        super::gpu::passes::<Cpu>(&config, |_, _| false, 1, 1)
+        let target = Target {
+            reads: |_, _| false,
+            views: true,
+            lanes: 1,
+            columns: 1,
+        };
+
+        super::gpu::passes::<Cpu>(&config, target, 1, false, false)
     }
 }

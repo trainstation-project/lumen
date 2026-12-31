@@ -1,5 +1,6 @@
 use crate::codegen::devices::tpu::Tpu;
 use crate::codegen::devices::tpu::cost::{fetches, prologue_saves};
+use crate::graph_compiler::device::DeviceModule;
 
 impl super::FusesDots for Tpu {
     fn lanes() -> usize {
@@ -30,5 +31,9 @@ impl super::FusesDots for Tpu {
             .collect();
 
         prologue_saves(operand, stored, &fetched) > 0.0
+    }
+
+    fn apply(m: &mut DeviceModule<'_, Self>) -> Result<(), String> {
+        super::apply(m)
     }
 }

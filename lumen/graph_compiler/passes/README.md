@@ -53,8 +53,7 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 25. `dot_rows` - fuse a matmul into the `row` fusion that reads its whole rows [tpu with `fuse`].
 26. `gather_rows` - join a row gather (an embedding lookup) into a fitting TPU `row` fusion, which fetches the
     rows itself; keep the gathered value as an extra output when the residual reads it. Identity on CPU, CUDA,
-    MPS and Triton. Runs after `unsupported` on CPU, after `take_along_axis` on CUDA, MPS and Triton, and after
-    `dot_rows` on TPU when `fuse` and `normalization_diamonds` are on [every device].
+    MPS and Triton. Runs after `dot_rows` when `fuse` and `normalization_diamonds` are on.
 27. `dynamic_update_slices` (`Updates`) - chains of `dynamic_update_slice` become one in-place fusion [mps, triton; tpu with `fuse`; identity on CUDA].
 28. `normalization_diamonds` (`Diamonds`) - find normalization rows and keep them for fusion [mps, triton; identity on CUDA].
 29. `fuse_dots` - fuse TPU matmuls with their slices, stacked lhs and epilogues [tpu with `fuse`].
@@ -72,9 +71,10 @@ CPU uses the shared GPU pass container with `fuse` and linear reordering disable
 kernel backend use identity rules on CPU. CUDA uses the same container and its CUDA-specific fusion target,
 disabling linear reordering, which CUDA does not run.
 
-On TPU, `fuse` disables multi-op and specialized fusion. The `Fusion` pass remains to wrap each eligible operation
-in its own kernel, since TPU codegen requires fusion nodes; `Alone` still wraps standalone concatenations and
-slices, and layout assignment handles the resulting fusion bodies.
+On TPU, `fuse` disables multi-op and specialized fusion. TPU also uses the shared `gpu.rs` container (with
+`late_merge = true` and `always_fuse = true`, disabling fused linear cross entropy and linear reordering). The
+`Fusion` pass remains to wrap each eligible operation in its own kernel, since TPU codegen requires fusion nodes;
+`Alone` still wraps standalone concatenations and slices, and layout assignment handles the resulting fusion bodies.
 
 ## Other files
 
