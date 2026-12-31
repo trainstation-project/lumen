@@ -47,22 +47,34 @@ def cluster_n_for(n, dtype_width, threads_per_row):
 
 
 @cute.jit
-def row_reduce_op(
+def add_f16(a, b):
+    return cute.math.add(a, b, rounding=cute.math.RoundingMode.NEAREST_EVEN).to(cutlass.Float16).to(cutlass.Float32)
+
+
+@cute.jit
+def add_bf16(a, b):
+    return cute.math.add(a, b, rounding=cute.math.RoundingMode.NEAREST_EVEN).to(cutlass.BFloat16).to(cutlass.Float32)
+
+
+@cute.jit
+def reduce_stage(
     val,
     op,
     init_val,
-    buf,
-    mbar_ptr,
-    wait_cluster: cutlass.Constexpr,
+    stage: cutlass.Constexpr,
     threads_per_row: cutlass.Constexpr,
     cluster_n: cutlass.Constexpr,
+    bufs,
+    mbar_ptr,
     dtype: cutlass.Constexpr,
 ):
     val = warp_reduce(val, op, threads_in_group=min(threads_per_row, cute.arch.WARP_SIZE), dtype=dtype)
-    if const_expr(wait_cluster):
+    if const_expr(stage == 0 and cluster_n > 1):
         cute.arch.cluster_wait()
     if const_expr(threads_per_row > cute.arch.WARP_SIZE or cluster_n > 1):
-        val = block_or_cluster_reduce(val, op, buf, mbar_ptr, init_val=init_val, dtype=dtype)
+        buf = bufs[stage]
+        mbar = (mbar_ptr + stage) if const_expr(cluster_n > 1) else None
+        val = block_or_cluster_reduce(val, op, buf, mbar, init_val=init_val, dtype=dtype)
     return val
 
 
@@ -177,4 +189,4 @@ def compile(name, source, dtypes, aligned, width):
     if sizes != expected:
         raise RuntimeError(f"row: the CUDA kernel's parameters are {sizes} bytes, not {expected}")
 
-    return int(function), num_threads // 32, 0, True, ["*"] * len(dtypes) + ["i64"], cluster_n
+    return int(function), num_threads // 32, 0, True, ["*"] * len(dtypes) + ["i64"], cluster_n, num_threads // tpr
