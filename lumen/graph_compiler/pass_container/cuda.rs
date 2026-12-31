@@ -8,6 +8,7 @@ use crate::graph_compiler::passes::fusion::Fusion;
 use crate::graph_compiler::passes::gather_rows::GatherRows;
 use crate::graph_compiler::passes::merge_dots::{MergeDots, MergeDotsBackward, Target};
 use crate::graph_compiler::passes::preserve_precision::PreservePrecision;
+use crate::graph_compiler::passes::row_picks::RowPicks;
 use crate::graph_compiler::passes::simplify::Simplify;
 use crate::graph_compiler::passes::swap_pairs::SwapPairs;
 use crate::graph_compiler::passes::take_along_axis::TakeAlongAxis;
@@ -34,6 +35,7 @@ impl Passes for Cuda {
         passes.push(Box::new(Cse));
         passes.push(Box::new(Simplify { matched: false }));
         passes.push(Box::new(Unsupported::of::<Self>()));
+        passes.push(Box::new(RowPicks));
         passes.push(Box::new(TakeAlongAxis));
         passes.push(Box::new(GatherRows));
 
