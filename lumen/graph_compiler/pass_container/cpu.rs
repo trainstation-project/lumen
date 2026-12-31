@@ -16,6 +16,6 @@ impl Passes for Cpu {
             columns: 1,
         };
 
-        super::gpu::passes::<Cpu>(&config, target, 1, false, false)
+        super::passes::<Cpu>(&config, target, 1, false, false)
     }
 }

@@ -332,6 +332,15 @@ pub(crate) const TUNED_MACS: usize = 1 << 30;
 /// A100's 164 KiB minus 1 KiB reserved by the driver.
 const SHARED_BYTES: usize = 163 * 1024;
 
+fn shared_bytes() -> usize {
+    #[cfg(lumen_cuda_linked)]
+    if let Ok(bytes) = crate::runtime::kernel::cuda::driver::max_shared_memory(0) {
+        return bytes;
+    }
+
+    SHARED_BYTES
+}
+
 pub(crate) fn fits(config: &Config, h: usize, hv: usize) -> bool {
     let (h, hv) = (h.next_multiple_of(16), hv.next_multiple_of(16));
     let kib = |elements: usize| (2 * elements).next_multiple_of(1024);
@@ -342,7 +351,7 @@ pub(crate) fn fits(config: &Config, h: usize, hv: usize) -> bool {
 
     config.warps * 16 <= config.tile_m
         && (2 * config.tile_m).is_multiple_of(32 * config.warps)
-        && qv + k <= SHARED_BYTES
+        && qv + k <= shared_bytes()
 }
 
 pub(crate) fn configs(h: usize, hv: usize) -> Vec<Config> {

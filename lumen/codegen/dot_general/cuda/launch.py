@@ -114,7 +114,16 @@ def compile(
     (status,) = cuda.cuFuncSetAttribute(function, attribute, gemm.shared_bytes)
     check(status, entry)
 
-    return int(function), gemm.NUM_WARPS, gemm.shared_bytes, True, ["tensor"] * len(tensors) + ["*"] * len(pointers)
+    if generated is None:
+        extra_types = []
+    else:
+        used_in = set(generated.USED_INS)
+        used_out = set(generated.USED_OUTS)
+        extra_types = ["*" if i in used_in else "constexpr" for i in range(generated.ALL_INPUTS)] + [
+            "*" if i in used_out else "constexpr" for i in range(generated.ALL_OUTPUTS)
+        ]
+
+    return int(function), gemm.NUM_WARPS, gemm.shared_bytes, True, ["tensor"] * len(tensors) + extra_types
 
 
 INT_DTYPES = {"int32": cutlass.Int32, "int64": cutlass.Int64}

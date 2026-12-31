@@ -13,7 +13,7 @@ impl Passes for Mps {
             columns: ROW_COLUMNS,
         };
 
-        super::gpu::passes::<Mps>(
+        super::passes::<Mps>(
             config,
             target,
             crate::codegen::dot_general::mps::row::ROW_TILE,
