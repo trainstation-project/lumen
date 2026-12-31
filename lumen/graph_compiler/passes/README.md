@@ -36,7 +36,7 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 10. `flash_attention` - replace `softmax(QK^T)V` with a `flash_attention` fusion [cuda, mps, triton, tpu with `fuse`].
 11. `flash_attention_backward` - replace attention gradients with backward fusions on MPS, Triton and TPU with `fuse`; identity on CUDA.
 12. `attention_layouts` - fold attention output layout chains and `delta` into the fusions [tpu with `fuse`].
-13. `linear_cross_entropy` - replace `cross_entropy(h @ w, target)` with one `LinearCrossEntropy` op [mps, triton].
+13. `linear_cross_entropy` - replace `cross_entropy(h @ w, target)` with one `LinearCrossEntropy` op [cuda, mps, triton].
 14. `fold_dot_reshapes` - fold a reshape flattening leading dims into a 2-D dot's lhs [tpu].
 15. `simplify` (`matched: true`) - full simplification, including structural rewrites [every device, CPU too].
 16. `swap_pairs` - swaps of a last axis's partners written as slices and a concatenation become `SwapPairs { distance }`: adjacent pairs (`distance` 1, an interleaved rotary's), or each `d` elements' halves (`d / 2`, a rotate-half rotary's; a negated half becomes a sign multiply). Kernels read the partner at `j ^ distance`; a Triton GEMM accumulator swaps adjacent pairs in registers [cuda, mps, triton, tpu; identity on CPU].
@@ -70,7 +70,7 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 
 CPU uses the shared GPU pass container with `fuse` and linear reordering disabled; device hooks that require a
 kernel backend use identity rules on CPU. CUDA uses the same container and its CUDA-specific fusion target,
-disabling fused linear cross entropy and linear reordering, which CUDA does not run.
+disabling linear reordering, which CUDA does not run.
 
 On TPU, `fuse` disables multi-op and specialized fusion. The `Fusion` pass remains to wrap each eligible operation
 in its own kernel, since TPU codegen requires fusion nodes; `Alone` still wraps standalone concatenations and

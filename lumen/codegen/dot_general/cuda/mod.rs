@@ -1,3 +1,7 @@
+mod cross_entropy;
+
+pub(crate) use cross_entropy::*;
+
 use std::fmt::Write;
 use std::hash::{DefaultHasher, Hash, Hasher};
 

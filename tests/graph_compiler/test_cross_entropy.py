@@ -2,7 +2,7 @@ import re
 
 import numpy as np
 import pytest
-from helpers import CPU, MPS, TPU, TRITON_CUDA
+from helpers import CPU, CUDA, MPS, TPU, TRITON_CUDA
 
 import lumen
 import lumen.functional as F
@@ -382,3 +382,54 @@ def test_chunked_cross_entropy_keeps_the_losses_whole(device, reduce, chunked):
     assert rows == ({n // chunks} if chunked else {n}), [s["label"] for s in plan.steps()]
     for g, e in zip(got, want):
         np.testing.assert_allclose(g, e, rtol=1e-5, atol=1e-5 * max(1.0, np.abs(e).max()))
+
+
+@pytest.mark.parametrize("device", [CUDA], indirect=True)
+@pytest.mark.parametrize("n, d, vocab", [(5, 16, 7), (300, 64, 1000), (128, 256, 32000)])
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
+@pytest.mark.parametrize("target_dtype", ["int32", "int64"])
+def test_linear_cross_entropy_cuda(device, n, d, vocab, dtype, target_dtype):
+    rng = np.random.default_rng(0)
+    h = (rng.standard_normal((n, d)) / np.sqrt(d)).astype(np.float32)
+    w = rng.standard_normal((vocab, d)).astype(np.float32)
+    t = rng.integers(0, vocab, n).astype(target_dtype)
+
+    def loss(h, w, t):
+        return F.cross_entropy(F.matmul(h, w.t(), "float32", "float32"), t)
+
+    try:
+        H, W, T = (lumen.from_numpy(a).to(device) for a in (h, w, t))
+    except RuntimeError as e:
+        pytest.skip(str(e))
+    H, W = H.to(dtype=dtype), W.to(dtype=dtype)
+
+    steps = lumen.graph_compiler.Plan(lumen.make_graph(loss)(H, W, T), device).steps()
+    assert steps[0]["label"] == "linear_cross_entropy" and steps[0]["output"][2] == [2, n], steps
+    assert all(s["output"][2] != [n, vocab] for s in steps), steps
+
+    hr, wr = (lumen.to_numpy(v.to(dtype="float32")).astype(np.float64) for v in (H, W))
+    x = hr @ wr.T
+    m = x.max(-1, keepdims=True)
+    lse = (m + np.log(np.exp(x - m).sum(-1, keepdims=True)))[:, 0]
+    want = lse - x[np.arange(n), t]
+    got = lumen.to_numpy(lumen.compile(loss)(H, W, T))
+    np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-4)
+
+
+@pytest.mark.parametrize("device", [CUDA], indirect=True)
+def test_linear_cross_entropy_cuda_rejects_float32(device):
+    rng = np.random.default_rng(0)
+    h = rng.standard_normal((16, 32)).astype(np.float32)
+    w = rng.standard_normal((64, 32)).astype(np.float32)
+    t = rng.integers(0, 64, 16).astype(np.int32)
+
+    try:
+        H, W, T = (lumen.from_numpy(a).to(device) for a in (h, w, t))
+    except RuntimeError as e:
+        pytest.skip(str(e))
+
+    with pytest.raises(RuntimeError, match="linear_cross_entropy"):
+        lumen.graph_compiler.Plan(
+            lumen.make_graph(lambda a, b, c: F.cross_entropy(F.matmul(a, b.t(), "float32", "float32"), c))(H, W, T),
+            device,
+        )
