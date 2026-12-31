@@ -13,7 +13,7 @@ and execution: graph -> the device's pass list -> codegen (`Device::lower`) -> p
    `use_triton_backend` is set; Apple GPUs on `Mps` (only when MPS is linked); TPUs on `Tpu`; everything
    else on `Cpu`.
 4. `device::compile!` runs the device's pass list (`pass_container::Passes`, in `pass_container/<device>.rs`; CPU
-   uses the shared GPU container with fusion and linear reordering disabled) on a `DeviceModule` for that device, then
+   and CUDA use the shared GPU container with their unsupported options disabled) on a `DeviceModule` for that device, then
    calls the device's `Device::lower`, which lives in `codegen` and builds
    the plan.
 

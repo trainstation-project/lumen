@@ -6,8 +6,8 @@ Metal graph into Core ML programs, which run on the Neural Engine. It runs in MP
 
 ## Files
 
-- `mod.rs` - re-exports `mps::NeuralEngine`, which only MPS's pass list runs. Its submodules are compiled only when
-  MPS is linked.
+- `mod.rs` - the shared `NeuralEngine` pass and `Offloads` device hook. MPS implements offloading; CPU, CUDA and
+  Triton implement it as an identity. Its MPS submodules are compiled only when MPS is linked.
 - `mps.rs` - the pass, the program registry and the runtime:
   - `NeuralEngine::apply` marks inputs as fixed when they are parameters (or packed blocks) that are never
     donated, then calls `offload`.

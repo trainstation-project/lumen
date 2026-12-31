@@ -1,4 +1,5 @@
 mod cpu;
+mod cuda;
 #[cfg(lumen_mps_linked)]
 mod mps;
 mod tpu;

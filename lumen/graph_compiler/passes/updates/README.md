@@ -10,3 +10,4 @@ into the original operand. The backends set the shortest and longest chain they 
 - `triton.rs` — merges chains of 2 or more updates.
 - `tpu.rs` — merges chains of 1 or more updates because TPU writes the update in place.
 - `cpu.rs` — sets the minimum chain length to `usize::MAX`, so no update chain is rewritten.
+- `cuda.rs` — sets the minimum chain length to `usize::MAX`, so no update chain is rewritten.
