@@ -22,6 +22,7 @@ use crate::graph_compiler::passes::preserve_precision::PreservePrecision;
 use crate::graph_compiler::passes::row_picks::RowPicks;
 use crate::graph_compiler::passes::simplify::Simplify;
 use crate::graph_compiler::passes::sink_reshapes::SinkReshapes;
+use crate::graph_compiler::passes::split_k::SplitK;
 use crate::graph_compiler::passes::swap_pairs::SwapPairs;
 use crate::graph_compiler::passes::unsupported::Unsupported;
 use crate::graph_compiler::passes::updates::Updates;
@@ -68,6 +69,10 @@ impl Passes for Tpu {
 
         if fuse && config.merge_dots {
             passes.push(Box::new(MergeDots { target }));
+        }
+
+        if config.split_k {
+            passes.push(Box::new(SplitK));
         }
 
         passes.push(Box::new(CanonicalizeDots::of::<Self>()));

@@ -7,7 +7,7 @@ use crate::graph::Primitive;
 const SPLIT_TARGET: usize = 128;
 
 // Partials are summed by a reduction (no atomics) so results stay deterministic.
-impl super::SplitsK for Triton {
+impl super::SplitRules for Triton {
     const TARGET: usize = SPLIT_TARGET;
 
     fn tiles(m: usize, n: usize) -> usize {
