@@ -1,14 +1,23 @@
 use super::{Pass, Passes};
 use crate::graph_compiler::CompilerConfig;
 use crate::graph_compiler::device::{DeviceModule, Triton};
+use crate::graph_compiler::passes::merge_dots::Target;
 
 impl Passes for Triton {
     fn passes<'a>(config: &CompilerConfig) -> Vec<Pass<DeviceModule<'a, Triton>>> {
+        let target = Target {
+            reads: crate::codegen::fusion::triton::fusible,
+            views: true,
+            lanes: 1,
+            columns: 8,
+        };
+
         super::gpu::passes::<Triton>(
             config,
-            crate::codegen::fusion::triton::fusible,
-            8,
+            target,
             crate::codegen::dot_general::triton::ROW_TILE,
+            false,
+            false,
         )
     }
 }

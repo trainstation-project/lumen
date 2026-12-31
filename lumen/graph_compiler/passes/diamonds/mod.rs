@@ -1167,22 +1167,24 @@ pub(crate) trait RowsModule: Module {
     fn rows_mut(&mut self) -> &mut Vec<Row>;
 }
 
-pub(crate) trait NormalizationRows {
+pub(crate) trait NormalizationRows: Sized {
     const PARTIALS: crate::graph_compiler::passes::diamonds::Partials;
     fn fusible(graph: &crate::graph::Graph, node: &crate::graph::Node) -> bool;
+
+    fn apply(m: &mut DeviceModule<'_, Self>) -> Result<(), String> {
+        let found = diamonds(m.graph(), Self::fusible);
+        let (graph, rows) = partials(m.graph(), found, Self::fusible, Self::PARTIALS);
+        *m.graph_mut() = graph;
+        *m.rows_mut() = rows;
+        Ok(())
+    }
 }
 
-pub(crate) struct Diamonds {
-    pub fusible: Fusible,
-    pub partials: Partials,
-}
+pub(crate) struct Diamonds;
 
 impl Diamonds {
     pub(crate) fn of<D: NormalizationRows>() -> Self {
-        Diamonds {
-            fusible: D::fusible,
-            partials: D::PARTIALS,
-        }
+        Diamonds
     }
 }
 
@@ -1192,11 +1194,7 @@ impl<D: NormalizationRows> CompilerPass<DeviceModule<'_, D>> for Diamonds {
     }
 
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
-        let found = diamonds(m.graph(), self.fusible);
-        let (graph, rows) = partials(m.graph(), found, self.fusible, self.partials);
-        *m.graph_mut() = graph;
-        *m.rows_mut() = rows;
-        Ok(())
+        D::apply(m)
     }
 }
 

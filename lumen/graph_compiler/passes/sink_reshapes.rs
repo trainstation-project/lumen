@@ -1,5 +1,8 @@
 use super::names::SINK_RESHAPES;
 use crate::graph::{Graph, Node, Primitive, TensorType, Var};
+#[cfg(lumen_mps_linked)]
+use crate::graph_compiler::device::Mps;
+use crate::graph_compiler::device::{Cpu, Cuda, Device, DeviceModule, Tpu, Triton};
 use crate::graph_compiler::elementwise;
 use crate::graph_compiler::passes::cse::Cse;
 use crate::graph_compiler::passes::{CompilerPass, Module};
@@ -330,12 +333,20 @@ fn hoisted(graph: &Graph, hoist: &[Var]) -> Graph {
 
 pub(crate) struct SinkReshapes;
 
-impl<M: Module> CompilerPass<M> for SinkReshapes {
-    fn name(&self) -> &'static str {
-        SINK_RESHAPES
+pub(crate) trait Sinks: Device + Sized {
+    fn apply(_: &mut DeviceModule<'_, Self>) -> Result<(), String> {
+        Ok(())
     }
+}
 
-    fn apply(&mut self, m: &mut M) -> Result<(), String> {
+impl Sinks for Cpu {}
+impl Sinks for Cuda {}
+#[cfg(lumen_mps_linked)]
+impl Sinks for Mps {}
+impl Sinks for Triton {}
+
+impl Sinks for Tpu {
+    fn apply(m: &mut DeviceModule<'_, Self>) -> Result<(), String> {
         if let Some(graph) = sunk(m.graph()) {
             *m.graph_mut() = graph;
             // Deduplicate tables/signs rebuilt per chain.
@@ -343,5 +354,15 @@ impl<M: Module> CompilerPass<M> for SinkReshapes {
         }
 
         Ok(())
+    }
+}
+
+impl<D: Sinks> CompilerPass<DeviceModule<'_, D>> for SinkReshapes {
+    fn name(&self) -> &'static str {
+        SINK_RESHAPES
+    }
+
+    fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
+        D::apply(m)
     }
 }

@@ -380,8 +380,28 @@ pub(crate) fn dot_rows(
     out
 }
 
-pub(crate) trait FullRows {
-    fn full(body: &crate::graph::Graph, at: usize) -> bool;
+pub(crate) trait FullRows: Sized {
+    fn full(_: &crate::graph::Graph, _: usize) -> bool {
+        false
+    }
+
+    fn apply(_: &mut DeviceModule<'_, Self>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl FullRows for crate::graph_compiler::device::Cpu {}
+impl FullRows for crate::graph_compiler::device::Cuda {}
+#[cfg(lumen_mps_linked)]
+impl FullRows for crate::codegen::devices::mps::Mps {}
+impl FullRows for crate::graph_compiler::device::Triton {}
+
+pub(crate) fn apply<D: FullRows>(m: &mut DeviceModule<'_, D>) -> Result<(), String> {
+    if m.options.config.contraction_epilogues {
+        m.graph = dot_rows(&unit_results(&m.graph), D::full, |_| true, true);
+    }
+
+    Ok(())
 }
 
 pub(crate) struct DotRows;
@@ -392,10 +412,6 @@ impl<D: FullRows> CompilerPass<DeviceModule<'_, D>> for DotRows {
     }
 
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
-        if m.options.config.contraction_epilogues {
-            m.graph = dot_rows(&unit_results(&m.graph), D::full, |_| true, true);
-        }
-
-        Ok(())
+        D::apply(m)
     }
 }

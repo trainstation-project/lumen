@@ -568,21 +568,38 @@ fn fused<D: FusesDots>(graph: &Graph, epilogues: bool) -> Vec<Option<Fused>> {
     found
 }
 
-pub(crate) trait FusesDots {
-    fn lanes() -> usize;
+pub(crate) trait FusesDots: Sized {
+    fn lanes() -> usize {
+        1
+    }
+
     fn slot_writes(
-        graph: &crate::graph::Graph,
-        concat: &crate::graph::Node,
-        k: usize,
-        producer: &crate::graph::Node,
-    ) -> bool;
+        _: &crate::graph::Graph,
+        _: &crate::graph::Node,
+        _: usize,
+        _: &crate::graph::Node,
+    ) -> bool {
+        false
+    }
 
     fn cast_in_prologue(
-        operand: &TensorType,
-        stored: DType,
-        reads: &[(&Primitive, [&TensorType; 2], usize)],
-    ) -> bool;
+        _: &TensorType,
+        _: DType,
+        _: &[(&Primitive, [&TensorType; 2], usize)],
+    ) -> bool {
+        false
+    }
+
+    fn apply(_: &mut DeviceModule<'_, Self>) -> Result<(), String> {
+        Ok(())
+    }
 }
+
+impl FusesDots for crate::graph_compiler::device::Cpu {}
+impl FusesDots for crate::graph_compiler::device::Cuda {}
+#[cfg(lumen_mps_linked)]
+impl FusesDots for crate::codegen::devices::mps::Mps {}
+impl FusesDots for crate::graph_compiler::device::Triton {}
 
 pub(crate) struct FuseDots;
 
@@ -592,213 +609,217 @@ impl<D: FusesDots> CompilerPass<DeviceModule<'_, D>> for FuseDots {
     }
 
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
-        let graph = &m.graph;
-        let epilogues = m.options.config.contraction_epilogues;
-
-        let nodes = graph.nodes();
-        let found = fused::<D>(graph, epilogues);
-        let mut out = Graph::new();
-        let mut map: Vec<Var> = vec![0; graph.types.len()];
-
-        for &v in graph.inputs() {
-            map[v] = out.input(graph.type_of(v).clone());
-        }
-
-        // Keep constants outside skipped; other nodes may still read them.
-        let mut skipped = vec![false; nodes.len()];
-
-        for (c, cast) in nodes.iter().enumerate() {
-            let taken = |d: usize| {
-                found[d]
-                    .as_ref()
-                    .is_some_and(|f| f.casts.contains(&Some(c)))
-            };
-
-            let readers: Vec<usize> = (0..nodes.len())
-                .filter(|&d| nodes[d].inputs.contains(&cast.output))
-                .collect();
-
-            if !readers.is_empty()
-                && found.iter().flatten().any(|f| f.casts.contains(&Some(c)))
-                && readers.iter().all(|&d| taken(d))
-            {
-                skipped[c] = true;
-            }
-        }
-
-        for f in found.iter().flatten() {
-            if let Some(k) = f.stack {
-                skipped[k] = true;
-            }
-
-            f.inside
-                .iter()
-                .filter(|&&k| {
-                    !matches!(
-                        nodes[k].primitive,
-                        Primitive::Full { .. } | Primitive::BroadcastInDim { .. }
-                    )
-                })
-                .for_each(|&k| skipped[k] = true);
-        }
-
-        let mut parted = vec![false; graph.types.len()];
-
-        for (d, node) in nodes.iter().enumerate() {
-            out.set_origin(node);
-
-            if skipped[d] || parted[node.output] {
-                continue;
-            }
-
-            let Some(f) = &found[d] else {
-                let inputs: Vec<Var> = node.inputs.iter().map(|&v| map[v]).collect();
-
-                map[node.output] = out
-                    .apply(node.primitive.clone(), &inputs)
-                    .expect("the node's own operands");
-
-                out.set_label(map[node.output], node.label);
-                continue;
-            };
-
-            let mut body = Graph::new();
-            let mut within: HashMap<Var, Var> = HashMap::new();
-
-            let operand = |k: usize| match f.casts[k] {
-                Some(c) => nodes[c].inputs[0],
-                None => node.inputs[k],
-            };
-
-            let reads: Vec<Var> = match f.stack {
-                Some(k) => nodes[k]
-                    .inputs
-                    .iter()
-                    .copied()
-                    .chain([operand(1)])
-                    .collect(),
-                None => vec![operand(0), operand(1)],
-            };
-
-            for &v in reads.iter().chain(&f.extras) {
-                within.insert(v, body.input(graph.type_of(v).clone()));
-            }
-
-            if let Some(k) = f.stack {
-                let parts: Vec<Var> = nodes[k].inputs.iter().map(|v| within[v]).collect();
-
-                let v = body
-                    .apply(nodes[k].primitive.clone(), &parts)
-                    .expect("the stacked operands");
-
-                within.insert(nodes[k].output, v);
-            }
-
-            for c in f.casts.iter().flatten() {
-                let cast = body
-                    .apply(nodes[*c].primitive.clone(), &[within[&nodes[*c].inputs[0]]])
-                    .expect("the operand's cast");
-
-                within.insert(nodes[*c].output, cast);
-            }
-
-            let operands: Vec<Var> = node.inputs.iter().map(|v| within[v]).collect();
-
-            let dot = body
-                .apply(node.primitive.clone(), &operands)
-                .expect("the dot's operands");
-
-            within.insert(node.output, dot);
-
-            if let Some((axis, parts)) = &f.parts {
-                let shape = body.type_of(dot).shape.clone();
-                let mut start = 0;
-
-                for &(width, v) in parts {
-                    let (mut starts, mut limits) = (vec![0; shape.len()], shape.clone());
-                    (starts[*axis], limits[*axis]) = (start, start + width);
-
-                    let slice = Primitive::Slice {
-                        start_indices: starts,
-                        limit_indices: limits,
-                        view: false,
-                    };
-
-                    within.insert(v, body.apply(slice, &[dot]).expect("within the dot"));
-                    parted[v] = true;
-                    start += width;
-                }
-            }
-
-            let mut names = Vec::new();
-
-            for &k in &f.inside {
-                let inputs: Vec<Var> = nodes[k].inputs.iter().map(|v| within[v]).collect();
-
-                let v = body
-                    .apply(nodes[k].primitive.clone(), &inputs)
-                    .expect("the epilogue's operands");
-
-                within.insert(nodes[k].output, v);
-
-                if skipped[k] {
-                    names.push(graph.label(&nodes[k]));
-                }
-            }
-
-            let outputs: Vec<Var> = f.outputs.iter().map(|v| within[v]).collect();
-            body.set_outputs(&outputs).expect("the body's values");
-
-            let members = match (&f.parts, f.stack) {
-                (Some((_, parts)), _) => parts.len(),
-                (None, Some(k)) => nodes[k].inputs.len(),
-                (None, None) => 1,
-            };
-
-            let mut label = match members > 1 && node.label.is_none() {
-                true => format!("{members}x {}", graph.label(node)),
-                false => graph.label(node).to_string(),
-            };
-
-            // Prologue casts run first in the body, so they lead the label too.
-            for c in f.casts.iter().flatten().rev() {
-                label = format!("{}{FUSION_SEPARATOR}{label}", graph.label(&nodes[*c]));
-            }
-
-            for name in names {
-                label += &format!("{FUSION_SEPARATOR}{name}");
-            }
-
-            let inputs: Vec<Var> = reads.iter().chain(&f.extras).map(|&v| map[v]).collect();
-
-            let fused = out
-                .apply(
-                    Primitive::Fusion {
-                        name: crate::codegen::fusion::DOT_GENERAL.into(),
-                        label: intern(label),
-                        body,
-                    },
-                    &inputs,
-                )
-                .expect("a fusion of the dot");
-
-            map[f.outputs[0]] = fused;
-
-            for (index, &v) in f.outputs.iter().enumerate().skip(1) {
-                let ty = graph.type_of(v).clone();
-
-                map[v] = out
-                    .apply(Primitive::FusionOutput { index, ty }, &[fused])
-                    .expect("the fusion's output");
-            }
-        }
-
-        let outputs: Vec<Var> = graph.outputs().iter().map(|&v| map[v]).collect();
-
-        out.set_outputs(&outputs)
-            .expect("outputs are values of the graph");
-
-        m.graph = out;
-        Ok(())
+        D::apply(m)
     }
+}
+
+pub(crate) fn apply<D: FusesDots>(m: &mut DeviceModule<'_, D>) -> Result<(), String> {
+    let graph = &m.graph;
+    let epilogues = m.options.config.contraction_epilogues;
+
+    let nodes = graph.nodes();
+    let found = fused::<D>(graph, epilogues);
+    let mut out = Graph::new();
+    let mut map: Vec<Var> = vec![0; graph.types.len()];
+
+    for &v in graph.inputs() {
+        map[v] = out.input(graph.type_of(v).clone());
+    }
+
+    // Keep constants outside skipped; other nodes may still read them.
+    let mut skipped = vec![false; nodes.len()];
+
+    for (c, cast) in nodes.iter().enumerate() {
+        let taken = |d: usize| {
+            found[d]
+                .as_ref()
+                .is_some_and(|f| f.casts.contains(&Some(c)))
+        };
+
+        let readers: Vec<usize> = (0..nodes.len())
+            .filter(|&d| nodes[d].inputs.contains(&cast.output))
+            .collect();
+
+        if !readers.is_empty()
+            && found.iter().flatten().any(|f| f.casts.contains(&Some(c)))
+            && readers.iter().all(|&d| taken(d))
+        {
+            skipped[c] = true;
+        }
+    }
+
+    for f in found.iter().flatten() {
+        if let Some(k) = f.stack {
+            skipped[k] = true;
+        }
+
+        f.inside
+            .iter()
+            .filter(|&&k| {
+                !matches!(
+                    nodes[k].primitive,
+                    Primitive::Full { .. } | Primitive::BroadcastInDim { .. }
+                )
+            })
+            .for_each(|&k| skipped[k] = true);
+    }
+
+    let mut parted = vec![false; graph.types.len()];
+
+    for (d, node) in nodes.iter().enumerate() {
+        out.set_origin(node);
+
+        if skipped[d] || parted[node.output] {
+            continue;
+        }
+
+        let Some(f) = &found[d] else {
+            let inputs: Vec<Var> = node.inputs.iter().map(|&v| map[v]).collect();
+
+            map[node.output] = out
+                .apply(node.primitive.clone(), &inputs)
+                .expect("the node's own operands");
+
+            out.set_label(map[node.output], node.label);
+            continue;
+        };
+
+        let mut body = Graph::new();
+        let mut within: HashMap<Var, Var> = HashMap::new();
+
+        let operand = |k: usize| match f.casts[k] {
+            Some(c) => nodes[c].inputs[0],
+            None => node.inputs[k],
+        };
+
+        let reads: Vec<Var> = match f.stack {
+            Some(k) => nodes[k]
+                .inputs
+                .iter()
+                .copied()
+                .chain([operand(1)])
+                .collect(),
+            None => vec![operand(0), operand(1)],
+        };
+
+        for &v in reads.iter().chain(&f.extras) {
+            within.insert(v, body.input(graph.type_of(v).clone()));
+        }
+
+        if let Some(k) = f.stack {
+            let parts: Vec<Var> = nodes[k].inputs.iter().map(|v| within[v]).collect();
+
+            let v = body
+                .apply(nodes[k].primitive.clone(), &parts)
+                .expect("the stacked operands");
+
+            within.insert(nodes[k].output, v);
+        }
+
+        for c in f.casts.iter().flatten() {
+            let cast = body
+                .apply(nodes[*c].primitive.clone(), &[within[&nodes[*c].inputs[0]]])
+                .expect("the operand's cast");
+
+            within.insert(nodes[*c].output, cast);
+        }
+
+        let operands: Vec<Var> = node.inputs.iter().map(|v| within[v]).collect();
+
+        let dot = body
+            .apply(node.primitive.clone(), &operands)
+            .expect("the dot's operands");
+
+        within.insert(node.output, dot);
+
+        if let Some((axis, parts)) = &f.parts {
+            let shape = body.type_of(dot).shape.clone();
+            let mut start = 0;
+
+            for &(width, v) in parts {
+                let (mut starts, mut limits) = (vec![0; shape.len()], shape.clone());
+                (starts[*axis], limits[*axis]) = (start, start + width);
+
+                let slice = Primitive::Slice {
+                    start_indices: starts,
+                    limit_indices: limits,
+                    view: false,
+                };
+
+                within.insert(v, body.apply(slice, &[dot]).expect("within the dot"));
+                parted[v] = true;
+                start += width;
+            }
+        }
+
+        let mut names = Vec::new();
+
+        for &k in &f.inside {
+            let inputs: Vec<Var> = nodes[k].inputs.iter().map(|v| within[v]).collect();
+
+            let v = body
+                .apply(nodes[k].primitive.clone(), &inputs)
+                .expect("the epilogue's operands");
+
+            within.insert(nodes[k].output, v);
+
+            if skipped[k] {
+                names.push(graph.label(&nodes[k]));
+            }
+        }
+
+        let outputs: Vec<Var> = f.outputs.iter().map(|v| within[v]).collect();
+        body.set_outputs(&outputs).expect("the body's values");
+
+        let members = match (&f.parts, f.stack) {
+            (Some((_, parts)), _) => parts.len(),
+            (None, Some(k)) => nodes[k].inputs.len(),
+            (None, None) => 1,
+        };
+
+        let mut label = match members > 1 && node.label.is_none() {
+            true => format!("{members}x {}", graph.label(node)),
+            false => graph.label(node).to_string(),
+        };
+
+        // Prologue casts run first in the body, so they lead the label too.
+        for c in f.casts.iter().flatten().rev() {
+            label = format!("{}{FUSION_SEPARATOR}{label}", graph.label(&nodes[*c]));
+        }
+
+        for name in names {
+            label += &format!("{FUSION_SEPARATOR}{name}");
+        }
+
+        let inputs: Vec<Var> = reads.iter().chain(&f.extras).map(|&v| map[v]).collect();
+
+        let fused = out
+            .apply(
+                Primitive::Fusion {
+                    name: crate::codegen::fusion::DOT_GENERAL.into(),
+                    label: intern(label),
+                    body,
+                },
+                &inputs,
+            )
+            .expect("a fusion of the dot");
+
+        map[f.outputs[0]] = fused;
+
+        for (index, &v) in f.outputs.iter().enumerate().skip(1) {
+            let ty = graph.type_of(v).clone();
+
+            map[v] = out
+                .apply(Primitive::FusionOutput { index, ty }, &[fused])
+                .expect("the fusion's output");
+        }
+    }
+
+    let outputs: Vec<Var> = graph.outputs().iter().map(|&v| map[v]).collect();
+
+    out.set_outputs(&outputs)
+        .expect("outputs are values of the graph");
+
+    m.graph = out;
+    Ok(())
 }
