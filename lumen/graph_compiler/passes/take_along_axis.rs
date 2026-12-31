@@ -1,3 +1,4 @@
+use super::names::TAKE_ALONG_AXIS;
 use crate::graph::{Graph, Primitive, Var};
 use crate::graph_compiler::passes::{CompilerPass, Module};
 use crate::{DType, Scalar};
@@ -6,7 +7,7 @@ pub(crate) struct TakeAlongAxis;
 
 impl<M: Module> CompilerPass<M> for TakeAlongAxis {
     fn name(&self) -> &'static str {
-        "take_along_axis"
+        TAKE_ALONG_AXIS
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {

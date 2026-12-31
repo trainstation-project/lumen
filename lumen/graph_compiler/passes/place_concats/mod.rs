@@ -118,7 +118,7 @@ pub(crate) struct PlaceConcats;
 
 impl<M: Slots> CompilerPass<M> for PlaceConcats {
     fn name(&self) -> &'static str {
-        "place_concats"
+        super::names::PLACE_CONCATS
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {
@@ -142,7 +142,7 @@ pub(crate) struct Concats;
 
 impl<M: Rechecks> CompilerPass<M> for Concats {
     fn name(&self) -> &'static str {
-        "concats"
+        super::names::CONCATS
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {

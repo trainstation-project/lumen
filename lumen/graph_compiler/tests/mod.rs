@@ -1,6 +1,7 @@
 #[cfg(lumen_mps_linked)]
 mod mps;
 mod tpu;
+use super::passes::names as pass_name;
 use crate::graph::Primitive::*;
 use crate::graph::{Graph, Primitive, TensorType, Var};
 use crate::plan::tests::data;
@@ -553,7 +554,10 @@ fn pair_swaps_become_swap_pairs() {
         .map(|n| n.primitive.name())
         .collect();
     assert_eq!(
-        names.iter().filter(|&&n| n == "swap_pairs").count(),
+        names
+            .iter()
+            .filter(|&&n| n == pass_name::SWAP_PAIRS)
+            .count(),
         1,
         "{names:?}"
     );
@@ -615,7 +619,7 @@ fn half_swaps_become_swap_pairs_of_half_the_width() {
         let rewritten = super::passes::swap_pairs::swapped(&g).expect("a half swap");
         let names = names(&rewritten);
         assert!(
-            names.contains(&"swap_pairs") && !names.contains(&"concatenate"),
+            names.contains(&pass_name::SWAP_PAIRS) && !names.contains(&"concatenate"),
             "{rewritten}"
         );
         assert!(
@@ -1411,84 +1415,89 @@ fn devices_run_the_passes_they_list() {
 
     assert_eq!(
         names::<Cpu>(&config),
-        ["cse", "simplify", "unsupported", "simplify"]
+        [
+            pass_name::CSE,
+            pass_name::SIMPLIFY,
+            pass_name::UNSUPPORTED,
+            pass_name::SIMPLIFY,
+        ]
     );
     assert_eq!(
         names::<Cuda>(&config),
         [
-            "cse",
-            "simplify",
-            "unsupported",
-            "take_along_axis",
-            "merge_dots_backward",
-            "merge_dots",
+            pass_name::CSE,
+            pass_name::SIMPLIFY,
+            pass_name::UNSUPPORTED,
+            pass_name::TAKE_ALONG_AXIS,
+            pass_name::MERGE_DOTS_BACKWARD,
+            pass_name::MERGE_DOTS,
             super::passes::attention::FORWARD,
-            "simplify",
-            "swap_pairs",
-            "fusion",
-            "alone"
+            pass_name::SIMPLIFY,
+            pass_name::SWAP_PAIRS,
+            pass_name::FUSION,
+            pass_name::ALONE
         ]
     );
 
     assert_eq!(
         names::<Triton>(&config),
         [
-            "cse",
-            "simplify",
-            "unsupported",
-            "take_along_axis",
-            "chunked_cross_entropy",
-            "merge_dots_backward",
-            "merge_dots",
+            pass_name::CSE,
+            pass_name::SIMPLIFY,
+            pass_name::UNSUPPORTED,
+            pass_name::TAKE_ALONG_AXIS,
+            pass_name::CHUNKED_CROSS_ENTROPY,
+            pass_name::MERGE_DOTS_BACKWARD,
+            pass_name::MERGE_DOTS,
             super::passes::attention::FORWARD,
             super::passes::attention::BACKWARD,
-            "linear_cross_entropy",
-            "simplify",
-            "swap_pairs",
-            "dot_strength",
-            "split_k",
-            "canonicalize_dots",
-            "dynamic_update_slices",
-            "normalization_diamonds",
-            "place_concats",
-            "fusion",
-            "place_views",
-            "alone",
-            "concats",
-            "horizontal_fusion",
+            pass_name::LINEAR_CROSS_ENTROPY,
+            pass_name::SIMPLIFY,
+            pass_name::SWAP_PAIRS,
+            pass_name::DOT_STRENGTH,
+            pass_name::SPLIT_K,
+            pass_name::CANONICALIZE_DOTS,
+            pass_name::DYNAMIC_UPDATE_SLICES,
+            pass_name::NORMALIZATION_DIAMONDS,
+            pass_name::PLACE_CONCATS,
+            pass_name::FUSION,
+            pass_name::PLACE_VIEWS,
+            pass_name::ALONE,
+            pass_name::CONCATS,
+            pass_name::HORIZONTAL_FUSION,
         ]
     );
 
     assert_eq!(
         names::<Tpu>(&config),
         [
-            "cse",
-            "simplify",
-            "unsupported",
-            "row_picks",
-            "merge_dots_backward",
+            pass_name::CSE,
+            pass_name::SIMPLIFY,
+            pass_name::UNSUPPORTED,
+            pass_name::ROW_PICKS,
+            pass_name::MERGE_DOTS_BACKWARD,
             super::passes::attention::FORWARD,
             super::passes::attention::BACKWARD,
-            "attention_layouts",
-            "fold_dot_reshapes",
-            "simplify",
-            "swap_pairs",
-            "sink_reshapes",
-            "dot_strength",
-            "merge_dots",
-            "canonicalize_dots",
-            "normalization_diamonds",
-            "dot_rows",
-            "gather_rows",
-            "dynamic_update_slices",
-            "fuse_dots",
-            "place_concats",
-            "fusion",
-            "layout_assignment",
-            "place_views",
-            "alone",
-            "concats",
-            "horizontal_fusion",
+            pass_name::ATTENTION_LAYOUTS,
+            pass_name::FOLD_DOT_RESHAPES,
+            pass_name::SIMPLIFY,
+            pass_name::SWAP_PAIRS,
+            pass_name::SINK_RESHAPES,
+            pass_name::DOT_STRENGTH,
+            pass_name::MERGE_DOTS,
+            pass_name::CANONICALIZE_DOTS,
+            pass_name::NORMALIZATION_DIAMONDS,
+            pass_name::DOT_ROWS,
+            pass_name::GATHER_ROWS,
+            pass_name::DYNAMIC_UPDATE_SLICES,
+            pass_name::FUSE_DOTS,
+            pass_name::PLACE_CONCATS,
+            pass_name::FUSION,
+            pass_name::LAYOUT_ASSIGNMENT,
+            pass_name::PLACE_VIEWS,
+            pass_name::ALONE,
+            pass_name::CONCATS,
+            pass_name::HORIZONTAL_FUSION,
         ]
     );
 }

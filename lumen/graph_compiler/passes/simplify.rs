@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use super::cse::Cse;
+use super::names::SIMPLIFY;
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::passes::{CompilerPass, Module};
 use crate::tensor::dtype::dispatch_dtype;
@@ -587,7 +588,7 @@ pub(crate) struct Simplify {
 
 impl<M: Module> CompilerPass<M> for Simplify {
     fn name(&self) -> &'static str {
-        "simplify"
+        SIMPLIFY
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {

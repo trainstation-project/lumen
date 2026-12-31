@@ -386,7 +386,7 @@ pub(crate) struct DotRows;
 
 impl<D: FullRows> CompilerPass<DeviceModule<'_, D>> for DotRows {
     fn name(&self) -> &'static str {
-        "dot_rows"
+        crate::graph_compiler::passes::names::DOT_ROWS
     }
 
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {

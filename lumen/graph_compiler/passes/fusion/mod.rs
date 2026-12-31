@@ -1,3 +1,4 @@
+use super::names::FUSION;
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::passes::diamonds::Row;
 pub(crate) use crate::graph_compiler::{constant, elementwise, label};
@@ -102,7 +103,7 @@ impl<D: Fuses>
     for Fusion
 {
     fn name(&self) -> &'static str {
-        "fusion"
+        FUSION
     }
 
     fn apply(

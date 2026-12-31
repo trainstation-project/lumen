@@ -3,6 +3,7 @@ mod mps;
 mod tpu;
 mod triton;
 
+use super::names::NORMALIZATION_DIAMONDS;
 use crate::graph::{FUSION_SEPARATOR, Graph, Node, Primitive, Var, intern};
 use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
@@ -1185,7 +1186,7 @@ impl Diamonds {
 
 impl<D: NormalizationRows> CompilerPass<DeviceModule<'_, D>> for Diamonds {
     fn name(&self) -> &'static str {
-        "normalization_diamonds"
+        NORMALIZATION_DIAMONDS
     }
 
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
@@ -1218,7 +1219,7 @@ impl FusedDiamonds {
 
 impl<D: FusedRows> CompilerPass<DeviceModule<'_, D>> for FusedDiamonds {
     fn name(&self) -> &'static str {
-        "normalization_diamonds"
+        NORMALIZATION_DIAMONDS
     }
 
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {

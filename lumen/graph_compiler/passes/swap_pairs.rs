@@ -1,3 +1,4 @@
+use super::names::SWAP_PAIRS;
 use crate::graph::{Graph, Node, Primitive, Var};
 use crate::graph_compiler::passes::{CompilerPass, Module};
 use crate::{DType, Scalar};
@@ -6,7 +7,7 @@ pub(crate) struct SwapPairs;
 
 impl<M: Module> CompilerPass<M> for SwapPairs {
     fn name(&self) -> &'static str {
-        "swap_pairs"
+        SWAP_PAIRS
     }
 
     fn apply(&mut self, m: &mut M) -> Result<(), String> {
