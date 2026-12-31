@@ -1,4 +1,4 @@
 # gather_rows
 
-Joins a two-dimensional row gather into a `row` fusion when the device can compile that fusion. The matching
-and rewrite live in `mod.rs`; TPU uses the rewrite and the other devices keep the graph unchanged.
+Joins a two-dimensional row gather into a TPU `row` fusion when the combined body fits the TPU row kernel.
+The rewrite lives in `tpu.rs`; CPU, CUDA, MPS and Triton implement the pass as an identity.
