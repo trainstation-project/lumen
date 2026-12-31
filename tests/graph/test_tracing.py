@@ -23,6 +23,7 @@ def test_graph_text():
 
 def test_a_compiled_function_prints_its_program():
     def scaled(x):
+        """Doubles `x`."""
         return x * 2.0
 
     f = lumen.compile(scaled)
