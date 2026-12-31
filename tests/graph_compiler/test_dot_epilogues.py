@@ -68,7 +68,7 @@ def test_matmul_epilogues_fuse(device, f, shapes, dtype):
     except RuntimeError as e:
         pytest.skip(str(e))
     if device == "cuda":
-        if dtype == "float16" and lumen.config.compiler.use_triton_backend:
+        if dtype == "float16":
             with pytest.raises(RuntimeError, match="convert to float32"):
                 lumen.compile(f)(*args)
             return

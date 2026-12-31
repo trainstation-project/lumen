@@ -389,13 +389,15 @@ def test_cuda_softmax_row_kernel(device, dtype, n):
     except RuntimeError as e:
         pytest.skip(str(e))
     f = lambda a: F.softmax(a, -1)  # noqa: E731
+    if dtype in ("float16", "bfloat16"):
+        with pytest.raises(RuntimeError, match="convert to float32"):
+            lumen.compile(f)(X)
+        return
     (step,) = lumen.graph_compiler.Plan(lumen.make_graph(f)(X), device).steps()
     assert "reduce_" in step["label"], step["label"]
-    tol = {"float32": 1e-5, "float16": 5e-3, "bfloat16": 2e-2}[dtype]
     got = lumen.to_numpy(lumen.compile(f)(X).to(dtype="float32"))
-    # Compare against fp32 softmax on CPU because sequential bf16 reduction stalls at n=4096.
-    want = lumen.to_numpy(lumen.compile(f, device="cpu")(cpu.to(dtype="float32")))
-    np.testing.assert_allclose(got, want, rtol=tol, atol=tol)
+    want = lumen.to_numpy(lumen.compile(f, device="cpu")(cpu))
+    np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-5)
 
 
 @pytest.mark.parametrize("device", [CUDA], indirect=True)
