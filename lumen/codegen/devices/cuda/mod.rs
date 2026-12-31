@@ -161,6 +161,7 @@ impl Device for Cuda {
                 Primitive::Fusion { .. }
                     | Primitive::FusionOutput { .. }
                     | Primitive::Reshape { .. }
+                    | Primitive::Concatenate { in_place: true, .. }
             ) && !matmul(&fused, n)
                 && !lce
         }) {
