@@ -1,7 +1,6 @@
 use super::names::GATHER_ROWS;
-use crate::graph::Graph;
 use crate::graph_compiler::device::DeviceModule;
-use crate::graph_compiler::passes::{CompilerPass, Module};
+use crate::graph_compiler::passes::{CompilerPass, IdentityPass, Module};
 
 mod cpu;
 mod cuda;
@@ -10,13 +9,9 @@ mod mps;
 mod tpu;
 mod triton;
 
-pub(crate) trait GathersRows {
-    fn rewrite(graph: &mut Graph);
-}
-
 pub(crate) struct GatherRows;
 
-impl<D: GathersRows> CompilerPass<DeviceModule<'_, D>> for GatherRows {
+impl<D: IdentityPass<GatherRows>> CompilerPass<DeviceModule<'_, D>> for GatherRows {
     fn name(&self) -> &'static str {
         GATHER_ROWS
     }

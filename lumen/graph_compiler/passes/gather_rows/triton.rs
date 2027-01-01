@@ -1,6 +1,4 @@
 use crate::codegen::devices::triton::Triton;
-use crate::graph::Graph;
+use crate::graph_compiler::passes::IdentityPass;
 
-impl super::GathersRows for Triton {
-    fn rewrite(_: &mut Graph) {}
-}
+impl IdentityPass<super::GatherRows> for Triton {}

@@ -1,6 +1,4 @@
 use crate::codegen::devices::mps::Mps;
-use crate::graph::Graph;
+use crate::graph_compiler::passes::IdentityPass;
 
-impl super::PicksRows for Mps {
-    fn rewrite(_: &mut Graph) {}
-}
+impl IdentityPass<super::RowPicks> for Mps {}

@@ -24,7 +24,7 @@ use crate::graph_compiler::passes::dot_strength::DotStrength;
 use crate::graph_compiler::passes::fold_dot_reshapes::FoldDotReshapes;
 use crate::graph_compiler::passes::fuse_dots::{FuseDots, FusesDots};
 use crate::graph_compiler::passes::fusion::{Fuses, Fusion};
-use crate::graph_compiler::passes::gather_rows::{GatherRows, GathersRows};
+use crate::graph_compiler::passes::gather_rows::GatherRows;
 use crate::graph_compiler::passes::horizontal::{HorizontalFusion, HorizontallyFuses};
 use crate::graph_compiler::passes::layout_assignment::{Forms, LayoutAssignment};
 use crate::graph_compiler::passes::linear_cross_entropy::LinearCrossEntropy;
@@ -35,7 +35,7 @@ use crate::graph_compiler::passes::neural_engine::{NeuralEngine, Offloads};
 use crate::graph_compiler::passes::place_concats::PlaceConcats;
 use crate::graph_compiler::passes::place_views::{PlaceViews, StridedOperands};
 use crate::graph_compiler::passes::preserve_precision::PreservePrecision;
-use crate::graph_compiler::passes::row_picks::{PicksRows, RowPicks};
+use crate::graph_compiler::passes::row_picks::RowPicks;
 use crate::graph_compiler::passes::simplify::Simplify;
 use crate::graph_compiler::passes::sink_reshapes::{SinkReshapes, Sinks};
 use crate::graph_compiler::passes::split_k::SplitK;
@@ -62,17 +62,17 @@ where
         + FullRows
         + Fuses
         + FusesDots
-        + GathersRows
         + HorizontallyFuses
         + Merges
         + NormalizationRows
         + Offloads
-        + PicksRows
         + Sinks
         + StridedOperands
         + Supports
         + TiledAttentions
         + IdentityPass<FoldDotReshapes>
+        + IdentityPass<GatherRows>
+        + IdentityPass<RowPicks>
         + IdentityPass<SplitK>
         + IdentityPass<SwapPairs>
         + IdentityPass<TakeAlongAxis>,

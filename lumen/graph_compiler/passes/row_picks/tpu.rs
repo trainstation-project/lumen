@@ -1,8 +1,8 @@
 use crate::Scalar;
 use crate::codegen::devices::tpu::Tpu;
 use crate::graph::{Graph, Node, Primitive, Var};
+use crate::graph_compiler::passes::IdentityPass;
 use crate::graph_compiler::passes::linear_cross_entropy::row_offsets_plus;
-use crate::graph_compiler::passes::row_picks::PicksRows;
 
 fn picked(graph: &Graph, producer: &[Option<usize>], node: &Node) -> Option<(Var, Var)> {
     let Primitive::Gather { axis: 0 } = node.primitive else {
@@ -117,7 +117,7 @@ fn row_picks(graph: &Graph) -> Option<Graph> {
     Some(out.prune().0)
 }
 
-impl PicksRows for Tpu {
+impl IdentityPass<super::RowPicks> for Tpu {
     fn rewrite(graph: &mut Graph) {
         if let Some(rewritten) = row_picks(graph) {
             *graph = rewritten;
