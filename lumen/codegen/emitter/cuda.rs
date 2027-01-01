@@ -24,6 +24,7 @@ pub(crate) struct Emitter<'a> {
     pub(crate) indent: String,
     pub(crate) values: HashMap<(Var, String), String>,
     pub(crate) fixed: HashMap<Var, String>,
+    pub(crate) reciprocals: HashMap<Var, String>,
     pub(crate) indices: HashMap<String, String>,
     /// Inputs read at `j`, fetched from register fragment `fin{k}[v]` instead.
     pub(crate) fragments: BTreeSet<usize>,
@@ -387,6 +388,7 @@ impl<'a> Emit<'a> for Emitter<'a> {
             indent: String::new(),
             values: HashMap::new(),
             fixed: HashMap::new(),
+            reciprocals: HashMap::new(),
             indices: HashMap::new(),
             fragments: BTreeSet::new(),
             scattered: false,
@@ -452,6 +454,13 @@ impl<'a> Emit<'a> for Emitter<'a> {
 
                 match &node.primitive {
                     Add | Sub | Mul | Div | Max | Eq | Lt => {
+                        if matches!(node.primitive, Div)
+                            && let Some(inv) = self.reciprocals.get(&v).cloned()
+                        {
+                            let x = self.value(node.inputs[0], idx);
+                            return self.rounded("mul", &x, &inv, operand);
+                        }
+
                         let x = self.value(node.inputs[0], idx.clone());
                         let y = self.value(node.inputs[1], idx);
                         let float = operand.is_float();
