@@ -1561,7 +1561,7 @@ pub(crate) fn cuda_launch(
     source: &str,
     tensors: &[crate::Tensor],
     outputs: usize,
-    n: usize,
+    segments: &[usize],
 ) -> Result<(), String> {
     current(&tensors[0]);
 
@@ -1569,7 +1569,7 @@ pub(crate) fn cuda_launch(
 
     #[cfg(lumen_cuda_linked)]
     {
-        use crate::codegen::elementwise::cuda::{Shape, UNTUNED, blocks};
+        use crate::codegen::elementwise::cuda::{Shape, UNTUNED, total_blocks};
         use crate::runtime::kernel::cuda::driver::{self, Class, Value};
 
         let Device::Cuda(device) = tensors[0].device() else {
@@ -1616,10 +1616,12 @@ pub(crate) fn cuda_launch(
             })
         };
 
-        let shape = match super::config::config().autotune && n >= TUNED_ELEMENTS {
+        let total: usize = segments.iter().sum();
+
+        let shape = match super::config::config().autotune && total >= TUNED_ELEMENTS {
             true => tuned(&key, tensors, outputs, |shape| {
                 let kernel = compiled(shape)?;
-                Ok((kernel, blocks(n, widest, shape)))
+                Ok((kernel, total_blocks(segments, widest, shape)))
             })?,
             false => UNTUNED,
         };
@@ -1627,7 +1629,7 @@ pub(crate) fn cuda_launch(
         let kernel = compiled(shape)?;
         Cuda::launch(CudaLaunch {
             kernel: &kernel,
-            grid: [blocks(n, widest, shape), 1, 1],
+            grid: [total_blocks(segments, widest, shape), 1, 1],
             values: &values,
         })
     }

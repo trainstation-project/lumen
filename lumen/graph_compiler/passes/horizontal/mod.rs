@@ -364,6 +364,93 @@ pub(crate) fn segments(body: &Graph) -> Vec<(usize, Vec<usize>)> {
     segments
 }
 
+pub(crate) fn cuda_sm_count(device: usize) -> usize {
+    #[cfg(lumen_cuda_linked)]
+    if let Ok(sms) = crate::runtime::kernel::cuda::driver::sm_count(device) {
+        return sms;
+    }
+
+    let _ = device;
+    // Fallback when CUDA isn't linked (2 * 128 * 1024 == 1 << 18).
+    128
+}
+
+/// Like `segments`, but splits independent small same-size outputs into separate segments
+/// when a single output launches fewer than `min_blocks` blocks of `tile` elements.
+pub(crate) fn independent_segments(
+    body: &Graph,
+    min_blocks: usize,
+    tile: usize,
+) -> Vec<(usize, Vec<usize>)> {
+    let grouped = segments(body);
+    let mut out = Vec::new();
+    let mut producer: HashMap<Var, usize> = HashMap::new();
+
+    for (i, node) in body.nodes().iter().enumerate() {
+        producer.insert(node.output, i);
+    }
+
+    for (n, outs) in grouped {
+        if n == 0 {
+            continue;
+        }
+
+        if outs.len() == 1 || n.div_ceil(tile) >= min_blocks {
+            out.push((n, outs));
+            continue;
+        }
+
+        let mut input_sets: Vec<std::collections::BTreeSet<Var>> = Vec::with_capacity(outs.len());
+
+        for &k in &outs {
+            let mut ins = std::collections::BTreeSet::new();
+            let mut stack = vec![body.outputs()[k]];
+            let mut seen = std::collections::BTreeSet::new();
+
+            while let Some(v) = stack.pop() {
+                if !seen.insert(v) {
+                    continue;
+                }
+
+                match producer.get(&v) {
+                    Some(&p) => stack.extend(&body.nodes()[p].inputs),
+                    None => {
+                        ins.insert(v);
+                    }
+                }
+            }
+
+            input_sets.push(ins);
+        }
+
+        let mut clusters: Vec<(std::collections::BTreeSet<Var>, Vec<usize>)> = Vec::new();
+
+        for (k, ins) in outs.into_iter().zip(input_sets) {
+            let mut merged = vec![k];
+            let mut all_ins = ins;
+            let mut idx = 0;
+
+            while idx < clusters.len() {
+                if !all_ins.is_disjoint(&clusters[idx].0) {
+                    let (other_ins, other_ks) = clusters.swap_remove(idx);
+                    all_ins.extend(other_ins);
+                    merged.extend(other_ks);
+                } else {
+                    idx += 1;
+                }
+            }
+
+            clusters.push((all_ins, merged));
+        }
+
+        for (_, ks) in clusters {
+            out.push((n, ks));
+        }
+    }
+
+    out
+}
+
 fn label(graph: &Graph, node: &Node) -> &'static str {
     match &node.primitive {
         Primitive::Fusion { label, .. } => label,

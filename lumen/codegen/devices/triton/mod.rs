@@ -17,7 +17,7 @@ use crate::codegen::scatter_add::triton::launch::Scatter;
 use crate::codegen::store::triton::{load, store};
 use crate::graph::{Primitive, TensorType, UPDATES};
 use crate::graph_compiler::device::{Device, DeviceModule};
-use crate::graph_compiler::passes::horizontal::segments;
+use crate::graph_compiler::passes::horizontal::{cuda_sm_count, independent_segments, segments};
 use crate::graph_compiler::{Options, PlanOptions, plan_options, positions};
 use crate::plan::step::triton::{Collective, TritonTimer, Unsupported, Wait};
 use crate::plan::{Buffer, CpuPlan, Plan, Step as _, StepBase, TritonPlan, TritonStep};
@@ -424,7 +424,16 @@ pub(crate) fn loop_kernel(step: &StepBase, deterministic: bool) -> Result<Option
         Primitive::Fusion { name, body, .. }
             if name != ROW && name != COMBINE && reduction_root(body).is_none() =>
         {
-            segments(body)
+            match transpose_tiling(body) {
+                Some(_) => segments(body),
+                None => independent_segments(
+                    body,
+                    2 * cuda_sm_count(0),
+                    crate::codegen::elementwise::triton::LOOP_CONFIGS
+                        [crate::codegen::elementwise::triton::UNTUNED_LOOP]
+                        .block_size,
+                ),
+            }
         }
         _ => Vec::new(),
     };
