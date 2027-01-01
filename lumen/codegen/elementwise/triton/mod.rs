@@ -20,7 +20,7 @@ use crate::codegen::store::triton::load;
 use crate::codegen::store::triton::store;
 use crate::graph::{Graph, TensorType};
 use crate::graph::{Primitive, UPDATES};
-use crate::graph_compiler::passes::horizontal::independent_segments;
+use crate::graph_compiler::passes::horizontal::{cuda_sm_count, independent_segments};
 use crate::plan::step::Tensors as StepTensors;
 use crate::plan::step::triton::layouts;
 use crate::plan::{StepBase, TritonStep};
@@ -37,7 +37,11 @@ impl ElementwiseCodegen for Triton {
         _: &HashMap<usize, (usize, Vec<usize>)>,
         layouts: &Tensors,
     ) -> Result<(String, String), String> {
-        let segments = independent_segments(body);
+        let segments = independent_segments(
+            body,
+            2 * cuda_sm_count(0),
+            LOOP_CONFIGS[UNTUNED_LOOP].block_size,
+        );
         let mut emitter = Emitter::new(body, by_value);
         emitter.mask = "MASK".into();
 

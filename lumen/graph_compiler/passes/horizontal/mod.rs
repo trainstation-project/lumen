@@ -364,9 +364,24 @@ pub(crate) fn segments(body: &Graph) -> Vec<(usize, Vec<usize>)> {
     segments
 }
 
+pub(crate) fn cuda_sm_count(device: usize) -> usize {
+    #[cfg(lumen_cuda_linked)]
+    if let Ok(sms) = crate::runtime::kernel::cuda::driver::sm_count(device) {
+        return sms;
+    }
+
+    let _ = device;
+    // Fallback when CUDA isn't linked (2 * 128 * 1024 == 1 << 18).
+    128
+}
+
 /// Like `segments`, but splits independent small same-size outputs into separate segments
-/// so horizontal fusions fill all SMs instead of running one under-subscribed kernel.
-pub(crate) fn independent_segments(body: &Graph) -> Vec<(usize, Vec<usize>)> {
+/// when a single output launches fewer than `min_blocks` blocks of `tile` elements.
+pub(crate) fn independent_segments(
+    body: &Graph,
+    min_blocks: usize,
+    tile: usize,
+) -> Vec<(usize, Vec<usize>)> {
     let grouped = segments(body);
     let mut out = Vec::new();
     let mut producer: HashMap<Var, usize> = HashMap::new();
@@ -380,7 +395,7 @@ pub(crate) fn independent_segments(body: &Graph) -> Vec<(usize, Vec<usize>)> {
             continue;
         }
 
-        if outs.len() == 1 || n >= 1 << 18 {
+        if outs.len() == 1 || n.div_ceil(tile) >= min_blocks {
             out.push((n, outs));
             continue;
         }

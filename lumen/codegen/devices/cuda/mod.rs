@@ -71,7 +71,7 @@ fn signed_bits(dtype: DType, bits: u64) -> String {
     }
 }
 
-pub(crate) fn codegen(plan: CpuPlan, _: &Options) -> Result<CudaPlan, String> {
+pub(crate) fn codegen(plan: CpuPlan, _: &Options, device: usize) -> Result<CudaPlan, String> {
     for step in plan.steps() {
         let outputs = std::iter::once(&step.output).chain(&step.extra_outputs);
 
@@ -117,7 +117,7 @@ pub(crate) fn codegen(plan: CpuPlan, _: &Options) -> Result<CudaPlan, String> {
 
         match row {
             true => crate::codegen::row::cuda::generated(step, layouts)?,
-            false => generated(step, layouts)?,
+            false => generated(step, layouts, device)?,
         };
     }
 
@@ -202,7 +202,7 @@ impl Device for Cuda {
         let mut plan = CpuPlan::compile_with(&fused, &plan);
         plan.packed = packed;
         plan.interleaved = interleaved;
-        let mut plan = crate::codegen::devices::cuda::codegen(plan, options)?;
+        let mut plan = crate::codegen::devices::cuda::codegen(plan, options, device.index())?;
 
         if config.autotune || crate::autotune::forcing() {
             let tuner = Autotuner {
