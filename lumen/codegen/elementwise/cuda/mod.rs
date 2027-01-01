@@ -12,7 +12,7 @@ use crate::codegen::kinds::gemm_dot;
 use crate::codegen::store::triton::gather_index;
 use crate::graph::Graph;
 use crate::graph::{Primitive, TensorType, Var};
-use crate::graph_compiler::passes::horizontal::segments;
+use crate::graph_compiler::passes::horizontal::independent_segments;
 use crate::plan::CudaStep;
 use crate::plan::StepBase;
 use crate::plan::step::Tensors;
@@ -33,81 +33,6 @@ pub(crate) struct Layouts {
     pub inputs: Vec<Vec<usize>>,
     pub outputs: Vec<Vec<usize>>,
     pub spans: Vec<usize>,
-}
-
-fn cuda_segments(body: &Graph) -> Vec<(usize, Vec<usize>)> {
-    let grouped = segments(body);
-
-    // A large single-segment grid already saturates the GPU and can keep shared loads together.
-    let mut out = Vec::new();
-    let mut producer: HashMap<Var, usize> = HashMap::new();
-
-    for (i, node) in body.nodes().iter().enumerate() {
-        producer.insert(node.output, i);
-    }
-
-    for (n, outs) in grouped {
-        if n == 0 {
-            continue;
-        }
-
-        if outs.len() == 1 || n >= 1 << 18 {
-            out.push((n, outs));
-            continue;
-        }
-
-        // Split independent outputs into separate segments so small horizontal fusions fill all SMs.
-        let mut input_sets: Vec<std::collections::BTreeSet<Var>> = Vec::with_capacity(outs.len());
-
-        for &k in &outs {
-            let mut ins = std::collections::BTreeSet::new();
-            let mut stack = vec![body.outputs()[k]];
-            let mut seen = std::collections::BTreeSet::new();
-
-            while let Some(v) = stack.pop() {
-                if !seen.insert(v) {
-                    continue;
-                }
-
-                match producer.get(&v) {
-                    Some(&p) => stack.extend(&body.nodes()[p].inputs),
-                    None => {
-                        ins.insert(v);
-                    }
-                }
-            }
-
-            input_sets.push(ins);
-        }
-
-        let mut clusters: Vec<(std::collections::BTreeSet<Var>, Vec<usize>)> = Vec::new();
-
-        for (k, ins) in outs.into_iter().zip(input_sets) {
-            let mut merged = vec![k];
-            let mut all_ins = ins;
-            let mut idx = 0;
-
-            while idx < clusters.len() {
-                let shares = !all_ins.is_disjoint(&clusters[idx].0);
-
-                if shares {
-                    let (other_ins, other_ks) = clusters.swap_remove(idx);
-                    all_ins.extend(other_ins);
-                    merged.extend(other_ks);
-                } else {
-                    idx += 1;
-                }
-            }
-
-            clusters.push((all_ins, merged));
-        }
-
-        for (_, ks) in clusters {
-            out.push((n, ks));
-        }
-    }
-
-    out
 }
 
 struct SharedGroup {
@@ -467,7 +392,7 @@ impl ElementwiseCodegen for Cuda {
         emitter.strides = layouts.inputs.clone();
         emitter.indent = " ".repeat(8);
 
-        let segments: Vec<(usize, Vec<usize>)> = cuda_segments(body);
+        let segments: Vec<(usize, Vec<usize>)> = independent_segments(body);
 
         if let Some(group) = shared_group(body, &segments, layouts) {
             return emit_shared(&group, by_value, body.inputs().len(), body.outputs().len());
@@ -642,7 +567,10 @@ impl Kernel for Elementwise {
         let outputs: Vec<&Tensor> = std::iter::once(out).chain(outs).collect();
         let seg_counts: Vec<usize> = match &step.primitive {
             Primitive::Fusion { body, .. } if gemm_dot(body).is_none() => {
-                cuda_segments(body).into_iter().map(|(n, _)| n).collect()
+                independent_segments(body)
+                    .into_iter()
+                    .map(|(n, _)| n)
+                    .collect()
             }
             _ => {
                 let n = outputs.iter().map(|t| t.numel()).max().unwrap_or(0);
