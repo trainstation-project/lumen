@@ -1094,6 +1094,7 @@ fn emit_wide_combine(
     emitter.strides = layouts.inputs.clone();
     let mut code = String::new();
     let mut red_types = String::new();
+    let mut red_type_names = String::new();
 
     for (s, &(var, input_idx)) in plan.tiled.iter().enumerate() {
         let node = body
@@ -1114,6 +1115,7 @@ fn emit_wide_combine(
         let init = identity(node, acc_dtype);
         let op = warp_op(node, out_dtype);
         write!(red_types, "{acc_ty}, ").unwrap();
+        write!(red_type_names, "\"{acc_ty}\", ").unwrap();
 
         let read = match in_dtype == acc_dtype {
             true => format!("in{input_idx}[Int64(row) * Int64({tiles}) + Int64(tc)]"),
@@ -1341,6 +1343,8 @@ fn emit_wide_combine(
         .collect();
 
     let mut types = String::new();
+    let mut in_type_names = String::new();
+    let mut out_type_names = String::new();
     let mut spans = String::new();
 
     for (k, &v) in body.inputs().iter().enumerate() {
@@ -1349,6 +1353,7 @@ fn emit_wide_combine(
             d => cute_type(d).expect("a CuTe dtype"),
         };
         write!(types, "{t}, ").unwrap();
+        write!(in_type_names, "\"{t}\", ").unwrap();
         write!(spans, "{}, ", layouts.spans[k]).unwrap();
     }
 
@@ -1358,6 +1363,7 @@ fn emit_wide_combine(
             d => cute_type(d).expect("a CuTe dtype"),
         };
         write!(types, "{t}, ").unwrap();
+        write!(out_type_names, "\"{t}\", ").unwrap();
         write!(spans, "{}, ", layouts.spans[in_count + k]).unwrap();
     }
 
@@ -1373,9 +1379,9 @@ from lumen.codegen.elementwise.cuda.kernel import FAST_MATH
 from lumen.codegen.row.cuda.kernel import RowKernel, add_bf16, add_f16, reduce_stage
 
 math = {math}
-TYPES = ({types})
-SPANS = ({spans})
-RED_TYPES = ({red_types})
+IN_TYPES = ({in_type_names})
+OUT_TYPES = ({out_type_names})
+RED_TYPES = ({red_type_names})
 
 
 @cute.jit
@@ -1384,7 +1390,7 @@ def body(ins, outs, row, cluster_y, tid, rows, width: cutlass.Constexpr, threads
 
 @cute.jit
 def launch({in_args}{out_args}rows: Int64, blocks: Int32, stream: cuda.CUstream, threads_per_row: cutlass.Constexpr, num_threads: cutlass.Constexpr, cluster_n: cutlass.Constexpr):
-    RowKernel(body, TYPES, SPANS, {width}, RED_TYPES, threads_per_row, num_threads, cluster_n).launch([{in_args}], [{out_args}], rows, blocks, stream)
+    RowKernel(body, ({types}), ({spans}), {width}, ({red_types}), threads_per_row, num_threads, cluster_n).launch([{in_args}], [{out_args}], rows, blocks, stream)
 "#,
         math = match crate::graph_compiler::config::config().fast_math {
             true => "FAST_MATH",
@@ -1793,12 +1799,20 @@ impl Kernel for DotRow {
         let (c_name, c_source) = combine_code.as_ref();
         let combine_width = if plan.no_rows { plan.tiles } else { plan.width };
 
-        crate::graph_compiler::python::cuda_row(
+        let launched = crate::graph_compiler::python::cuda_row(
             c_name,
             c_source,
             &combine_flat,
             rows,
             combine_width,
-        )
+        )?;
+
+        if !launched {
+            return Err(format!(
+                "{c_name}: combine row kernel did not fit in shared memory"
+            ));
+        }
+
+        Ok(())
     }
 }
