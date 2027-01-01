@@ -130,3 +130,80 @@ class ElementwiseKernel:
     @cute.jit
     def launch(self, ins: list, outs: list, blocks: Int32, stream: cuda.CUstream):
         self.kernel(ins, outs).launch(grid=[blocks, 1, 1], block=[self.threads, 1, 1], stream=stream)
+
+
+class SharedElementwiseKernel:
+    """Runs one shared body over isomorphic segments after selecting the active block's pointers and size."""
+
+    def __init__(
+        self,
+        select,
+        body,
+        segments,
+        in_types,
+        out_type,
+        vectorized,
+        threads=THREADS,
+        step_bytes=STEP_BYTES,
+    ):
+        self.select = select
+        self.body = body
+        self.segments = segments
+        self.in_types = in_types
+        self.out_type = out_type
+        self.vectorized = vectorized
+        self.threads = threads
+        self.step_bytes = step_bytes
+
+    @cute.kernel
+    def kernel(self, ins: list, outs: list):
+        THREAD_ID, _, _ = cute.arch.thread_idx()
+        BLOCK_ID, _, _ = cute.arch.block_idx()
+
+        widest = max(max(t.width for t in self.in_types), self.out_type.width)
+        THREADS = self.threads
+        V = max(self.step_bytes * 8 // widest, 1)
+        tile = THREADS * V
+        Index = Int64 if max(self.segments) >= 2**31 - tile else Int32
+
+        selected_ins, selected_out, n, local_block = self.select(ins, outs, BLOCK_ID, tile, Index)
+        n = Index(n)
+        local_block = Index(local_block)
+        tiles = n // tile
+
+        flat_ins = [
+            cute.make_tensor(cute.recast_ptr(p, dtype=dtype), cute.make_layout(n))
+            for p, dtype in zip(selected_ins, self.in_types)
+        ]
+        flat_out = cute.make_tensor(cute.recast_ptr(selected_out, dtype=self.out_type), cute.make_layout(n))
+
+        if local_block < tiles:
+            if cutlass.const_expr(self.vectorized):
+                q = local_block * THREADS + Index(THREAD_ID)
+                fins = [cute.make_rmem_tensor((V,), t.element_type) for t in flat_ins]
+
+                for k in cutlass.range_constexpr(len(self.in_types)):
+                    fins[k].store(vectors(flat_ins[k], V)[(None, q)].load())
+
+                fout = cute.make_rmem_tensor((V,), flat_out.element_type)
+
+                for v in cutlass.range_constexpr(V):
+                    self.body(fins, fout, v)
+
+                vectors(flat_out, V)[(None, q)].store(fout.load())
+            else:
+                base = local_block * tile + Index(THREAD_ID)
+
+                for v in cutlass.range_constexpr(V):
+                    j = base + v * THREADS
+                    self.body(flat_ins, flat_out, j)
+        else:
+            j = tiles * tile + Index(THREAD_ID)
+
+            while j < n:
+                self.body(flat_ins, flat_out, j)
+                j += THREADS
+
+    @cute.jit
+    def launch(self, ins: list, outs: list, blocks: Int32, stream: cuda.CUstream):
+        self.kernel(ins, outs).launch(grid=[blocks, 1, 1], block=[self.threads, 1, 1], stream=stream)
