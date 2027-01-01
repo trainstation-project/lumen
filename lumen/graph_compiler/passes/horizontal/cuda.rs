@@ -1,11 +1,31 @@
-use crate::graph::{Graph, Node};
+use crate::codegen::kinds::{gemm_dot, reduction_root};
+use crate::graph::{Graph, Node, Primitive};
 use crate::graph_compiler::device::Cuda;
 
-impl super::HorizontallyFuses for Cuda {
-    const GROUPING: super::Grouping = super::Grouping::Shape;
-    const BUFFERS: usize = 0;
+const HORIZONTAL_BUFFERS: usize = 64;
 
-    fn candidate(_: &Graph, _: &Node) -> bool {
-        false
+/// A lone non-elementwise op (fill, iota, etc.) runs as its own step.
+fn horizontal_candidate(_: &Graph, node: &Node) -> bool {
+    let Primitive::Fusion { name, body, .. } = &node.primitive else {
+        return false;
+    };
+
+    let alone = match body.nodes() {
+        [n] => !crate::graph_compiler::elementwise(&n.primitive),
+        _ => false,
+    };
+
+    name == crate::codegen::fusion::ELEMENTWISE
+        && !alone
+        && reduction_root(body).is_none()
+        && gemm_dot(body).is_none()
+}
+
+impl super::HorizontallyFuses for Cuda {
+    const GROUPING: super::Grouping = super::Grouping::Tiling;
+    const BUFFERS: usize = HORIZONTAL_BUFFERS;
+
+    fn candidate(graph: &Graph, node: &Node) -> bool {
+        horizontal_candidate(graph, node)
     }
 }

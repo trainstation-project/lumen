@@ -65,7 +65,7 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 34. `alone` - wrap leftover nodes that only a generated kernel can compute into one-node fusions; identity on CPU
     [cpu, cuda, mps, triton, tpu].
 35. `concats` - copy the concatenations fusion could not place in place; identity on CPU and CUDA [cpu, cuda, mps, triton, tpu].
-36. `horizontal_fusion` - merge independent small kernels of the same kind into one launch [triton, tpu with `fuse`; identity on CUDA].
+36. `horizontal_fusion` - merge independent small kernels of the same kind into one launch [cuda, triton, tpu with `fuse`].
 
 CPU uses the shared GPU pass container with `fuse` and linear reordering disabled; device hooks that require a
 kernel backend use identity rules on CPU. CUDA uses the same container and its CUDA-specific fusion target,
