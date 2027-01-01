@@ -11,7 +11,7 @@ use crate::codegen::kernel::Kernel;
 use crate::codegen::kinds::gemm_dot;
 use crate::codegen::store::triton::gather_index;
 use crate::graph::Graph;
-use crate::graph::{Primitive, TensorType};
+use crate::graph::{Primitive, TensorType, Var};
 use crate::graph_compiler::passes::horizontal::segments;
 use crate::plan::CudaStep;
 use crate::plan::StepBase;
@@ -35,6 +35,81 @@ pub(crate) struct Layouts {
     pub spans: Vec<usize>,
 }
 
+fn cuda_segments(body: &Graph) -> Vec<(usize, Vec<usize>)> {
+    let grouped = segments(body);
+
+    // A large single-segment grid already saturates the GPU and can keep shared loads together.
+    let mut out = Vec::new();
+    let mut producer: HashMap<Var, usize> = HashMap::new();
+
+    for (i, node) in body.nodes().iter().enumerate() {
+        producer.insert(node.output, i);
+    }
+
+    for (n, outs) in grouped {
+        if n == 0 {
+            continue;
+        }
+
+        if outs.len() == 1 || n >= 1 << 18 {
+            out.push((n, outs));
+            continue;
+        }
+
+        // Split independent outputs into separate segments so small horizontal fusions fill all SMs.
+        let mut input_sets: Vec<std::collections::BTreeSet<Var>> = Vec::with_capacity(outs.len());
+
+        for &k in &outs {
+            let mut ins = std::collections::BTreeSet::new();
+            let mut stack = vec![body.outputs()[k]];
+            let mut seen = std::collections::BTreeSet::new();
+
+            while let Some(v) = stack.pop() {
+                if !seen.insert(v) {
+                    continue;
+                }
+
+                match producer.get(&v) {
+                    Some(&p) => stack.extend(&body.nodes()[p].inputs),
+                    None => {
+                        ins.insert(v);
+                    }
+                }
+            }
+
+            input_sets.push(ins);
+        }
+
+        let mut clusters: Vec<(std::collections::BTreeSet<Var>, Vec<usize>)> = Vec::new();
+
+        for (k, ins) in outs.into_iter().zip(input_sets) {
+            let mut merged = vec![k];
+            let mut all_ins = ins;
+            let mut idx = 0;
+
+            while idx < clusters.len() {
+                let shares = !all_ins.is_disjoint(&clusters[idx].0);
+
+                if shares {
+                    let (other_ins, other_ks) = clusters.swap_remove(idx);
+                    all_ins.extend(other_ins);
+                    merged.extend(other_ks);
+                } else {
+                    idx += 1;
+                }
+            }
+
+            clusters.push((all_ins, merged));
+        }
+
+        for (_, ks) in clusters {
+            out.push((n, ks));
+        }
+    }
+
+    out
+}
+
 impl ElementwiseCodegen for Cuda {
     type Code = (String, String);
     type Schedule = Layouts;
@@ -49,8 +124,7 @@ impl ElementwiseCodegen for Cuda {
         emitter.strides = layouts.inputs.clone();
         emitter.indent = " ".repeat(8);
 
-        let segments: Vec<(usize, Vec<usize>)> =
-            segments(body).into_iter().filter(|(n, _)| *n > 0).collect();
+        let segments: Vec<(usize, Vec<usize>)> = cuda_segments(body);
 
         let mut code = String::new();
         let (mut fragments_in, mut fragments_out) = (String::new(), String::new());
@@ -199,6 +273,10 @@ pub(crate) fn blocks(n: usize, widest: usize, (threads, step_bytes): Shape) -> u
     n.div_ceil(threads * per_thread).max(1)
 }
 
+pub(crate) fn total_blocks(segments: &[usize], widest: usize, shape: Shape) -> usize {
+    segments.iter().map(|&n| blocks(n, widest, shape)).sum()
+}
+
 pub(crate) struct Elementwise;
 
 impl Kernel for Elementwise {
@@ -215,9 +293,17 @@ impl Kernel for Elementwise {
         let launch = crate::graph_compiler::python::cuda_launch;
 
         let outputs: Vec<&Tensor> = std::iter::once(out).chain(outs).collect();
-        let n = outputs.iter().map(|t| t.numel()).max().unwrap_or(0);
+        let seg_counts: Vec<usize> = match &step.primitive {
+            Primitive::Fusion { body, .. } if gemm_dot(body).is_none() => {
+                cuda_segments(body).into_iter().map(|(n, _)| n).collect()
+            }
+            _ => {
+                let n = outputs.iter().map(|t| t.numel()).max().unwrap_or(0);
+                if n > 0 { vec![n] } else { Vec::new() }
+            }
+        };
 
-        if n == 0 {
+        if seg_counts.is_empty() {
             return Ok(());
         }
 
@@ -235,7 +321,7 @@ impl Kernel for Elementwise {
 
         let code = crate::codegen::elementwise::cuda::generated(step, layouts)?;
         let (name, source) = code.as_ref();
-        launch(name, source, &tensors, outputs.len(), n)
+        launch(name, source, &tensors, outputs.len(), &seg_counts)
     }
 }
 

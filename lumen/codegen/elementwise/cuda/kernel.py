@@ -82,48 +82,50 @@ class ElementwiseKernel:
         V = max(self.step_bytes * 8 // widest, 1)
         tile = THREADS * V
 
+        first_block = 0
+
         for SEGMENT in cutlass.range_constexpr(len(self.segments)):
             n = self.segments[SEGMENT]
             Index = Int32 if n < 2**31 - tile else Int64
             tiles = n // tile
-            step = Index(NUM_BLOCKS)
+            seg_blocks = (n + tile - 1) // tile
 
-            t = Index(BLOCK_ID)
+            if BLOCK_ID >= first_block and BLOCK_ID < first_block + seg_blocks:
+                local_block = Index(BLOCK_ID - first_block)
 
-            while t < tiles:
-                if cutlass.const_expr(self.vectorized and self.contiguous[SEGMENT]):
-                    # The thread's vector: elements `q * V` to `q * V + V - 1`.
-                    q = t * THREADS + Index(THREAD_ID)
-                    fins = list(ins)
-                    fouts = list(outs)
+                if local_block < tiles:
+                    if cutlass.const_expr(self.vectorized and self.contiguous[SEGMENT]):
+                        # The thread's vector: elements `q * V` to `q * V + V - 1`.
+                        q = local_block * THREADS + Index(THREAD_ID)
+                        fins = list(ins)
+                        fouts = list(outs)
 
-                    for k in self.fragments_in[SEGMENT]:
-                        fins[k] = cute.make_rmem_tensor((V,), ins[k].element_type)
-                        fins[k].store(vectors(ins[k], V)[(None, q)].load())
+                        for k in self.fragments_in[SEGMENT]:
+                            fins[k] = cute.make_rmem_tensor((V,), ins[k].element_type)
+                            fins[k].store(vectors(ins[k], V)[(None, q)].load())
 
-                    for k in self.fragments_out[SEGMENT]:
-                        fouts[k] = cute.make_rmem_tensor((V,), outs[k].element_type)
+                        for k in self.fragments_out[SEGMENT]:
+                            fouts[k] = cute.make_rmem_tensor((V,), outs[k].element_type)
 
-                    for v in cutlass.range_constexpr(V):
-                        self.body(ins, outs, fins, fouts, q * V + v, v, SEGMENT)
+                        for v in cutlass.range_constexpr(V):
+                            self.body(ins, outs, fins, fouts, q * V + v, v, SEGMENT)
 
-                    for k in self.fragments_out[SEGMENT]:
-                        vectors(outs[k], V)[(None, q)].store(fouts[k].load())
-                else:
-                    base = t * tile + Index(THREAD_ID)
+                        for k in self.fragments_out[SEGMENT]:
+                            vectors(outs[k], V)[(None, q)].store(fouts[k].load())
+                    else:
+                        base = local_block * tile + Index(THREAD_ID)
 
-                    for v in cutlass.range_constexpr(V):
-                        j = base + v * THREADS
+                        for v in cutlass.range_constexpr(V):
+                            j = base + v * THREADS
+                            self.body(ins, outs, ins, outs, j, j, SEGMENT)
+                elif cutlass.const_expr(tiles * tile < n):
+                    j = Index(tiles * tile) + Index(THREAD_ID)
+
+                    while j < n:
                         self.body(ins, outs, ins, outs, j, j, SEGMENT)
+                        j += THREADS
 
-                t += step
-
-            if cutlass.const_expr(tiles * tile < n):
-                j = Index(tiles * tile) + Index(BLOCK_ID) * THREADS + Index(THREAD_ID)
-
-                while j < n:
-                    self.body(ins, outs, ins, outs, j, j, SEGMENT)
-                    j += step * THREADS
+            first_block += seg_blocks
 
     @cute.jit
     def launch(self, ins: list, outs: list, blocks: Int32, stream: cuda.CUstream):
