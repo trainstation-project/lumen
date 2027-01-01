@@ -19,7 +19,7 @@ and the autotuner (`lumen/autotune`) picks a config for each tuned kernel.
 ## Subfolders
 
 One folder per kernel family, each with a device subfolder per backend that has the family:
-`attention`, `dot_general` (GEMMs), `dynamic_slice`, `elementwise`, `factory`, `gather`, `layout`, `random`,
+`attention`, `dot_general` (GEMMs), `dynamic_slice`, `elementwise`, `factory`, `gather`, `horizontal`, `layout`, `random`,
 `reduction`, `row`, `scan`, `scatter_add`; and `fusion`, which nodes each backend's kernels fuse and how its fused bodies are named. Shared pieces live in `emitter` (per-backend statements computing a
 body's values at an index) and `store` (strided load/store addressing). `devices` is each backend's home: its codegen
 type, prelude and helpers, what it supports, and its `codegen` and `Device` impl, the dispatcher picking every step's

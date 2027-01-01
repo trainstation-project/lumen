@@ -204,6 +204,7 @@ pub struct Kernel {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Template {
     Elementwise,
+    Horizontal,
     Transpose {
         a: usize,
         b: usize,
@@ -229,6 +230,10 @@ impl Template {
                 "lumen.codegen.elementwise.triton.kernel",
                 "elementwise_kernel",
             ),
+            Template::Horizontal => (
+                "lumen.codegen.horizontal.triton.kernel",
+                "horizontal_kernel",
+            ),
             Template::Transpose { .. } => {
                 ("lumen.codegen.layout.triton.kernel", "transpose_kernel")
             }
@@ -249,7 +254,8 @@ impl Template {
 
     pub fn constexprs(self, n: usize, segments: &[usize]) -> Vec<(&'static str, Constexpr)> {
         match self {
-            Template::Elementwise => {
+            Template::Elementwise => vec![("N", Constexpr::Int(n))],
+            Template::Horizontal => {
                 let segments = match segments {
                     [] => vec![n],
                     segments => segments.to_vec(),
@@ -369,12 +375,22 @@ pub(crate) fn loop_kernel(step: &StepBase, deterministic: bool) -> Result<Option
 
             (r.name, r.source, r.lanes, r.splits)
         }
-        Primitive::Fusion { body, .. } => match reduction_root(body) {
+        Primitive::Fusion { name, body, .. } => match reduction_root(body) {
             Some(root) => {
                 let r = Triton::reduction(body, &by_value, root)
                     .map_err(|e| format!("{}: {e}", step.label))?;
 
                 (r.name, r.source, r.lanes, r.splits)
+            }
+            None if transpose_tiling(body).is_none()
+                && (name == crate::codegen::fusion::HORIZONTAL || segments(body).len() > 1) =>
+            {
+                (
+                    templated("horizontal", &body.to_string()),
+                    String::new(),
+                    1,
+                    1,
+                )
             }
             None => (
                 templated("elementwise", &body.to_string()),
@@ -426,13 +442,16 @@ pub(crate) fn loop_kernel(step: &StepBase, deterministic: bool) -> Result<Option
         {
             match transpose_tiling(body) {
                 Some(_) => segments(body),
-                None => independent_segments(
-                    body,
-                    2 * cuda_sm_count(0),
-                    crate::codegen::elementwise::triton::LOOP_CONFIGS
-                        [crate::codegen::elementwise::triton::UNTUNED_LOOP]
-                        .block_size,
-                ),
+                None if name == crate::codegen::fusion::HORIZONTAL || segments(body).len() > 1 => {
+                    independent_segments(
+                        body,
+                        2 * cuda_sm_count(0),
+                        crate::codegen::elementwise::triton::LOOP_CONFIGS
+                            [crate::codegen::elementwise::triton::UNTUNED_LOOP]
+                            .block_size,
+                    )
+                }
+                None => Vec::new(),
             }
         }
         _ => Vec::new(),
@@ -472,6 +491,11 @@ pub(crate) fn loop_kernel(step: &StepBase, deterministic: bool) -> Result<Option
                     a: tiling.a,
                     b: tiling.b,
                 }),
+                None if name == crate::codegen::fusion::HORIZONTAL
+                    || crate::graph_compiler::passes::horizontal::segments(body).len() > 1 =>
+                {
+                    Some(Template::Horizontal)
+                }
                 None => Some(Template::Elementwise),
             }
         }

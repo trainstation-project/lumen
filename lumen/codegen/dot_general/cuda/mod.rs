@@ -805,8 +805,7 @@ impl Kernel for Gemm {
             spans: tensors.iter().map(Tensor::numel).collect(),
         };
 
-        let code =
-            crate::codegen::elementwise::cuda::generated(step, layouts, out.device().index())?;
+        let code = crate::codegen::elementwise::cuda::generated(step, layouts)?;
 
         let output = Output::Epilogue {
             code: code.as_ref(),

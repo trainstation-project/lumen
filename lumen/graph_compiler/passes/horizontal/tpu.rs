@@ -29,4 +29,8 @@ impl super::HorizontallyFuses for Tpu {
     fn candidate(graph: &crate::graph::Graph, node: &crate::graph::Node) -> bool {
         horizontal_candidate(graph, node)
     }
+
+    fn kernel(_: &Graph, _: &[bool]) -> String {
+        crate::codegen::fusion::ELEMENTWISE.to_owned()
+    }
 }

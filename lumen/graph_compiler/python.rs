@@ -1569,7 +1569,8 @@ pub(crate) fn cuda_launch(
 
     #[cfg(lumen_cuda_linked)]
     {
-        use crate::codegen::elementwise::cuda::{Shape, UNTUNED, total_blocks};
+        use crate::codegen::elementwise::cuda::{Shape, UNTUNED};
+        use crate::codegen::horizontal::cuda::total_blocks;
         use crate::runtime::kernel::cuda::driver::{self, Class, Value};
 
         let Device::Cuda(device) = tensors[0].device() else {
