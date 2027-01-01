@@ -1,6 +1,8 @@
 mod cross_entropy;
+mod dot_row;
 
 pub(crate) use cross_entropy::*;
+pub(crate) use dot_row::*;
 
 use std::fmt::Write;
 use std::hash::{DefaultHasher, Hash, Hasher};

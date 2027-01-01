@@ -969,6 +969,137 @@ pub(crate) fn cuda_gemm(
     }
 
     #[cfg(not(lumen_cuda_linked))]
+    Err("dot_general: the CUDA GEMM runs only where lumen links CUDA".into())
+}
+
+#[cfg_attr(not(lumen_cuda_linked), allow(unused_variables))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cuda_dot_row(
+    name: &str,
+    source: &str,
+    a: &crate::Tensor,
+    b: &crate::Tensor,
+    d_dtype: DType,
+    inputs: &[crate::Tensor],
+    outputs: &[crate::Tensor],
+    row_width: usize,
+    config: &crate::codegen::dot_general::cuda::Config,
+) -> Result<(), String> {
+    current(a);
+    crate::profiler::launched::launched(name, || Some(source.to_string()));
+
+    #[cfg(lumen_cuda_linked)]
+    {
+        use crate::runtime::kernel::cuda::driver::{self, Class, Value};
+        use std::collections::HashMap;
+        use std::sync::{Mutex, PoisonError};
+
+        static TILE_M: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
+
+        let Device::Cuda(device) = a.device() else {
+            return Err(format!("{name}: a CUDA dot_row launched on a host tensor"));
+        };
+
+        let (m, k) = (a.shape()[0], a.shape()[1]);
+        let n = b.shape()[1];
+        let tile_m = config.tile_m;
+        let tile_n = config.tile_n;
+        let tile_k = config.tile_k;
+        let warps = config.warps;
+        let stages = config.stages;
+        let atom_m = (tile_m / 16).min(warps);
+        let atom_n = warps / atom_m;
+        let aligned_m = m % tile_m == 0;
+        let aligned_n = n % tile_n == 0;
+        let aligned_k = k % tile_k == 0;
+        let widths = [copy_bytes(a), copy_bytes(b)];
+        let dtypes = [a.dtype(), b.dtype(), d_dtype].map(dtype_name);
+        let layouts: Vec<(Vec<usize>, Vec<usize>)> = [a, b]
+            .iter()
+            .map(|t| (t.shape().to_vec(), t.strides().to_vec()))
+            .collect();
+
+        let (a_major, a_val) = gemm_tensor(a, false, ["m", "k"])?;
+        let (b_major, b_val) = gemm_tensor(b, true, ["k", "n"])?;
+        let extra: Vec<Value> = inputs.iter().chain(outputs).map(Value::of).collect();
+        let extra_aligned = extra
+            .iter()
+            .all(|v| matches!(v.class(), Class::Pointer(_, true)));
+
+        let key = format!(
+            "dot_row|{name}|cuda:{device}|{dtypes:?}|{a_major}{b_major}|{tile_m}x{tile_n}x{tile_k}|w{warps}s{stages}|{aligned_m}{aligned_n}{aligned_k}|{extra_aligned}|{layouts:?}|{widths:?}|{row_width}"
+        );
+
+        let kernel = driver::compiled(&key, || {
+            Python::attach(|py| {
+                let tile_cfg = ((tile_m, tile_n, tile_k), warps, stages, (atom_m, atom_n, 1));
+                let (function, warps, shared, plain, types, tm): (
+                    usize,
+                    u32,
+                    u32,
+                    bool,
+                    Vec<String>,
+                    usize,
+                ) = py
+                    .import("lumen.codegen.dot_general.cuda.dot_row")?
+                    .getattr("compile_dot_row")?
+                    .call1((
+                        name,
+                        source,
+                        dtypes,
+                        (aligned_m, aligned_n, aligned_k),
+                        layouts.clone(),
+                        widths,
+                        row_width,
+                        extra_aligned,
+                        tile_cfg,
+                    ))?
+                    .extract()?;
+
+                TILE_M
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get_or_insert_with(HashMap::new)
+                    .insert(function, tm);
+
+                Ok(driver::Compiled {
+                    function,
+                    warps,
+                    shared,
+                    plain,
+                    cluster: 1,
+                    types,
+                })
+            })
+            .map_err(|e: PyErr| e.to_string())
+        })?;
+
+        let tm = TILE_M
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|map| map.get(&kernel.function).copied())
+            .ok_or(format!("{name}: missing tile_m for compiled kernel"))?;
+
+        let address = |v: Value| match v {
+            Value::Struct(raw, _) => Value::Struct(raw, 8),
+            v => v,
+        };
+
+        let values: Vec<Value> = [a_val, b_val]
+            .into_iter()
+            .map(address)
+            .chain(extra)
+            .collect();
+
+        Cuda::launch(CudaLaunch {
+            kernel: &kernel,
+            grid: [m.div_ceil(tm), 1, 1],
+            values: &values,
+        })
+    }
+
+    #[cfg(not(lumen_cuda_linked))]
     Err("dot_general: CUDA kernels launch only where lumen links CUDA".into())
 }
 

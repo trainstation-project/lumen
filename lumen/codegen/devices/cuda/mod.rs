@@ -1,7 +1,7 @@
 use crate::autotune::Autotuner;
 use crate::codegen::attention::cuda::FlashAttention;
 use crate::codegen::devices::triton::bits;
-use crate::codegen::dot_general::cuda::{Gemm, LinearCrossEntropy, matmul};
+use crate::codegen::dot_general::cuda::{DotRow, Gemm, LinearCrossEntropy, matmul, row_dot};
 use crate::codegen::elementwise::cuda::{Elementwise, Layouts};
 use crate::codegen::elementwise::cuda::{extent, generated};
 use crate::codegen::kernel::Runner;
@@ -88,11 +88,18 @@ pub(crate) fn codegen(plan: CpuPlan, _: &Options) -> Result<CudaPlan, String> {
             continue;
         }
 
+        let dot_row =
+            matches!(&step.primitive, Primitive::Fusion { body, .. } if row_dot(body).is_some());
+
         let row = matches!(
             &step.primitive,
             Primitive::Fusion { body, .. }
                 if gemm_dot(body).is_none() && !row_reductions(body).is_empty()
         );
+
+        if dot_row {
+            continue;
+        }
 
         let (inputs, outputs_at) = (step.input_strides(), step.output_strides());
         let types = step.inputs.iter().chain(outputs).map(|(_, ty)| &ty.shape);
@@ -121,6 +128,7 @@ pub(crate) fn codegen(plan: CpuPlan, _: &Options) -> Result<CudaPlan, String> {
             Primitive::DotGeneral { .. } => Arc::new(Gemm),
             Primitive::LinearCrossEntropy => Arc::new(LinearCrossEntropy),
             Primitive::Fusion { name, .. } if name == FORWARD => Arc::new(FlashAttention),
+            Primitive::Fusion { body, .. } if row_dot(body).is_some() => Arc::new(DotRow),
             Primitive::Fusion { body, .. } if gemm_dot(body).is_some() => Arc::new(Gemm),
             Primitive::Fusion { body, .. } if !row_reductions(body).is_empty() => {
                 Arc::new(crate::codegen::row::cuda::Row)
