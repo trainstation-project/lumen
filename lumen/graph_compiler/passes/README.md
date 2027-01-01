@@ -49,7 +49,7 @@ its own pass list (`graph_compiler/pass_container/<device>.rs`); the passes are 
 22. `split_k` - split long-K, few-tile matmuls into partial products over K chunks on MPS and Triton; identity on
     CPU, CUDA and TPU.
 23. `canonicalize_dots` - transpose dot operands into the layout the matmul kernels read; identity on CPU and CUDA [cpu, cuda, mps, triton, tpu].
-24. `normalization_diamonds` (`FusedDiamonds`) - replace normalization rows with `row` fusions [tpu with `fuse`; identity on CUDA].
+24. `normalization_diamonds` (`Diamonds`) - replace normalization rows with `row` fusions [tpu with `fuse`; identity on CUDA].
 25. `dot_rows` - fuse a matmul into the `row` fusion that reads its whole rows [tpu with `fuse`].
 26. `gather_rows` - join a row gather (an embedding lookup) into a fitting TPU `row` fusion, which fetches the
     rows itself; keep the gathered value as an extra output when the residual reads it. Identity on CPU, CUDA,

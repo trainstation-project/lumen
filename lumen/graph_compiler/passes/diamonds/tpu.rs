@@ -1,7 +1,7 @@
 use crate::codegen::devices::tpu::Tpu;
 use crate::graph::{Graph, Node};
 use crate::graph_compiler::device::DeviceModule;
-use crate::graph_compiler::passes::CompilerPass;
+use crate::graph_compiler::passes::Module;
 
 impl super::NormalizationRows for Tpu {
     const PARTIALS: super::Partials = super::Partials {
@@ -15,6 +15,13 @@ impl super::NormalizationRows for Tpu {
     }
 
     fn apply(m: &mut DeviceModule<'_, Self>) -> Result<(), String> {
-        crate::graph_compiler::passes::fused_diamonds::FusedDiamonds::of::<Self>().apply(m)
+        let rows = super::diamonds(m.graph(), Self::fusible);
+        *m.graph_mut() = super::fused(
+            m.graph(),
+            &rows,
+            Self::fusible,
+            crate::codegen::row::tpu::fits,
+        );
+        Ok(())
     }
 }
