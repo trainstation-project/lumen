@@ -10,9 +10,12 @@ pub(crate) fn merge(graph: &Graph, config: &CompilerConfig) -> Graph {
     let accepts: fn(&Graph) -> bool = match config.linear_reordering {
         true => |body| crate::codegen::dot_general::mps::row_dot(body).is_some(),
         false => |body| {
-            crate::codegen::dot_general::mps::row_dot(body).is_some()
-                && crate::codegen::row::mps::row_shape(body).1
+            crate::codegen::dot_general::mps::row_dot(body).is_some_and(|dot| {
+                crate::codegen::row::mps::row_shape(body).1
                     <= crate::codegen::dot_general::mps::ROW_TILE
+                    || crate::codegen::dot_general::mps::cut(body, dot.output)
+                        == crate::codegen::dot_general::mps::Cut::Nothing
+            })
         },
     };
 
