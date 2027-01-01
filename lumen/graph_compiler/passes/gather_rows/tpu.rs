@@ -1,7 +1,7 @@
 use crate::DType;
 use crate::codegen::devices::tpu::Tpu;
 use crate::graph::{FUSION_SEPARATOR, Graph, Node, Primitive, Var, intern};
-use crate::graph_compiler::passes::gather_rows::GathersRows;
+use crate::graph_compiler::passes::IdentityPass;
 
 /// `(gather node, optional reshape, row operand slot)`.
 type Joined = (usize, Option<usize>, usize);
@@ -294,7 +294,7 @@ fn emit(out: &mut Graph, map: &mut [Var], graph: &Graph, i: usize, joined: Optio
     }
 }
 
-impl GathersRows for Tpu {
+impl IdentityPass<super::GatherRows> for Tpu {
     fn rewrite(graph: &mut Graph) {
         *graph = gather_rows(graph, crate::codegen::row::tpu::fits);
     }

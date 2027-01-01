@@ -1,7 +1,6 @@
 use super::names::ROW_PICKS;
-use crate::graph::Graph;
 use crate::graph_compiler::device::DeviceModule;
-use crate::graph_compiler::passes::{CompilerPass, Module};
+use crate::graph_compiler::passes::{CompilerPass, IdentityPass, Module};
 
 mod cpu;
 mod cuda;
@@ -10,13 +9,9 @@ mod mps;
 mod tpu;
 mod triton;
 
-pub(crate) trait PicksRows {
-    fn rewrite(graph: &mut Graph);
-}
-
 pub(crate) struct RowPicks;
 
-impl<D: PicksRows> CompilerPass<DeviceModule<'_, D>> for RowPicks {
+impl<D: IdentityPass<RowPicks>> CompilerPass<DeviceModule<'_, D>> for RowPicks {
     fn name(&self) -> &'static str {
         ROW_PICKS
     }

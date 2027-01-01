@@ -1,6 +1,4 @@
-use crate::graph::Graph;
 use crate::graph_compiler::device::Cpu;
+use crate::graph_compiler::passes::IdentityPass;
 
-impl super::PicksRows for Cpu {
-    fn rewrite(_: &mut Graph) {}
-}
+impl IdentityPass<super::RowPicks> for Cpu {}
