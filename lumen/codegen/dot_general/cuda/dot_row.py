@@ -62,6 +62,7 @@ class AmpereDotRowGemm(AmpereGemm):
         aligned_k,
         copy_bytes,
         a_dtype,
+        partial_tile=0,
     ):
         super().__init__(
             cutlass.Float32,
@@ -79,6 +80,7 @@ class AmpereDotRowGemm(AmpereGemm):
         self.atom_layout_mnk = atom_layout_mnk
         self.row_module = row_module
         self.row_width = row_width
+        self.partial_tile = partial_tile
 
     def _setup_attributes(self):
         self._setup_tiled_mma()
@@ -105,7 +107,7 @@ class AmpereDotRowGemm(AmpereGemm):
         b_smem_layout: cute.ComposedLayout,
     ):
         tidx, _, _ = cute.arch.thread_idx()
-        pid_m, _, _ = cute.arch.block_idx()
+        pid_m, pid_n, _ = cute.arch.block_idx()
         warp_idx = cute.arch.warp_idx()
         lane = cute.arch.lane_idx()
 
@@ -121,19 +123,26 @@ class AmpereDotRowGemm(AmpereGemm):
         ins, outs = flat[:row_inputs], flat[row_inputs:]
 
         shape_m = cute.size(mA_mkl, mode=[0])
+        shape_n = cute.size(mB_nkl, mode=[0])
         tile_m, tile_n, _ = self.cta_tile_shape_mnk
         atom_m, atom_n, _ = self.atom_layout_mnk
         warp_n = warp_idx // atom_m
+        partial_tile = const_expr(self.partial_tile)
+        num_groups = const_expr(tile_n // partial_tile) if const_expr(partial_tile > 0) else 1
 
         smem = cutlass.utils.SmemAllocator()
         storage = smem.allocate(self.shared_storage)
         sA = storage.sA.get_tensor(a_smem_layout.outer, swizzle=a_smem_layout.inner)
         sB = storage.sB.get_tensor(b_smem_layout.outer, swizzle=b_smem_layout.inner)
-        sRed = (
-            storage.sRed.get_tensor(cute.make_layout((tile_m, atom_n), stride=(atom_n, 1)))
-            if const_expr(atom_n > 1)
-            else None
-        )
+        if const_expr(atom_n > 1):
+            if const_expr(partial_tile > 0):
+                sRed = storage.sRed.get_tensor(
+                    cute.make_layout((tile_m, num_groups, atom_n), stride=(num_groups * atom_n, atom_n, 1))
+                )
+            else:
+                sRed = storage.sRed.get_tensor(cute.make_layout((tile_m, atom_n), stride=(atom_n, 1)))
+        else:
+            sRed = None
 
         thr_mma = tiled_mma.get_slice(tidx)
         acc = cute.make_rmem_tensor(thr_mma.partition_shape_C((tile_m, tile_n)), self.accum_dtype)
@@ -147,9 +156,7 @@ class AmpereDotRowGemm(AmpereGemm):
             cute.make_tiled_copy_B, tiled_mma, sB, tCrB, self.b_layout.is_n_major_b(), tidx
         )
         copy_A = self.gmem_load_copy_fn(tiled_copy_A, mA_mkl[None, None, 0], sA, pid_m, tile_m, self.aligned_m, tidx)
-        copy_B = self.gmem_load_copy_fn(
-            tiled_copy_B, mB_nkl[None, None, 0], sB, Int32(0), tile_n, self.aligned_n, tidx
-        )
+        copy_B = self.gmem_load_copy_fn(tiled_copy_B, mB_nkl[None, None, 0], sB, pid_n, tile_n, self.aligned_n, tidx)
 
         k_tile_cnt = cute.ceil_div(cute.size(mA_mkl, mode=[1]), self.cta_tile_shape_mnk[2])
         acc.fill(0.0)
@@ -158,9 +165,44 @@ class AmpereDotRowGemm(AmpereGemm):
         cD = thr_mma.partition_C(cute.make_identity_tensor((tile_m, tile_n)))
         mma_m = const_expr(cute.size(acc, mode=[1]))
         mma_n = const_expr(cute.size(acc, mode=[2]))
-        row_body(
-            ins, outs, acc, cD, sRed, pid_m * tile_m, shape_m, lane, warp_n, row_width, tile_n, mma_m, mma_n, atom_n
-        )
+        if const_expr(partial_tile > 0):
+            row_body(
+                ins,
+                outs,
+                acc,
+                cD,
+                sRed,
+                pid_m * tile_m,
+                pid_n * tile_n,
+                shape_m,
+                shape_n,
+                lane,
+                warp_n,
+                row_width,
+                tile_n,
+                mma_m,
+                mma_n,
+                atom_n,
+                partial_tile,
+                num_groups,
+            )
+        else:
+            row_body(
+                ins,
+                outs,
+                acc,
+                cD,
+                sRed,
+                pid_m * tile_m,
+                shape_m,
+                lane,
+                warp_n,
+                row_width,
+                tile_n,
+                mma_m,
+                mma_n,
+                atom_n,
+            )
 
     @cute.jit
     def __call__(self, mA: cute.Tensor, mB: cute.Tensor, ins: list, outs: list, stream: cuda.CUstream):
@@ -176,6 +218,8 @@ class AmpereDotRowGemm(AmpereGemm):
 
         tile_m, tile_n, _ = self.cta_tile_shape_mnk
         atom_m, atom_n, _ = self.atom_layout_mnk
+        partial_tile = const_expr(self.partial_tile)
+        num_groups = const_expr(tile_n // partial_tile) if const_expr(partial_tile > 0) else 1
         tiled_copy_A = self._make_gmem_tiled_copy_AB(self.a_dtype, self.a_layout, tile_m, self.a_copy_bytes * 8)
         tiled_copy_B = self._make_gmem_tiled_copy_AB(self.b_dtype, self.b_layout, tile_n, self.b_copy_bytes * 8)
 
@@ -189,7 +233,7 @@ class AmpereDotRowGemm(AmpereGemm):
                 sB: cute.struct.Align[
                     cute.struct.MemRange[self.b_dtype, cute.cosize(self.b_smem_layout_staged)], self.buffer_align_bytes
                 ]
-                sRed: cute.struct.Align[cute.struct.MemRange[cutlass.Float32, tile_m * atom_n], 16]
+                sRed: cute.struct.Align[cute.struct.MemRange[cutlass.Float32, tile_m * num_groups * atom_n], 16]
 
         else:
 
@@ -204,7 +248,8 @@ class AmpereDotRowGemm(AmpereGemm):
 
         self.shared_storage = SharedStorage
         self.shared_bytes = SharedStorage.size_in_bytes()
-        blocks = cute.ceil_div(cute.size(mA, mode=[0]), tile_m)
+        blocks_m = cute.ceil_div(cute.size(mA, mode=[0]), tile_m)
+        blocks_n = cute.ceil_div(cute.size(mB, mode=[0]), tile_n) if const_expr(partial_tile > 0) else 1
 
         self.kernel(
             self.tiled_mma,
@@ -216,7 +261,7 @@ class AmpereDotRowGemm(AmpereGemm):
             tiled_copy_B,
             self.a_smem_layout_staged,
             self.b_smem_layout_staged,
-        ).launch(grid=[blocks, 1, 1], block=[self.NUM_THREADS, 1, 1], smem=self.shared_bytes, stream=stream)
+        ).launch(grid=[blocks_m, blocks_n, 1], block=[self.NUM_THREADS, 1, 1], smem=self.shared_bytes, stream=stream)
 
 
 def compile_dot_row(
@@ -229,6 +274,7 @@ def compile_dot_row(
     row_width,
     extra_aligned=False,
     tile_cfg=None,
+    partial_tile=0,
 ):
     a_dtype, b_dtype, d_dtype = dtypes
     aligned_m, aligned_n, aligned_k = aligned
@@ -248,6 +294,7 @@ def compile_dot_row(
         aligned_k,
         copy_bytes,
         ab,
+        partial_tile=partial_tile,
     )
 
     tensors = [
