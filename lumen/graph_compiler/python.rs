@@ -984,6 +984,7 @@ pub(crate) fn cuda_dot_row(
     outputs: &[crate::Tensor],
     row_width: usize,
     config: &crate::codegen::dot_general::cuda::Config,
+    partial_tile: usize,
 ) -> Result<(), String> {
     current(a);
     crate::profiler::launched::launched(name, || Some(source.to_string()));
@@ -1027,7 +1028,7 @@ pub(crate) fn cuda_dot_row(
             .all(|v| matches!(v.class(), Class::Pointer(_, true)));
 
         let key = format!(
-            "dot_row|{name}|cuda:{device}|{dtypes:?}|{a_major}{b_major}|{tile_m}x{tile_n}x{tile_k}|w{warps}s{stages}|{aligned_m}{aligned_n}{aligned_k}|{extra_aligned}|{layouts:?}|{widths:?}|{row_width}"
+            "dot_row|{name}|cuda:{device}|{dtypes:?}|{a_major}{b_major}|{tile_m}x{tile_n}x{tile_k}|w{warps}s{stages}|pt{partial_tile}|{aligned_m}{aligned_n}{aligned_k}|{extra_aligned}|{layouts:?}|{widths:?}|{row_width}"
         );
 
         let kernel = driver::compiled(&key, || {
@@ -1053,6 +1054,7 @@ pub(crate) fn cuda_dot_row(
                         row_width,
                         extra_aligned,
                         tile_cfg,
+                        partial_tile,
                     ))?
                     .extract()?;
 
@@ -1092,9 +1094,14 @@ pub(crate) fn cuda_dot_row(
             .chain(extra)
             .collect();
 
+        let grid_y = match partial_tile > 0 {
+            true => n.div_ceil(tile_n),
+            false => 1,
+        };
+
         Cuda::launch(CudaLaunch {
             kernel: &kernel,
-            grid: [m.div_ceil(tm), 1, 1],
+            grid: [m.div_ceil(tm), grid_y, 1],
             values: &values,
         })
     }

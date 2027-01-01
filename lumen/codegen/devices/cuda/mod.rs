@@ -149,6 +149,7 @@ fn scratch_bytes(
         Primitive::LinearCrossEntropy => {
             crate::codegen::dot_general::cuda::linear_cross_entropy_scratch(inputs[0], inputs[1])
         }
+        Primitive::Fusion { body, .. } => crate::codegen::dot_general::cuda::dot_row_scratch(body),
         _ => 0,
     }
 }
