@@ -82,7 +82,7 @@ On TPU, `fuse` disables multi-op and specialized fusion. TPU also uses the share
 - `names.rs` - constants for pass names, used by each pass and the pass-list tests.
 - `gather_rows/`, `row_picks/` - TPU row rewrites and device implementations, including identities.
 - `canonicalize_dots/`, `split_k/`, `dot_rows/`, `fuse_dots/` - device-specific dot passes, each with its own shared rewrite and backend implementations.
-- `fold_dot_reshapes.rs`, `dot_strength.rs` - shared dot passes with no device-specific logic.
+- `fold_dot_reshapes.rs`, `dot_strength.rs`, `merge_dots_forward.rs`, `merge_dots_backward.rs` - shared dot passes with no device-specific logic.
 - Folders with each device's answers beside the pass: `alone/`, `attention/`, `diamonds/`, `fusion/`, `gather_rows/`,
-  `horizontal/`, `layout_assignment/`, `place_concats/`, `place_views/`, `row_picks/`, `unsupported/` (each with a README); `neural_engine/`,
-  `merge_dots/` and `updates/` group their files.
+  `horizontal/`, `layout_assignment/`, `place_concats/`, `place_views/`, `row_picks/`, `unsupported/` (each with a README); `neural_engine/`
+  and `updates/` group their files.
