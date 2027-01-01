@@ -169,6 +169,55 @@ impl GemmCodegen for Cuda {
                 emitter.strides = layouts.inputs.clone();
                 emitter.indent = " ".repeat(8);
                 emitter.values.insert((dot.output, "j".into()), "a".into());
+                let partial = !cols.is_multiple_of(lanes);
+                let mut bias_read: Vec<usize> = Vec::new();
+
+                if !partial {
+                    let is_row_bias = |v: Var| {
+                        let readers: Vec<&Node> = body
+                            .nodes()
+                            .iter()
+                            .filter(|n| n.inputs.contains(&v))
+                            .collect();
+
+                        !readers.is_empty()
+                            && readers.iter().all(|n| match &n.primitive {
+                                Primitive::BroadcastInDim {
+                                    broadcast_dimensions,
+                                    ..
+                                } => {
+                                    let out_rank = body.type_of(n.output).shape.len();
+                                    broadcast_dimensions.as_slice() == [out_rank - 1]
+                                        && body.type_of(n.output).shape.last() == Some(&cols)
+                                }
+                                _ => false,
+                            })
+                    };
+
+                    for (k, &v) in body.inputs().iter().enumerate() {
+                        let ty = body.type_of(v);
+
+                        if !by_value[k]
+                            && ty.shape == [cols]
+                            && layouts.inputs[k] == [1]
+                            && ty.dtype.size_of() == product.dtype.size_of()
+                            && is_row_bias(v)
+                        {
+                            let expr = match ty.dtype {
+                                DType::Bool => format!("fin{k}[vb] != 0"),
+                                DType::U8 | DType::U16 | DType::U32 | DType::U64 => format!(
+                                    "fin{k}[vb].bitcast({})",
+                                    cute_type(ty.dtype).expect("a CuTe dtype")
+                                ),
+                                _ => format!("fin{k}[vb]"),
+                            };
+
+                            emitter.fixed.insert(v, expr);
+                            bias_read.push(k);
+                        }
+                    }
+                }
+
                 let mut stores = String::new();
                 let mut written = Vec::new();
 
@@ -217,13 +266,13 @@ impl GemmCodegen for Cuda {
 
                 // A row of the product not whole vectors: its rows don't start on a vector, so nothing moves by vectors,
                 // and the last vector's lanes past the row are skipped.
-                let partial = !cols.is_multiple_of(lanes);
-
                 let moved = match partial {
                     true => "cutlass.const_expr(False)",
                     false => "cutlass.const_expr(aligned)",
                 };
 
+                let lane = format!("{}{stores}", emitter.lines);
+                bias_read.retain(|&k| lane.contains(&format!("fin{k}[vb]")));
                 let read: Vec<usize> = emitter.fragments.iter().copied().collect();
                 writeln!(code, "    j0 = ({} * {rows} + m) * {cols} + n", at("l")).unwrap();
                 writeln!(code, "    if {moved}:").unwrap();
@@ -232,6 +281,14 @@ impl GemmCodegen for Cuda {
                     writeln!(
                         code,
                         "        fin{k} = cute.make_rmem_tensor((VECTOR,), in{k}.element_type)\n        fin{k}.store(vectors(in{k}, VECTOR)[(None, j0 // VECTOR)].load())"
+                    )
+                    .unwrap();
+                }
+
+                for &k in &bias_read {
+                    writeln!(
+                        code,
+                        "        fin{k} = cute.make_rmem_tensor((VECTOR,), in{k}.element_type)\n        fin{k}.store(vectors(in{k}, VECTOR)[(None, n // VECTOR)].load())"
                     )
                     .unwrap();
                 }
@@ -250,11 +307,13 @@ impl GemmCodegen for Cuda {
                     writeln!(code, "        fin{k} = in{k}").unwrap();
                 }
 
+                for &k in &bias_read {
+                    writeln!(code, "        fin{k} = in{k}").unwrap();
+                }
+
                 for &k in &written {
                     writeln!(code, "        fout{k} = out{k}").unwrap();
                 }
-
-                let lane = format!("{}{stores}", emitter.lines);
 
                 let lane = match partial {
                     true => {
@@ -264,9 +323,16 @@ impl GemmCodegen for Cuda {
                     false => lane,
                 };
 
+                let vb = match bias_read.is_empty() {
+                    true => "",
+                    false => "\n        vb = lane if {moved} else n + lane",
+                };
+
+                let vb_line = vb.replace("{moved}", moved);
+
                 write!(
                     code,
-                    "        pass\n\n    for lane in cutlass.range_constexpr(VECTOR):\n        j = j0 + lane\n        v = lane if {moved} else j\n        a = acc[lane]\n{lane}\n    if {moved}:\n"
+                    "        pass\n\n    for lane in cutlass.range_constexpr(VECTOR):\n        j = j0 + lane\n        v = lane if {moved} else j{vb_line}\n        a = acc[lane]\n{lane}\n    if {moved}:\n"
                 )
                 .unwrap();
 
