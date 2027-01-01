@@ -595,7 +595,7 @@ pub(crate) trait HorizontallyFuses {
     const SCALARS: bool = false;
     fn candidate(graph: &crate::graph::Graph, node: &crate::graph::Node) -> bool;
     fn kernel(_body: &Graph, _by_value: &[bool]) -> String {
-        crate::codegen::fusion::ELEMENTWISE.to_owned()
+        crate::codegen::fusion::HORIZONTAL.to_owned()
     }
 }
 

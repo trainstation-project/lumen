@@ -1,7 +1,5 @@
+use indoc::formatdoc;
 use std::collections::HashMap;
-use std::fmt::Write;
-
-use indoc::{formatdoc, writedoc};
 
 use super::ElementwiseCodegen;
 use crate::codegen::devices::mps::*;
@@ -37,24 +35,24 @@ impl ElementwiseCodegen for Mps {
         } = *tuning;
 
         let segments = segments(body);
-        let mut results = vec![String::new(); body.outputs().len()];
-        let mut lines = Vec::new();
 
-        // Each segment's statements live in their own body, so each gets a fresh emitter.
-        for (_, outputs) in &segments {
-            let mut emitter = Emitter::new(body, by_value);
-
-            for &k in outputs {
-                results[k] = emitter.value(body.outputs()[k], "j".into());
-            }
-
-            lines.push(emitter.lines);
+        if segments.len() > 1 {
+            return crate::codegen::horizontal::mps::horizontal(
+                body, by_value, views, tuning, &segments,
+            );
         }
+
+        let mut emitter = Emitter::new(body, by_value);
+
+        let results: Vec<String> = body
+            .outputs()
+            .iter()
+            .map(|&v| emitter.value(v, "j".into()))
+            .collect();
 
         let out_type = metal_type(body.type_of(body.outputs()[0]).dtype);
         let (params, args) = io_params(body, by_value, out_type, &[]);
         let (stores, writes) = written(body, views, &results[0], &results[1..]);
-        let writes: Vec<&str> = writes.lines().collect();
 
         let scalar = |k: usize| by_value.get(k) == Some(&true);
         let input = |k: usize| metal_type(body.type_of(body.inputs()[k]).dtype);
@@ -82,87 +80,35 @@ impl ElementwiseCodegen for Mps {
             .collect::<Vec<_>>()
             .join(", ");
 
-        let mut functors = String::new();
+        let head = format!("elementwise<ELEMENTS_PER_THREAD, {contiguous}>(");
+        let call_args = format!("NAME_body{{{init}}}, n, THREAD_ID, NUM_THREADS);");
 
-        for (s, (_, outputs)) in segments.iter().enumerate() {
-            let stored: Vec<&str> = outputs.iter().map(|&k| writes[k]).collect();
+        let width =
+            4 + head.len() + call_args.len() + "fusion_0123456789abcdef".len() - "NAME".len();
 
-            writedoc!(
-                functors,
-                "
-                struct NAME_body{s} {{
-                {fields}
-                    void operator()(uint j) const {{
-                {}{}
-                    }}
-                }};
-
-                ",
-                lines[s],
-                stored.join("\n"),
-            )
-            .unwrap();
-        }
-
-        let call = |s: usize, n: &str, thread_id: &str, threads: &str, indent: usize| {
-            let head = format!("elementwise<ELEMENTS_PER_THREAD, {contiguous}>(");
-            let args = format!("NAME_body{s}{{{init}}}, {n}, {thread_id}, {threads});");
-
-            let width =
-                indent + head.len() + args.len() + "fusion_0123456789abcdef".len() - "NAME".len();
-
-            match width <= 119 {
-                true => format!("{head}{args}"),
-                false => format!("{head}\n{args}"),
-            }
-        };
-
-        let code = match segments.as_slice() {
-            [_] => call(0, "n", "THREAD_ID", "NUM_THREADS", 4),
-            _ => {
-                let mut code = String::new();
-                let mut start = 0;
-
-                for (s, (numel, _)) in segments.iter().enumerate() {
-                    let threads = numel.div_ceil(per_thread);
-                    let end = start + threads;
-
-                    let branch = match s {
-                        0 => format!("if (THREAD_ID < {end}u)"),
-                        s if s == segments.len() - 1 => " else".to_string(),
-                        _ => format!(" else if (THREAD_ID < {end}u)"),
-                    };
-
-                    let thread_id = match start {
-                        0 => "THREAD_ID".to_string(),
-                        start => format!("THREAD_ID - {start}u"),
-                    };
-
-                    let call = call(
-                        s,
-                        &format!("{numel}u"),
-                        &thread_id,
-                        &format!("{threads}u"),
-                        8,
-                    );
-
-                    write!(code, "{branch} {{\n{call}\n}}").unwrap();
-                    start = end;
-                }
-
-                code
-            }
+        let code = match width <= 119 {
+            true => format!("{head}{call_args}"),
+            false => format!("{head}\n{call_args}"),
         };
 
         Ok(named(formatdoc!(
             "
             {stores}
-            {functors}[[max_total_threads_per_threadgroup({group})]]
+            struct NAME_body {{
+            {fields}
+                void operator()(uint j) const {{
+            {}{}
+                }}
+            }};
+
+            [[max_total_threads_per_threadgroup({group})]]
             kernel void NAME({params}ELEMENTWISE_ARGS({args})) {{
                 constexpr uint ELEMENTS_PER_THREAD = {per_thread}u;
                 {code}
             }}
-            "
+            ",
+            emitter.lines,
+            writes.trim_end(),
         )))
     }
 }

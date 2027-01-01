@@ -4,6 +4,8 @@ use crate::codegen::devices::triton::bits;
 use crate::codegen::dot_general::cuda::{DotRow, Gemm, LinearCrossEntropy, matmul, row_dot};
 use crate::codegen::elementwise::cuda::{Elementwise, Layouts};
 use crate::codegen::elementwise::cuda::{extent, generated};
+use crate::codegen::fusion::HORIZONTAL;
+use crate::codegen::horizontal::cuda::Horizontal;
 use crate::codegen::kernel::Runner;
 use crate::codegen::kinds::{gemm_dot, row_reductions};
 use crate::graph::Primitive;
@@ -115,9 +117,19 @@ pub(crate) fn codegen(plan: CpuPlan, _: &Options, device: usize) -> Result<CudaP
             spans,
         };
 
-        match row {
-            true => crate::codegen::row::cuda::generated(step, layouts)?,
-            false => generated(step, layouts, device)?,
+        let horizontal = matches!(
+            &step.primitive,
+            Primitive::Fusion { name, body, .. }
+                if gemm_dot(body).is_none()
+                    && row_reductions(body).is_empty()
+                    && (name == HORIZONTAL
+                        || crate::graph_compiler::passes::horizontal::segments(body).len() > 1)
+        );
+
+        match (row, horizontal) {
+            (true, _) => crate::codegen::row::cuda::generated(step, layouts)?,
+            (false, true) => crate::codegen::horizontal::cuda::generated(step, layouts, device)?,
+            (false, false) => generated(step, layouts)?,
         };
     }
 
@@ -132,6 +144,14 @@ pub(crate) fn codegen(plan: CpuPlan, _: &Options, device: usize) -> Result<CudaP
             Primitive::Fusion { body, .. } if gemm_dot(body).is_some() => Arc::new(Gemm),
             Primitive::Fusion { body, .. } if !row_reductions(body).is_empty() => {
                 Arc::new(crate::codegen::row::cuda::Row)
+            }
+            Primitive::Fusion { name, body, .. }
+                if gemm_dot(body).is_none()
+                    && row_reductions(body).is_empty()
+                    && (name == HORIZONTAL
+                        || crate::graph_compiler::passes::horizontal::segments(body).len() > 1) =>
+            {
+                Arc::new(Horizontal)
             }
             _ => Arc::new(Elementwise),
         };

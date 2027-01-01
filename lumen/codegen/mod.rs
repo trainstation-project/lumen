@@ -7,6 +7,7 @@ pub(crate) mod emitter;
 pub(crate) mod factory;
 pub(crate) mod fusion;
 pub(crate) mod gather;
+pub(crate) mod horizontal;
 pub(crate) mod kernel;
 pub(crate) mod kinds;
 #[cfg_attr(not(lumen_tpu_linked), allow(dead_code))]
