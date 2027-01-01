@@ -329,16 +329,30 @@ class AmpereGemm:
         )
         epi_tile_num = cute.size(epi_tile_shape)
 
-        for epi_idx in cutlass.range_constexpr(epi_tile_num):
-            epi_coord = epi_tile_layout.get_hier_coord(epi_idx)  # (epi_m, epi_n)
-            tRS_rD.store(tRS_rAcc[None, None, None, epi_coord].load().to(self.d_dtype))
-            epi_buffer = epi_idx % self.epi_stage
+        if const_expr(self.epi_stage >= epi_tile_num):
+            # All subtiles fit in distinct sD buffers at once, so only 3 barriers are needed total.
+            self.epilogue_barrier.arrive_and_wait()
+            for epi_idx in cutlass.range_constexpr(epi_tile_num):
+                epi_coord = epi_tile_layout.get_hier_coord(epi_idx)
+                tRS_rD.store(tRS_rAcc[None, None, None, epi_coord].load().to(self.d_dtype))
+                cute.autovec_copy(tRS_rD, tCsD[None, None, None, epi_idx])
+            self.epilogue_barrier.arrive_and_wait()
+            for epi_idx in cutlass.range_constexpr(epi_tile_num):
+                copy_D(epi_idx, epi_tile_layout.get_hier_coord(epi_idx))
+        else:
+            for epi_idx in cutlass.range_constexpr(epi_tile_num):
+                epi_coord = epi_tile_layout.get_hier_coord(epi_idx)  # (epi_m, epi_n)
+                tRS_rD.store(tRS_rAcc[None, None, None, epi_coord].load().to(self.d_dtype))
+                epi_buffer = epi_idx % self.epi_stage
 
-            # The buffer's previous subtile has left smem before it is overwritten.
-            self.epilogue_barrier.arrive_and_wait()
-            cute.autovec_copy(tRS_rD, tCsD[None, None, None, epi_buffer])
-            self.epilogue_barrier.arrive_and_wait()
-            copy_D(epi_buffer, epi_coord)
+                # The buffer's previous subtile has left smem before it is overwritten.
+                self.epilogue_barrier.arrive_and_wait()
+                cute.autovec_copy(tRS_rD, tCsD[None, None, None, epi_buffer])
+                self.epilogue_barrier.arrive_and_wait()
+                copy_D(epi_buffer, epi_coord)
+
+        # Ensure all threads finish reading sD before a subsequent tile reuses the buffer for sA/sB.
+        self.epilogue_barrier.arrive_and_wait()
 
     @cute.jit
     def gmem_load_copy_fn(
@@ -556,20 +570,17 @@ class AmpereGemm:
         ab_stage: int | None = None,
     ) -> tuple[int, int]:
         epi_tiles = (cta_tile_shape_mnk[0] * cta_tile_shape_mnk[1]) // cute.size(cute.shape(epi_tile))
-        epi_stage = min(epi_tiles, 4 if epi_tile[1] <= 16 else 2)
         epi_bytes_per_stage = cute.size(cute.shape(epi_tile)) * d_dtype.width // 8
-        epi_bytes = epi_bytes_per_stage * epi_stage
 
         a_shape = cute.slice_(cta_tile_shape_mnk, (None, 0, None))
         b_shape = cute.slice_(cta_tile_shape_mnk, (0, None, None))
         ab_bytes_per_stage = cute.size(a_shape) * a_dtype.width // 8 + cute.size(b_shape) * b_dtype.width // 8
         mbar_helpers_bytes = 1024
 
-        remaining_bytes = smem_capacity // occupancy - mbar_helpers_bytes - epi_bytes
-        ab_stage = remaining_bytes // ab_bytes_per_stage if ab_stage is None else ab_stage
-
-        leftover = remaining_bytes - ab_bytes_per_stage * ab_stage
-        epi_stage += min(leftover // epi_bytes_per_stage, epi_tiles - epi_stage)
+        # sD shares memory with sA/sB because the epilogue runs after the mainloop finishes.
+        budget = smem_capacity // occupancy - mbar_helpers_bytes
+        ab_stage = budget // ab_bytes_per_stage if ab_stage is None else ab_stage
+        epi_stage = min(epi_tiles, max(1, budget // epi_bytes_per_stage))
         return ab_stage, epi_stage
 
     def _make_smem_layout(
@@ -673,10 +684,20 @@ class AmpereGemm:
 
         smem = cutlass.utils.SmemAllocator()
         storage = smem.allocate(self.shared_storage)
+        smem_base = storage.smem.data_ptr()
 
-        sA = storage.sA.get_tensor(a_smem_layout.outer, swizzle=a_smem_layout.inner)
-        sB = storage.sB.get_tensor(b_smem_layout.outer, swizzle=b_smem_layout.inner)
-        sD = storage.sD.get_tensor(epi_smem_layout.outer, swizzle=epi_smem_layout.inner)
+        sA = cute.make_tensor(
+            cute.recast_ptr(smem_base, dtype=self.a_dtype),
+            cute.make_composed_layout(a_smem_layout.inner, 0, a_smem_layout.outer),
+        )
+        sB = cute.make_tensor(
+            cute.recast_ptr(smem_base + self.b_smem_offset, dtype=self.b_dtype),
+            cute.make_composed_layout(b_smem_layout.inner, 0, b_smem_layout.outer),
+        )
+        sD = cute.make_tensor(
+            cute.recast_ptr(smem_base, dtype=self.d_dtype),
+            cute.make_composed_layout(epi_smem_layout.inner, 0, epi_smem_layout.outer),
+        )
 
         thr_mma = tiled_mma.get_slice(tidx)
 
@@ -783,20 +804,16 @@ class AmpereGemm:
 
         grid = TileScheduler.get_grid_shape(self._scheduler_params(mA, mB), Int32(0))
 
+        a_bytes = cute.cosize(self.a_smem_layout_staged) * self.a_dtype.width // 8
+        b_bytes = cute.cosize(self.b_smem_layout_staged) * self.b_dtype.width // 8
+        d_bytes = cute.cosize(self.epi_smem_layout_staged) * self.d_dtype.width // 8
+        self.b_smem_offset = (a_bytes + self.buffer_align_bytes - 1) & ~(self.buffer_align_bytes - 1)
+        smem_bytes = max(self.b_smem_offset + b_bytes, d_bytes)
+
         @cute.struct
         class SharedStorage:
-            sD: cute.struct.Align[
-                cute.struct.MemRange[self.d_dtype, cute.cosize(self.epi_smem_layout_staged)],
-                self.buffer_align_bytes,
-            ]
-
-            sA: cute.struct.Align[
-                cute.struct.MemRange[self.a_dtype, cute.cosize(self.a_smem_layout_staged)],
-                self.buffer_align_bytes,
-            ]
-
-            sB: cute.struct.Align[
-                cute.struct.MemRange[self.b_dtype, cute.cosize(self.b_smem_layout_staged)],
+            smem: cute.struct.Align[
+                cute.struct.MemRange[cutlass.Uint8, smem_bytes],
                 self.buffer_align_bytes,
             ]
 
