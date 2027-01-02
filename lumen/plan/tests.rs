@@ -844,6 +844,72 @@ fn in_place_concatenates_are_written_by_their_operands_steps() {
 }
 
 #[test]
+fn in_place_concatenate_looks_through_reshapes() {
+    let mut g = Graph::new();
+    let x = g.input(ty(DType::F32, &[2, 3]));
+    let a = g.apply(Exp, &[x]).unwrap();
+    let b = g.apply(Neg, &[x]).unwrap();
+    let ra = g.apply(Reshape { new_sizes: vec![6] }, &[a]).unwrap();
+    let rb = g.apply(Reshape { new_sizes: vec![6] }, &[b]).unwrap();
+    let c = g
+        .apply(
+            Concatenate {
+                dimension: 0,
+                in_place: false,
+            },
+            &[ra, rb],
+        )
+        .unwrap();
+    let y = g.apply(Mul, &[c, c]).unwrap();
+    g.set_outputs(&[y]).unwrap();
+
+    let marked = crate::graph_compiler::passes::place_concats::in_place_concats(
+        &g,
+        |_, _, _, _| true,
+        |_, _, _, _| true,
+    );
+    assert_eq!(marked.len(), 1);
+
+    if let Concatenate { in_place, .. } = &mut g.nodes[marked[0]].primitive {
+        *in_place = true;
+    }
+
+    let plan = CpuPlan::compile(&g);
+    let names: Vec<&str> = plan.steps().iter().map(|s| s.primitive.name()).collect();
+    assert_eq!(names, ["exp", "neg", "mul"], "{plan}");
+
+    let [exp, neg, mul] = plan.steps() else {
+        panic!("{plan}")
+    };
+
+    assert_eq!(exp.output.0, neg.output.0, "{plan}");
+    assert_eq!(mul.inputs[0].0, exp.output.0, "{plan}");
+    let placements = g.views_into_other_buffers();
+    assert_eq!(
+        placements[a]
+            .clone()
+            .map(|(base, at)| (base, at.offset, at.strides)),
+        Some((c, 0, vec![3, 1]))
+    );
+    assert_eq!(
+        placements[b]
+            .clone()
+            .map(|(base, at)| (base, at.offset, at.strides)),
+        Some((c, 6, vec![3, 1]))
+    );
+    assert_eq!(
+        exp.output_views[0].as_ref().map(|at| at.offset),
+        Some(0),
+        "{plan}"
+    );
+    assert_eq!(
+        neg.output_views[0].as_ref().map(|at| at.offset),
+        Some(6),
+        "{plan}"
+    );
+}
+
+#[test]
 fn kernel_scratch_is_placed_in_the_workspace() {
     let mut g = Graph::new();
     let x = g.input(TensorType::new(DType::F32, &[4, 64]));

@@ -116,7 +116,20 @@ impl CpuPlan {
         let mut placed = vec![false; n];
 
         for node in graph.nodes().iter().filter(|node| in_place(node)) {
-            node.inputs.iter().for_each(|&v| placed[v] = true);
+            for &v in &node.inputs {
+                placed[v] = true;
+
+                if let Primitive::Concatenate { dimension: 0, .. } = node.primitive {
+                    let mut cur = v;
+
+                    while let Some(p) = producer[cur]
+                        && is_reshape(p)
+                    {
+                        cur = p.inputs[0];
+                        placed[cur] = true;
+                    }
+                }
+            }
         }
 
         // `root[v]` is the value whose buffer `v` lives in.
@@ -234,13 +247,30 @@ impl CpuPlan {
 
             if in_place(node) {
                 for &v in &node.inputs {
+                    let target = root[v];
+                    let is_through_reshape = target != v
+                        && matches!(node.primitive, Primitive::Concatenate { dimension: 0, .. })
+                        && producer[v].is_some_and(is_reshape);
+
                     assert!(
-                        root[v] == v,
+                        root[v] == v || is_through_reshape,
                         "an in-place concatenate's operand in its own memory"
                     );
 
+                    root[target] = root[node.output];
                     root[v] = root[node.output];
-                    written_at[v] = placements[v].as_ref().map(|(_, at)| at.clone());
+                    written_at[target] = placements[target].as_ref().map(|(_, at)| at.clone());
+
+                    if target != v {
+                        let mut cur = v;
+
+                        while let Some(p) = producer[cur]
+                            && is_reshape(p)
+                        {
+                            root[cur] = root[node.output];
+                            cur = p.inputs[0];
+                        }
+                    }
                 }
             }
 

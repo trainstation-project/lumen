@@ -61,11 +61,25 @@ pub(crate) fn in_place_concats(
                 let other =
                     |r: &&usize| !matches!(nodes[**r].primitive, Primitive::FusionOutput { .. });
 
-                let alone =
-                    readers[v].iter().filter(other).eq([&c]) && !graph.outputs().contains(&v);
+                let mut cur = v;
+                let mut reader = c;
 
-                let once = node.inputs.iter().filter(|&&u| u == v).count() == 1;
-                let p = producer[v].filter(|_| alone && once)?;
+                let mut p = loop {
+                    let alone = readers[cur].iter().filter(other).eq([&reader])
+                        && !graph.outputs().contains(&cur);
+                    let once = cur != v || node.inputs.iter().filter(|&&u| u == v).count() == 1;
+                    let idx = producer[cur].filter(|_| alone && once)?;
+
+                    if matches!(node.primitive, Primitive::Concatenate { dimension: 0, .. })
+                        && matches!(nodes[idx].primitive, Primitive::Reshape { .. })
+                    {
+                        reader = idx;
+                        cur = nodes[idx].inputs[0];
+                        continue;
+                    }
+
+                    break idx;
+                };
 
                 // An operand a fusion makes as its output `index` is that fusion's to write.
                 let (f, index) = match nodes[p].primitive {
@@ -73,7 +87,8 @@ pub(crate) fn in_place_concats(
                     _ => (p, 0),
                 };
 
-                writes(node, k, &nodes[f], index).then(|| worth(node, k, &nodes[f], index))
+                p = f;
+                writes(node, k, &nodes[p], index).then(|| worth(node, k, &nodes[p], index))
             })
             .collect::<Option<Vec<bool>>>();
 
