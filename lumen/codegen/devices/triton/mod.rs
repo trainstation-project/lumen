@@ -436,6 +436,11 @@ pub(crate) fn loop_kernel(step: &StepBase, deterministic: bool) -> Result<Option
         _ => return Ok(None),
     };
 
+    let concat_parts = |body: &crate::graph::Graph| -> Option<Vec<usize>> {
+        crate::codegen::horizontal::triton::concat_segments(body)
+            .map(|(_, parts)| parts.into_iter().map(|(_, n)| n).collect())
+    };
+
     let segments = match &step.primitive {
         Primitive::Fusion { name, body, .. }
             if name != ROW && name != COMBINE && reduction_root(body).is_none() =>
@@ -451,7 +456,9 @@ pub(crate) fn loop_kernel(step: &StepBase, deterministic: bool) -> Result<Option
                             .block_size,
                     )
                 }
-                None => Vec::new(),
+                None => concat_parts(body)
+                    .map(|ps| ps.into_iter().map(|n| (n, Vec::new())).collect())
+                    .unwrap_or_default(),
             }
         }
         _ => Vec::new(),
@@ -492,7 +499,8 @@ pub(crate) fn loop_kernel(step: &StepBase, deterministic: bool) -> Result<Option
                     b: tiling.b,
                 }),
                 None if name == crate::codegen::fusion::HORIZONTAL
-                    || crate::graph_compiler::passes::horizontal::segments(body).len() > 1 =>
+                    || crate::graph_compiler::passes::horizontal::segments(body).len() > 1
+                    || concat_parts(body).is_some() =>
                 {
                     Some(Template::Horizontal)
                 }
