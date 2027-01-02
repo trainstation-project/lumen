@@ -170,3 +170,47 @@ def test_in_place_updates_fused(device):
         np.testing.assert_array_equal(f, a)
         np.testing.assert_array_equal(f, b)
         np.testing.assert_allclose(f, w, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("device", DEVICES, indirect=True)
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
+def test_shared_horizontal_half_ops_match_cpu(device, dtype):
+    rng = np.random.default_rng(0)
+    arrays = [rng.standard_normal((64, 64)).astype(np.float32) * 0.5 for _ in range(8)]
+    try:
+        args = [lumen.from_numpy(a).to(device).to(dtype=dtype) for a in arrays]
+        cpu_args = [lumen.from_numpy(a).to(dtype=dtype) for a in arrays]
+    except RuntimeError as e:
+        pytest.skip(str(e))
+
+    def f(*xs):
+        return tuple(xs[2 * i] * xs[2 * i + 1] + xs[2 * i] for i in range(4))
+
+    steps = _steps(device, f, *args)
+    assert len(steps) == 1 and steps[0]["label"].startswith("4x "), [s["label"] for s in steps]
+    got = [lumen.to_numpy(v.to(dtype="float32")) for v in lumen.compile(f)(*args)]
+    want = [lumen.to_numpy(v.to(dtype="float32")) for v in lumen.compile(f, device="cpu")(*cpu_args)]
+    tol = 2e-2 if dtype == "bfloat16" else 2e-3
+    for g, w in zip(got, want):
+        np.testing.assert_allclose(g, w, rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize("device", DEVICES, indirect=True)
+def test_heterogeneous_horizontal_float16_ops_match_cpu(device):
+    rng = np.random.default_rng(1)
+    arrays = [rng.standard_normal((64, 64)).astype(np.float32) * 0.5 for _ in range(6)]
+    try:
+        args = [lumen.from_numpy(a).to(device).to(dtype="float16") for a in arrays]
+        cpu_args = [lumen.from_numpy(a).to(dtype="float16") for a in arrays]
+    except RuntimeError as e:
+        pytest.skip(str(e))
+
+    def f(a, b, c, d, e, g):
+        return a + b, c - d, e * g
+
+    steps = _steps(device, f, *args)
+    assert len(steps) == 1 and " | " in steps[0]["label"], [s["label"] for s in steps]
+    got = [lumen.to_numpy(v.to(dtype="float32")) for v in lumen.compile(f)(*args)]
+    want = [lumen.to_numpy(v.to(dtype="float32")) for v in lumen.compile(f, device="cpu")(*cpu_args)]
+    for g, w in zip(got, want):
+        np.testing.assert_allclose(g, w, rtol=2e-3, atol=2e-3)

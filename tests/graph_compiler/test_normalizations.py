@@ -144,7 +144,7 @@ def test_normalizations_train_in_one_row_kernel(device, f):
         np.testing.assert_allclose(lumen.to_numpy(g), lumen.to_numpy(e), rtol=1e-4, atol=1e-5)
 
 
-@pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
+@pytest.mark.parametrize("device", [MPS, TRITON_CUDA, CUDA], indirect=True)
 @pytest.mark.parametrize("n", [12000, 100003], ids=["whole", "chunked"])
 @pytest.mark.parametrize(
     "f", NORMALIZATIONS, ids=["rms mean", "rms sum", "rms reciprocal", "softmax written out", "layer norm"]
@@ -161,6 +161,8 @@ def test_wide_rows_are_one_row_kernel(device, n, f):
     cpu = [lumen.from_numpy(a) for a in (x, w, c)]
     got = lumen.to_numpy(lumen.compile(f)(X, W).to("cpu"))
     np.testing.assert_allclose(got, lumen.to_numpy(lumen.compile(f, device="cpu")(*cpu[:2])), rtol=1e-4, atol=1e-6)
+    if device == "cuda":
+        return
     grad = lumen.grad(lambda a, w, c: F.sum(f(a, w) * c), (0, 1))
     for g, e in zip(lumen.compile(grad)(X, W, C), lumen.compile(grad, device="cpu")(*cpu)):
         e = lumen.to_numpy(e)
@@ -199,7 +201,24 @@ def test_rms_norm_backward_recomputes_its_normalized_input(device):
         np.testing.assert_allclose(lumen.to_numpy(g), lumen.to_numpy(e), rtol=1e-4, atol=1e-4)
 
 
-@pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
+@pytest.mark.parametrize("device", [MPS, TRITON_CUDA, CUDA], indirect=True)
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
+def test_half_row_sum_rounds_in_accum_dtype(device, dtype):
+    rng = np.random.default_rng(0)
+    a = np.abs(rng.standard_normal((16, 256)).astype(np.float32)) + 0.1
+    try:
+        x = lumen.from_numpy(a).to(device).to(dtype=dtype)
+        cpu_x = lumen.from_numpy(a).to(dtype=dtype)
+    except RuntimeError as e:
+        pytest.skip(str(e))
+    f = lambda t: t / F.sum(t, -1, keepdim=True)  # noqa: E731
+    got = lumen.to_numpy(lumen.compile(f)(x).to(dtype="float32"))
+    want = lumen.to_numpy(lumen.compile(f, device="cpu")(cpu_x).to(dtype="float32"))
+    tol = 5e-2 if dtype == "bfloat16" else 1e-2
+    np.testing.assert_allclose(got, want, rtol=tol, atol=tol * np.abs(want).max())
+
+
+@pytest.mark.parametrize("device", [MPS, TRITON_CUDA, CUDA], indirect=True)
 def test_wide_rms_norm_of_a_residual_kept_in_float32_fuses(device):
     m, d = 64, 1024
     x, w, r, g = rand(m, d), rand(d, d, seed=1) / 32, rand(m, d, seed=2), rand(d, seed=3)
