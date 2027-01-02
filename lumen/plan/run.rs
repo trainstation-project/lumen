@@ -104,7 +104,21 @@ impl Buffers<'_> {
     pub(crate) fn tensors(&self, step: &StepBase) -> crate::plan::step::Tensors {
         let view = |&(buffer, ref ty): &(Buffer, TensorType)| match buffer {
             Buffer::Workspace(offset) => self.workspace.view_bytes(offset, ty.dtype, &ty.shape),
-            _ => self.tensor(buffer).view_bytes(0, ty.dtype, &ty.shape),
+            _ => {
+                let t = self.tensor(buffer);
+
+                match t.is_contiguous() {
+                    true => t.view_bytes(0, ty.dtype, &ty.shape),
+                    false => {
+                        assert!(
+                            t.dtype() == ty.dtype && t.shape() == ty.shape,
+                            "a view of the tensor's type"
+                        );
+
+                        t.clone()
+                    }
+                }
+            }
         };
 
         let strided = |(value, at): (&(Buffer, TensorType), &Option<View>)| match at {
@@ -435,12 +449,19 @@ impl<S: Step + Clone> DevicePlan<S> {
 
     fn reads_strided(&self, i: usize, strides: &[usize]) -> bool {
         let at = Buffer::Input(i);
+        let shape = &self.inputs[i].shape;
 
-        !self.outputs_at.contains(&at)
-            && self.steps.iter().all(|s| {
-                let mut reads = s.inputs.iter().enumerate().filter(|(_, (b, _))| *b == at);
-                reads.all(|(k, _)| s.reads_strided(k, &self.inputs[i].shape, strides))
-            })
+        self.steps.iter().all(|s| {
+            let mut reads = s.inputs.iter().enumerate().filter(|(_, (b, _))| *b == at);
+
+            let mut writes = std::iter::once(&s.output)
+                .chain(&s.extra_outputs)
+                .enumerate()
+                .filter(|(_, (b, _))| *b == at);
+
+            reads.all(|(k, _)| s.reads_strided(k, shape, strides))
+                && writes.all(|(k, _)| s.writes_strided(k, shape, strides))
+        })
     }
 
     fn execute(

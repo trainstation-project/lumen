@@ -172,6 +172,11 @@ pub trait Step: Deref<Target = StepBase> + DerefMut + fmt::Debug + Send + Sync {
         false
     }
 
+    fn writes_strided(&self, k: usize, shape: &[usize], strides: &[usize]) -> bool {
+        let _ = (k, shape, strides);
+        false
+    }
+
     fn check(steps: &[Self], device: Device) -> Result<(), String>
     where
         Self: Sized;

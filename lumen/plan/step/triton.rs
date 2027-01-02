@@ -79,6 +79,31 @@ impl Step for TritonStep {
             )
     }
 
+    fn writes_strided(&self, k: usize, shape: &[usize], _: &[usize]) -> bool {
+        use crate::codegen::devices::triton::Template;
+
+        let out = match k {
+            0 => &self.output,
+            k => &self.extra_outputs[k - 1],
+        };
+
+        let Some(kernel) = self.code.as_ref() else {
+            return false;
+        };
+
+        self.output_views[k].is_none()
+            && out.1.shape == shape
+            && matches!(
+                kernel.template,
+                Some(Template::Elementwise | Template::Horizontal)
+            )
+            && !matches!(
+                &self.primitive,
+                Primitive::Fusion { body, .. }
+                    if crate::codegen::horizontal::triton::concat_segments(body).is_some()
+            )
+    }
+
     fn check(steps: &[Self], device: Device) -> Result<(), String> {
         match unsupported(steps, device, |d| matches!(d, Device::Cuda(_)), "CUDA") {
             Some(e) => Err(e),
