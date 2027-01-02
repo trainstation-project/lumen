@@ -7,14 +7,14 @@ use crate::graph_compiler::passes::{CompilerPass, Module};
 
 type SeenPost = HashMap<(&'static str, Vec<Var>), Vec<(Primitive, Var)>>;
 
-/// Maximum combined payload per bucketed `AllGather` or `ReduceScatter` (bytes per rank).
+/// Maximum combined payload per bucketed collective (bytes per rank).
 pub(crate) const MAX_BUCKET_BYTES: usize = 64 << 20;
 
 /// FSDP graph canonicalization:
 /// 1. Deduplicates repeated `AllGather` unshard chains (TorchTitan's `deduplicate_fsdp_unshard_chains_pass`).
 /// 2. Hoists narrowing `Cast`s before `AllGather` when every reader uses that lower dtype.
-/// 3. Buckets adjacent independent `AllGather` / `ReduceScatter` calls with matching group, op, and dtype
-///    into a single packed collective (up to `MAX_BUCKET_BYTES`).
+/// 3. Buckets adjacent independent `AllGather` / `ReduceScatter` / `AllReduce` calls with matching
+///    group, op, and dtype into a single packed collective (up to `MAX_BUCKET_BYTES`).
 pub(crate) struct Fsdp;
 
 impl<M: Module> CompilerPass<M> for Fsdp {
@@ -26,7 +26,9 @@ impl<M: Module> CompilerPass<M> for Fsdp {
         let has_collectives = m.graph().nodes().iter().any(|n| {
             matches!(
                 n.primitive,
-                Primitive::AllGather { .. } | Primitive::ReduceScatter { .. }
+                Primitive::AllGather { .. }
+                    | Primitive::ReduceScatter { .. }
+                    | Primitive::AllReduce { .. }
             )
         });
 
@@ -54,6 +56,7 @@ impl<M: Module> CompilerPass<M> for Fsdp {
 enum BucketKind {
     AllGather(Vec<usize>),
     ReduceScatter(Reduction, Vec<usize>),
+    AllReduce(Reduction, Vec<usize>),
 }
 
 #[derive(Clone, PartialEq)]
@@ -77,6 +80,9 @@ impl BucketKey {
             Primitive::ReduceScatter { op, ranks } if ranks.len() >= 2 => {
                 BucketKind::ReduceScatter(*op, ranks.clone())
             }
+            Primitive::AllReduce { op, ranks } if ranks.len() >= 2 => {
+                BucketKind::AllReduce(*op, ranks.clone())
+            }
             _ => return None,
         };
 
@@ -88,6 +94,10 @@ impl BucketKey {
 
     fn is_all_gather(&self) -> bool {
         matches!(self.kind, BucketKind::AllGather(_))
+    }
+
+    fn is_all_reduce(&self) -> bool {
+        matches!(self.kind, BucketKind::AllReduce(_, _))
     }
 }
 
@@ -117,6 +127,14 @@ fn is_bucket_transparent(primitive: &Primitive) -> bool {
             | Primitive::Full { .. }
             | Primitive::DynamicUpdateSlice
     )
+}
+
+fn is_all_reduce_transparent(primitive: &Primitive) -> bool {
+    is_bucket_transparent(primitive)
+        || matches!(
+            primitive,
+            Primitive::BroadcastInDim { .. } | Primitive::Mul | Primitive::Div
+        )
 }
 
 pub(crate) fn reorder_casts(graph: &Graph) -> Option<Graph> {
@@ -423,11 +441,17 @@ pub(crate) fn bucket_collectives(graph: &Graph, max_bucket_bytes: usize) -> Opti
 
             let consumes_bucket = node.inputs.iter().any(|&u| b.deferred_vals.contains(&u));
 
-            if !is_bucket_transparent(&node.primitive) {
+            let transparent = if b.key.is_all_reduce() {
+                is_all_reduce_transparent(&node.primitive)
+            } else {
+                is_bucket_transparent(&node.primitive)
+            };
+
+            if !transparent {
                 close(&mut open, &mut buckets);
             } else if consumes_bucket {
-                // Defer transparent post-processing (e.g. uneven-shard unpad slices) until after
-                // the bucketed ReduceScatter so ranks with and without unpadding bucket identically.
+                // Defer transparent post-processing (e.g. uneven-shard unpad slices or DDP / world_size
+                // scaling) until after the bucketed collective so buckets stay intact and symmetric.
                 if b.key.is_all_gather() {
                     close(&mut open, &mut buckets);
                 } else {
@@ -694,6 +718,91 @@ fn emit_bucket(out: &mut Graph, graph: &Graph, map: &mut [Var], bucket: &Bucket)
                         &[sliced],
                     )
                     .expect("reshape unpacked reduce_scatter")
+                };
+
+                let wait_out = nodes[m.wait_idx].output;
+                map[wait_out] = unpacked;
+                offset += count;
+            }
+        }
+        BucketKind::AllReduce(op, ranks) => {
+            let mut flats = Vec::with_capacity(bucket.members.len());
+            let mut counts = Vec::with_capacity(bucket.members.len());
+            let mut out_shapes = Vec::with_capacity(bucket.members.len());
+
+            for m in &bucket.members {
+                let node = &nodes[m.node_idx];
+                let src_orig = node.inputs[0];
+                let src_ty = graph.type_of(src_orig);
+                let out_ty = graph.type_of(node.output);
+                let count = out_ty.numel();
+                let mapped = map[src_orig];
+
+                let flat = if src_ty.shape.len() == 1 {
+                    mapped
+                } else {
+                    out.apply(
+                        Primitive::Reshape {
+                            new_sizes: vec![count],
+                        },
+                        &[mapped],
+                    )
+                    .expect("flatten for bucketed all_reduce")
+                };
+
+                flats.push(flat);
+                counts.push(count);
+                out_shapes.push(out_ty.shape.clone());
+            }
+
+            let packed = out
+                .apply(
+                    Primitive::Concatenate {
+                        dimension: 0,
+                        in_place: false,
+                    },
+                    &flats,
+                )
+                .expect("pack bucketed all_reduce");
+
+            let ar = out
+                .apply(
+                    Primitive::AllReduce {
+                        op: *op,
+                        ranks: ranks.clone(),
+                    },
+                    &[packed],
+                )
+                .expect("bucketed all_reduce");
+
+            let waited = out
+                .apply(Primitive::DeviceWait, &[ar])
+                .expect("wait bucketed all_reduce");
+
+            let mut offset = 0;
+
+            for ((m, count), out_shape) in bucket.members.iter().zip(counts).zip(out_shapes) {
+                let sliced = out
+                    .apply(
+                        Primitive::Slice {
+                            start_indices: vec![offset],
+                            limit_indices: vec![offset + count],
+                            view: false,
+                        },
+                        &[waited],
+                    )
+                    .expect("unpack bucketed all_reduce");
+
+                let unpacked = if out_shape.len() == 1 {
+                    sliced
+                } else {
+                    out.apply(
+                        Primitive::Reshape {
+                            new_sizes: out_shape,
+                        },
+                        &[sliced],
+                    )
+                    .expect("reshape unpacked all_reduce")
                 };
 
                 let wait_out = nodes[m.wait_idx].output;
