@@ -1714,9 +1714,12 @@ fn fsdp_buckets_adjacent_all_gathers() {
     let w2 = apply(&mut g, Primitive::DeviceWait, &[g2]);
     g.set_outputs(&[w0, w1, w2]).unwrap();
 
-    let bucketed =
-        super::passes::fsdp::bucket_collectives(&g, super::passes::fsdp::MAX_BUCKET_BYTES)
-            .expect("bucketed");
+    let bucketed = super::passes::fsdp::bucket_collectives(
+        &g,
+        super::passes::fsdp::MAX_BUCKET_BYTES,
+        super::passes::fsdp::MAX_BUCKET_BYTES,
+    )
+    .expect("bucketed");
 
     let count = |pred: fn(&Primitive) -> bool| {
         bucketed
@@ -1760,9 +1763,12 @@ fn fsdp_buckets_adjacent_reduce_scatters() {
     let w1 = apply(&mut g, Primitive::DeviceWait, &[r1]);
     g.set_outputs(&[w0, w1]).unwrap();
 
-    let bucketed =
-        super::passes::fsdp::bucket_collectives(&g, super::passes::fsdp::MAX_BUCKET_BYTES)
-            .expect("bucketed");
+    let bucketed = super::passes::fsdp::bucket_collectives(
+        &g,
+        super::passes::fsdp::MAX_BUCKET_BYTES,
+        super::passes::fsdp::MAX_BUCKET_BYTES,
+    )
+    .expect("bucketed");
 
     let count = |pred: fn(&Primitive) -> bool| {
         bucketed
@@ -1802,7 +1808,7 @@ fn fsdp_bucket_respects_limit_and_group_and_dtype() {
     g.set_outputs(&[w0, w1, w2]).unwrap();
 
     // Limit fits 2 tensors (128 bytes) but not 3 (192 bytes): produces 1 bucket + 1 lone gather.
-    let bucketed = super::passes::fsdp::bucket_collectives(&g, 128).expect("bucketed");
+    let bucketed = super::passes::fsdp::bucket_collectives(&g, 128, 128).expect("bucketed");
     let ags = bucketed
         .nodes()
         .iter()
@@ -1827,8 +1833,12 @@ fn fsdp_bucket_respects_limit_and_group_and_dtype() {
     let wb = apply(&mut diff_group, Primitive::DeviceWait, &[gb]);
     diff_group.set_outputs(&[wa, wb]).unwrap();
     assert!(
-        super::passes::fsdp::bucket_collectives(&diff_group, super::passes::fsdp::MAX_BUCKET_BYTES)
-            .is_none()
+        super::passes::fsdp::bucket_collectives(
+            &diff_group,
+            super::passes::fsdp::MAX_BUCKET_BYTES,
+            super::passes::fsdp::MAX_BUCKET_BYTES,
+        )
+        .is_none()
     );
 }
 
@@ -1848,8 +1858,12 @@ fn fsdp_does_not_bucket_across_compute() {
     g.set_outputs(&[out]).unwrap();
 
     assert!(
-        super::passes::fsdp::bucket_collectives(&g, super::passes::fsdp::MAX_BUCKET_BYTES)
-            .is_none()
+        super::passes::fsdp::bucket_collectives(
+            &g,
+            super::passes::fsdp::MAX_BUCKET_BYTES,
+            super::passes::fsdp::MAX_BUCKET_BYTES,
+        )
+        .is_none()
     );
 }
 
@@ -1963,9 +1977,12 @@ fn fsdp_hoisted_casts_still_bucket() {
     g.set_outputs(&[c0, c1]).unwrap();
 
     let reordered = super::passes::fsdp::reorder_casts(&g).expect("reordered");
-    let bucketed =
-        super::passes::fsdp::bucket_collectives(&reordered, super::passes::fsdp::MAX_BUCKET_BYTES)
-            .expect("bucketed");
+    let bucketed = super::passes::fsdp::bucket_collectives(
+        &reordered,
+        super::passes::fsdp::MAX_BUCKET_BYTES,
+        super::passes::fsdp::MAX_BUCKET_BYTES,
+    )
+    .expect("bucketed");
 
     let ags: Vec<_> = bucketed
         .nodes()
@@ -2123,9 +2140,12 @@ fn fsdp_buckets_uneven_reduce_scatters_with_interleaved_unpad_slice() {
     );
     g.set_outputs(&[unpad0, unpad1]).unwrap();
 
-    let bucketed =
-        super::passes::fsdp::bucket_collectives(&g, super::passes::fsdp::MAX_BUCKET_BYTES)
-            .expect("bucketed");
+    let bucketed = super::passes::fsdp::bucket_collectives(
+        &g,
+        super::passes::fsdp::MAX_BUCKET_BYTES,
+        super::passes::fsdp::MAX_BUCKET_BYTES,
+    )
+    .expect("bucketed");
 
     let rs_count = bucketed
         .nodes()
@@ -2168,9 +2188,12 @@ fn fsdp_buckets_uneven_all_gathers_with_interleaved_pad() {
     let w1 = apply(&mut g, Primitive::DeviceWait, &[g1]);
     g.set_outputs(&[w0, w1]).unwrap();
 
-    let bucketed =
-        super::passes::fsdp::bucket_collectives(&g, super::passes::fsdp::MAX_BUCKET_BYTES)
-            .expect("bucketed");
+    let bucketed = super::passes::fsdp::bucket_collectives(
+        &g,
+        super::passes::fsdp::MAX_BUCKET_BYTES,
+        super::passes::fsdp::MAX_BUCKET_BYTES,
+    )
+    .expect("bucketed");
 
     let ag_count = bucketed
         .nodes()
@@ -2226,9 +2249,12 @@ fn fsdp_buckets_adjacent_all_reduces_with_scaling() {
     let s1 = apply(&mut g, Primitive::Div, &[w1, b1]);
     g.set_outputs(&[s0, s1]).unwrap();
 
-    let bucketed =
-        super::passes::fsdp::bucket_collectives(&g, super::passes::fsdp::MAX_BUCKET_BYTES)
-            .expect("bucketed");
+    let bucketed = super::passes::fsdp::bucket_collectives(
+        &g,
+        super::passes::fsdp::MAX_BUCKET_BYTES,
+        super::passes::fsdp::MAX_BUCKET_BYTES,
+    )
+    .expect("bucketed");
 
     let ar_count = bucketed
         .nodes()
@@ -2238,6 +2264,100 @@ fn fsdp_buckets_adjacent_all_reduces_with_scaling() {
     assert_eq!(ar_count, 1);
     assert_eq!(bucketed.type_of(bucketed.outputs()[0]).shape, vec![4, 8]);
     assert_eq!(bucketed.type_of(bucketed.outputs()[1]).shape, vec![3, 5]);
+}
+
+#[test]
+fn fsdp_first_bucket_uses_smaller_cap() {
+    let mut g = Graph::new();
+    let p0 = g.input(ty(&[32])); // 128 B > first cap (64 B)
+    let p1 = g.input(ty(&[16])); // 64 B
+    let p2 = g.input(ty(&[16])); // 64 B
+    let ar = Primitive::AllReduce {
+        op: crate::graph::Reduction::Sum,
+        ranks: vec![0, 1],
+    };
+
+    let r0 = apply(&mut g, ar.clone(), &[p0]);
+    let w0 = apply(&mut g, Primitive::DeviceWait, &[r0]);
+    let r1 = apply(&mut g, ar.clone(), &[p1]);
+    let w1 = apply(&mut g, Primitive::DeviceWait, &[r1]);
+    let r2 = apply(&mut g, ar, &[p2]);
+    let w2 = apply(&mut g, Primitive::DeviceWait, &[r2]);
+    g.set_outputs(&[w0, w1, w2]).unwrap();
+
+    let bucketed = super::passes::fsdp::bucket_collectives(&g, 64, 128).expect("bucketed");
+    let ar_shapes: Vec<Vec<usize>> = bucketed
+        .nodes()
+        .iter()
+        .filter(|n| matches!(n.primitive, Primitive::AllReduce { .. }))
+        .map(|n| bucketed.type_of(n.output).shape.clone())
+        .collect();
+    assert_eq!(ar_shapes, vec![vec![32], vec![32]]);
+}
+
+#[test]
+fn fsdp_orders_all_reduces_by_producer_position() {
+    let mut g = Graph::new();
+    let x = g.input(ty(&[16]));
+    let y = g.input(ty(&[16]));
+    let early = apply(&mut g, Primitive::Add, &[x, x]);
+    let late = apply(&mut g, Primitive::Mul, &[early, y]);
+    let two = apply(
+        &mut g,
+        Primitive::Full {
+            dtype: DType::F32,
+            shape: vec![],
+            fill_value: crate::tensor::scalar::Scalar::Float(2.0),
+        },
+        &[],
+    );
+    let ar = Primitive::AllReduce {
+        op: crate::graph::Reduction::Sum,
+        ranks: vec![0, 1],
+    };
+
+    let r_late = apply(&mut g, ar.clone(), &[late]);
+    let w_late = apply(&mut g, Primitive::DeviceWait, &[r_late]);
+    let b_late = apply(
+        &mut g,
+        Primitive::BroadcastInDim {
+            shape: vec![16],
+            broadcast_dimensions: vec![],
+        },
+        &[two],
+    );
+    let s_late = apply(&mut g, Primitive::Div, &[w_late, b_late]);
+
+    let r_early = apply(&mut g, ar, &[early]);
+    let w_early = apply(&mut g, Primitive::DeviceWait, &[r_early]);
+    let b_early = apply(
+        &mut g,
+        Primitive::BroadcastInDim {
+            shape: vec![16],
+            broadcast_dimensions: vec![],
+        },
+        &[two],
+    );
+    let s_early = apply(&mut g, Primitive::Div, &[w_early, b_early]);
+    g.set_outputs(&[s_late, s_early]).unwrap();
+
+    let ordered = super::passes::fsdp::order_all_reduces(&g).expect("reordered");
+    let ar_inputs: Vec<Primitive> = ordered
+        .nodes()
+        .iter()
+        .filter(|n| matches!(n.primitive, Primitive::AllReduce { .. }))
+        .map(|n| {
+            let src = n.inputs[0];
+            ordered
+                .nodes()
+                .iter()
+                .find(|m| m.output == src)
+                .unwrap()
+                .primitive
+                .clone()
+        })
+        .collect();
+    assert_eq!(ar_inputs, vec![Primitive::Add, Primitive::Mul]);
 }
 
 #[test]
