@@ -117,6 +117,7 @@ pub(crate) fn trace(events: &[Event]) -> String {
     let mut out: Vec<String> = Vec::new();
     let cpu_pid = pid(Device::Cpu(0));
     let mut devices: Vec<Device> = Vec::new();
+    let mut device_streams: HashMap<Device, Vec<u64>> = HashMap::new();
     let mut host_threads: Vec<u64> = Vec::new();
     let host_pid = host_pid();
     let mut neural_engine = false;
@@ -199,6 +200,13 @@ pub(crate) fn trace(events: &[Event]) -> String {
                     devices.push(e.device);
                 }
 
+                let stream = e.stream.map_or(GPU_TID, u64::from);
+                let streams = device_streams.entry(e.device).or_default();
+
+                if !streams.contains(&stream) {
+                    streams.push(stream);
+                }
+
                 let cat = if e.name.starts_with("Memset") {
                     "gpu_memset"
                 } else if e.name.starts_with("Memcpy") {
@@ -216,7 +224,7 @@ pub(crate) fn trace(events: &[Event]) -> String {
                     .map_or(String::new(), |k| format!(",\"kernel\":{}", json_str(k)));
 
                 out.push(format!(
-                    "{{\"ph\":\"X\",\"cat\":\"{cat}\",\"name\":{},\"pid\":{gpu_pid},\"tid\":{GPU_TID},\"ts\":{},\"dur\":{},\"args\":{{\"device\":{},\"stream\":{GPU_TID},\"correlation\":{correlation}{kernel}{}}}}}",
+                    "{{\"ph\":\"X\",\"cat\":\"{cat}\",\"name\":{},\"pid\":{gpu_pid},\"tid\":{stream},\"ts\":{},\"dur\":{},\"args\":{{\"device\":{},\"stream\":{stream},\"correlation\":{correlation}{kernel}{}}}}}",
                     json_str(&e.name),
                     us(e.start_ns),
                     us(e.duration_ns()),
@@ -232,7 +240,7 @@ pub(crate) fn trace(events: &[Event]) -> String {
                     ));
 
                     out.push(format!(
-                        "{{\"ph\":\"f\",\"id\":{correlation},\"pid\":{gpu_pid},\"tid\":{GPU_TID},\"ts\":{},\"cat\":\"ac2g\",\"name\":\"ac2g\",\"bp\":\"e\"}}",
+                        "{{\"ph\":\"f\",\"id\":{correlation},\"pid\":{gpu_pid},\"tid\":{stream},\"ts\":{},\"cat\":\"ac2g\",\"name\":\"ac2g\",\"bp\":\"e\"}}",
                         us(e.start_ns),
                     ));
                 }
@@ -313,7 +321,16 @@ pub(crate) fn trace(events: &[Event]) -> String {
             json_str(&process_name(device)),
         ));
 
-        for (tid, name) in [(GPU_TID, "stream 7"), (ANNOTATION_TID, "annotations")] {
+        let mut streams = device_streams
+            .remove(&device)
+            .unwrap_or_else(|| vec![GPU_TID]);
+        streams.sort_unstable();
+
+        for (tid, name) in streams
+            .into_iter()
+            .map(|s| (s, format!("stream {s}")))
+            .chain([(ANNOTATION_TID, "annotations".to_owned())])
+        {
             out.push(format!(
                 "{{\"ph\":\"M\",\"name\":\"thread_name\",\"pid\":{},\"tid\":{tid},\"args\":{{\"name\":\"{name}\"}}}}",
                 pid(device),
