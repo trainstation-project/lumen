@@ -830,21 +830,22 @@ fn a_device_runs_its_passes_in_order_and_dumps_each() {
         [
             "cpu.00.input.txt",
             "cpu.01.cse.txt",
-            "cpu.02.simplify.txt",
-            "cpu.03.unsupported.txt",
-            "cpu.04.row_picks.txt",
-            "cpu.05.take_along_axis.txt",
-            "cpu.06.fold_dot_reshapes.txt",
-            "cpu.07.simplify.txt",
-            "cpu.08.swap_pairs.txt",
-            "cpu.09.sink_reshapes.txt",
-            "cpu.10.dot_strength.txt",
-            "cpu.11.split_k.txt",
-            "cpu.12.canonicalize_dots.txt",
-            "cpu.13.layout_assignment.txt",
-            "cpu.14.place_views.txt",
-            "cpu.15.alone.txt",
-            "cpu.16.concats.txt"
+            "cpu.02.fsdp.txt",
+            "cpu.03.simplify.txt",
+            "cpu.04.unsupported.txt",
+            "cpu.05.row_picks.txt",
+            "cpu.06.take_along_axis.txt",
+            "cpu.07.fold_dot_reshapes.txt",
+            "cpu.08.simplify.txt",
+            "cpu.09.swap_pairs.txt",
+            "cpu.10.sink_reshapes.txt",
+            "cpu.11.dot_strength.txt",
+            "cpu.12.split_k.txt",
+            "cpu.13.canonicalize_dots.txt",
+            "cpu.14.layout_assignment.txt",
+            "cpu.15.place_views.txt",
+            "cpu.16.alone.txt",
+            "cpu.17.concats.txt"
         ]
     );
 
@@ -1454,6 +1455,7 @@ fn devices_run_the_passes_they_list() {
         names::<Cpu>(&config),
         [
             pass_name::CSE,
+            pass_name::FSDP,
             pass_name::SIMPLIFY,
             pass_name::UNSUPPORTED,
             pass_name::ROW_PICKS,
@@ -1475,6 +1477,7 @@ fn devices_run_the_passes_they_list() {
         names::<Cuda>(&config),
         [
             pass_name::CSE,
+            pass_name::FSDP,
             pass_name::SIMPLIFY,
             pass_name::UNSUPPORTED,
             pass_name::ROW_PICKS,
@@ -1512,6 +1515,7 @@ fn devices_run_the_passes_they_list() {
         names::<Triton>(&config),
         [
             pass_name::CSE,
+            pass_name::FSDP,
             pass_name::SIMPLIFY,
             pass_name::UNSUPPORTED,
             pass_name::ROW_PICKS,
@@ -1549,6 +1553,7 @@ fn devices_run_the_passes_they_list() {
         names::<Tpu>(&config),
         [
             pass_name::CSE,
+            pass_name::FSDP,
             pass_name::SIMPLIFY,
             pass_name::UNSUPPORTED,
             pass_name::ROW_PICKS,
@@ -1579,4 +1584,86 @@ fn devices_run_the_passes_they_list() {
             pass_name::HORIZONTAL_FUSION,
         ]
     );
+}
+
+#[test]
+fn fsdp_deduplicates_repeated_all_gather_chains() {
+    let mut g = Graph::new();
+    let p = g.input(ty(&[4, 8]));
+    let x = g.input(ty(&[8, 8]));
+
+    let g1 = apply(&mut g, Primitive::AllGather { ranks: vec![0, 1] }, &[p]);
+    let w1 = apply(&mut g, Primitive::DeviceWait, &[g1]);
+    let r1 = apply(
+        &mut g,
+        Primitive::Reshape {
+            new_sizes: vec![8, 8],
+        },
+        &[w1],
+    );
+    let s1 = apply(
+        &mut g,
+        Primitive::Slice {
+            start_indices: vec![0, 0],
+            limit_indices: vec![8, 8],
+            view: false,
+        },
+        &[r1],
+    );
+
+    let g2 = apply(&mut g, Primitive::AllGather { ranks: vec![0, 1] }, &[p]);
+    let w2 = apply(&mut g, Primitive::DeviceWait, &[g2]);
+    let r2 = apply(
+        &mut g,
+        Primitive::Reshape {
+            new_sizes: vec![8, 8],
+        },
+        &[w2],
+    );
+    let s2 = apply(
+        &mut g,
+        Primitive::Slice {
+            start_indices: vec![0, 0],
+            limit_indices: vec![8, 8],
+            view: false,
+        },
+        &[r2],
+    );
+
+    let y1 = apply(&mut g, Primitive::Add, &[s1, x]);
+    let y2 = apply(&mut g, Primitive::Mul, &[s2, x]);
+    let y = apply(&mut g, Primitive::Add, &[y1, y2]);
+    g.set_outputs(&[y]).unwrap();
+
+    let deduped = super::passes::fsdp::deduplicate_unshard_chains(&g).expect("deduplicated");
+
+    let count = |pred: fn(&Primitive) -> bool| {
+        deduped
+            .nodes()
+            .iter()
+            .filter(|n| pred(&n.primitive))
+            .count()
+    };
+
+    assert_eq!(count(|p| matches!(p, Primitive::AllGather { .. })), 1);
+    assert_eq!(count(|p| matches!(p, Primitive::DeviceWait)), 1);
+    assert_eq!(count(|p| matches!(p, Primitive::Reshape { .. })), 1);
+    assert_eq!(count(|p| matches!(p, Primitive::Slice { .. })), 1);
+}
+
+#[test]
+fn fsdp_keeps_distinct_rank_groups_and_inputs_separate() {
+    let mut g = Graph::new();
+    let p0 = g.input(ty(&[4, 8]));
+    let p1 = g.input(ty(&[4, 8]));
+
+    let g0 = apply(&mut g, Primitive::AllGather { ranks: vec![0, 1] }, &[p0]);
+    let g1 = apply(&mut g, Primitive::AllGather { ranks: vec![0, 2] }, &[p0]);
+    let g2 = apply(&mut g, Primitive::AllGather { ranks: vec![0, 1] }, &[p1]);
+    let w0 = apply(&mut g, Primitive::DeviceWait, &[g0]);
+    let w1 = apply(&mut g, Primitive::DeviceWait, &[g1]);
+    let w2 = apply(&mut g, Primitive::DeviceWait, &[g2]);
+    g.set_outputs(&[w0, w1, w2]).unwrap();
+
+    assert!(super::passes::fsdp::deduplicate_unshard_chains(&g).is_none());
 }

@@ -17,6 +17,7 @@ pub(crate) mod diamonds;
 pub(crate) mod dot_rows;
 pub(crate) mod dot_strength;
 pub(crate) mod fold_dot_reshapes;
+pub(crate) mod fsdp;
 pub(crate) mod fuse_dots;
 pub(crate) mod fusion;
 pub(crate) mod gather_rows;

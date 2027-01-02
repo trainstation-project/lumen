@@ -8,6 +8,7 @@ pub(crate) const DOT_ROWS: &str = "dot_rows";
 pub(crate) const DOT_STRENGTH: &str = "dot_strength";
 pub(crate) const DYNAMIC_UPDATE_SLICES: &str = "dynamic_update_slices";
 pub(crate) const FOLD_DOT_RESHAPES: &str = "fold_dot_reshapes";
+pub(crate) const FSDP: &str = "fsdp";
 pub(crate) const FUSE_DOTS: &str = "fuse_dots";
 pub(crate) const FUSION: &str = "fusion";
 pub(crate) const GATHER_ROWS: &str = "gather_rows";

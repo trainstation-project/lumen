@@ -22,6 +22,7 @@ use crate::graph_compiler::passes::diamonds::{Diamonds, NormalizationRows};
 use crate::graph_compiler::passes::dot_rows::{DotRows, FullRows};
 use crate::graph_compiler::passes::dot_strength::DotStrength;
 use crate::graph_compiler::passes::fold_dot_reshapes::FoldDotReshapes;
+use crate::graph_compiler::passes::fsdp::Fsdp;
 use crate::graph_compiler::passes::fuse_dots::{FuseDots, FusesDots};
 use crate::graph_compiler::passes::fusion::{Fuses, Fusion};
 use crate::graph_compiler::passes::gather_rows::GatherRows;
@@ -87,6 +88,7 @@ where
     }
 
     passes.push(Box::new(Cse));
+    passes.push(Box::new(Fsdp));
     passes.push(Box::new(Simplify { matched: false }));
     passes.push(Box::new(Unsupported::of::<D>()));
     passes.push(Box::new(RowPicks));
