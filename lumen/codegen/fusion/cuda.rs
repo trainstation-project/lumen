@@ -30,6 +30,23 @@ pub(crate) fn fusible(graph: &Graph, node: &Node) -> bool {
         | Concatenate { .. }
         | SwapPairs { .. }
         | Gather { .. } => true,
+        ReduceSum { axes, .. }
+            if *axes == [0]
+                && matches!(
+                    graph.type_of(node.inputs[0]).shape.as_slice(),
+                    &[s, _, _] if s <= crate::graph_compiler::passes::split_k::MAX_SPLIT
+                )
+                && matches!(
+                    graph.type_of(node.inputs[0]).dtype,
+                    crate::DType::F16 | crate::DType::BF16 | crate::DType::F32
+                )
+                && matches!(
+                    graph.type_of(node.output).dtype,
+                    crate::DType::F16 | crate::DType::BF16 | crate::DType::F32
+                ) =>
+        {
+            true
+        }
         Unary(op) => !matches!(
             op,
             UnaryOp::PopulationCount | UnaryOp::Clz | UnaryOp::ReducePrecision { .. }
