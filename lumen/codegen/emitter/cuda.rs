@@ -516,13 +516,29 @@ impl<'a> Emit<'a> for Emitter<'a> {
                     }
                     Cast { .. } => {
                         let x = self.value(node.inputs[0], idx);
+                        let wide_int = match (operand, ty.dtype) {
+                            (DType::I32, DType::F32) => Some(("Int32", "s32", "=f,r")),
+                            (DType::U32, DType::F32) => Some(("Uint32", "u32", "=f,r")),
+                            (DType::I64, DType::F32) => Some(("Int64", "s64", "=f,l")),
+                            (DType::U64, DType::F32) => Some(("Uint64", "u64", "=f,l")),
+                            _ => None,
+                        };
 
-                        match ty.dtype {
-                            DType::Bool if operand.is_float() => {
+                        match (ty.dtype, wide_int) {
+                            (DType::Bool, _) if operand.is_float() => {
                                 let (a, f) = self.computed(&x, operand);
                                 format!("{a} != {f}(0.0)")
                             }
-                            DType::Bool => format!("{x} != 0"),
+                            (DType::Bool, _) => format!("{x} != 0"),
+                            // Emit cvt.rn.f32 via inline PTX so MLIR/LLVM cannot fold
+                            // wide-int -> f32 -> bf16/f16 into a single rounding.
+                            (_, Some((ctype, suffix, constraint))) => format!(
+                                "cutlass.Float32(cutlass._mlir.dialects.llvm.inline_asm(\
+                                 cutlass._mlir.ir.F32Type.get(), \
+                                 [cutlass.{ctype}({x}).ir_value()], \
+                                 \"cvt.rn.f32.{suffix} $0, $1;\", \"{constraint}\", \
+                                 has_side_effects=False, is_align_stack=False))"
+                            ),
                             _ => format!("{x}.to({t})"),
                         }
                     }
