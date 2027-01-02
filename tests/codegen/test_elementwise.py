@@ -507,7 +507,7 @@ def test_elementwise_primitives_agree_with_numpy(device, shape):
     np.testing.assert_array_equal(host(lumen.compile(lambda x, y: x < y)(x, y)), a < b)
 
 
-@pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
+@pytest.mark.parametrize("device", [MPS, CUDA, TRITON_CUDA], indirect=True)
 @pytest.mark.parametrize("dtype", ["int32", "uint32", "int64"])
 def test_wide_integers_cast_to_bfloat16_through_float32_explicitly(device, dtype):
     info = np.iinfo(dtype)

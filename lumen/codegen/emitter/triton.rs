@@ -582,9 +582,22 @@ impl<'a> Emit<'a> for Emitter<'a> {
                     }
                     Cast { .. } => {
                         let x = self.value(node.inputs[0], idx);
+                        let wide_int = match (operand, ty.dtype) {
+                            (DType::I32, DType::F32) => Some(("s32", "=f,r")),
+                            (DType::U32, DType::F32) => Some(("u32", "=f,r")),
+                            (DType::I64, DType::F32) => Some(("s64", "=f,l")),
+                            (DType::U64, DType::F32) => Some(("u64", "=f,l")),
+                            _ => None,
+                        };
 
-                        match ty.dtype {
-                            DType::Bool => format!("{x} != 0"),
+                        match (ty.dtype, wide_int) {
+                            (DType::Bool, _) => format!("{x} != 0"),
+                            // Emit cvt.rn.f32 via inline PTX so Triton/LLVM cannot fold
+                            // wide-int -> f32 -> bf16/f16 into a single rounding.
+                            (_, Some((suffix, constraint))) => format!(
+                                "tl.inline_asm_elementwise(\"cvt.rn.f32.{suffix} $0, $1;\", \
+                                 \"{constraint}\", [{x}], dtype=tl.float32, is_pure=True, pack=1)"
+                            ),
                             _ => format!("{x}.to({t})"),
                         }
                     }
