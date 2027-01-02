@@ -1667,3 +1667,157 @@ fn fsdp_keeps_distinct_rank_groups_and_inputs_separate() {
 
     assert!(super::passes::fsdp::deduplicate_unshard_chains(&g).is_none());
 }
+
+#[test]
+fn fsdp_buckets_adjacent_all_gathers() {
+    let mut g = Graph::new();
+    let p0 = g.input(ty(&[4, 8]));
+    let p1 = g.input(ty(&[2, 6]));
+    let p2 = g.input(ty(&[3, 4]));
+
+    let g0 = apply(&mut g, Primitive::AllGather { ranks: vec![0, 1] }, &[p0]);
+    let w0 = apply(&mut g, Primitive::DeviceWait, &[g0]);
+    let g1 = apply(&mut g, Primitive::AllGather { ranks: vec![0, 1] }, &[p1]);
+    let w1 = apply(&mut g, Primitive::DeviceWait, &[g1]);
+    let g2 = apply(&mut g, Primitive::AllGather { ranks: vec![0, 1] }, &[p2]);
+    let w2 = apply(&mut g, Primitive::DeviceWait, &[g2]);
+    g.set_outputs(&[w0, w1, w2]).unwrap();
+
+    let bucketed =
+        super::passes::fsdp::bucket_collectives(&g, super::passes::fsdp::MAX_BUCKET_BYTES)
+            .expect("bucketed");
+
+    let count = |pred: fn(&Primitive) -> bool| {
+        bucketed
+            .nodes()
+            .iter()
+            .filter(|n| pred(&n.primitive))
+            .count()
+    };
+
+    assert_eq!(count(|p| matches!(p, Primitive::AllGather { .. })), 1);
+    assert_eq!(count(|p| matches!(p, Primitive::DeviceWait)), 1);
+    assert_eq!(count(|p| matches!(p, Primitive::Concatenate { .. })), 1);
+    assert_eq!(count(|p| matches!(p, Primitive::Slice { .. })), 3);
+
+    let out_shapes: Vec<Vec<usize>> = bucketed
+        .outputs()
+        .iter()
+        .map(|&v| bucketed.type_of(v).shape.clone())
+        .collect();
+
+    assert_eq!(
+        out_shapes,
+        vec![vec![2, 4, 8], vec![2, 2, 6], vec![2, 3, 4]]
+    );
+}
+
+#[test]
+fn fsdp_buckets_adjacent_reduce_scatters() {
+    let mut g = Graph::new();
+    let x0 = g.input(ty(&[2, 4, 8]));
+    let x1 = g.input(ty(&[2, 3, 6]));
+
+    let rs = Primitive::ReduceScatter {
+        op: crate::graph::Reduction::Sum,
+        ranks: vec![0, 1],
+    };
+
+    let r0 = apply(&mut g, rs.clone(), &[x0]);
+    let w0 = apply(&mut g, Primitive::DeviceWait, &[r0]);
+    let r1 = apply(&mut g, rs, &[x1]);
+    let w1 = apply(&mut g, Primitive::DeviceWait, &[r1]);
+    g.set_outputs(&[w0, w1]).unwrap();
+
+    let bucketed =
+        super::passes::fsdp::bucket_collectives(&g, super::passes::fsdp::MAX_BUCKET_BYTES)
+            .expect("bucketed");
+
+    let count = |pred: fn(&Primitive) -> bool| {
+        bucketed
+            .nodes()
+            .iter()
+            .filter(|n| pred(&n.primitive))
+            .count()
+    };
+
+    assert_eq!(count(|p| matches!(p, Primitive::ReduceScatter { .. })), 1);
+    assert_eq!(count(|p| matches!(p, Primitive::DeviceWait)), 1);
+    assert_eq!(count(|p| matches!(p, Primitive::Concatenate { .. })), 1);
+    assert_eq!(count(|p| matches!(p, Primitive::Slice { .. })), 2);
+
+    let out_shapes: Vec<Vec<usize>> = bucketed
+        .outputs()
+        .iter()
+        .map(|&v| bucketed.type_of(v).shape.clone())
+        .collect();
+
+    assert_eq!(out_shapes, vec![vec![4, 8], vec![3, 6]]);
+}
+
+#[test]
+fn fsdp_bucket_respects_limit_and_group_and_dtype() {
+    let mut g = Graph::new();
+    let p0 = g.input(ty(&[16]));
+    let p1 = g.input(ty(&[16]));
+    let p2 = g.input(ty(&[16]));
+
+    let g0 = apply(&mut g, Primitive::AllGather { ranks: vec![0, 1] }, &[p0]);
+    let w0 = apply(&mut g, Primitive::DeviceWait, &[g0]);
+    let g1 = apply(&mut g, Primitive::AllGather { ranks: vec![0, 1] }, &[p1]);
+    let w1 = apply(&mut g, Primitive::DeviceWait, &[g1]);
+    let g2 = apply(&mut g, Primitive::AllGather { ranks: vec![0, 1] }, &[p2]);
+    let w2 = apply(&mut g, Primitive::DeviceWait, &[g2]);
+    g.set_outputs(&[w0, w1, w2]).unwrap();
+
+    // Limit fits 2 tensors (128 bytes) but not 3 (192 bytes): produces 1 bucket + 1 lone gather.
+    let bucketed = super::passes::fsdp::bucket_collectives(&g, 128).expect("bucketed");
+    let ags = bucketed
+        .nodes()
+        .iter()
+        .filter(|n| matches!(n.primitive, Primitive::AllGather { .. }))
+        .count();
+    assert_eq!(ags, 2);
+
+    let mut diff_group = Graph::new();
+    let a = diff_group.input(ty(&[16]));
+    let b = diff_group.input(ty(&[16]));
+    let ga = apply(
+        &mut diff_group,
+        Primitive::AllGather { ranks: vec![0, 1] },
+        &[a],
+    );
+    let wa = apply(&mut diff_group, Primitive::DeviceWait, &[ga]);
+    let gb = apply(
+        &mut diff_group,
+        Primitive::AllGather { ranks: vec![0, 2] },
+        &[b],
+    );
+    let wb = apply(&mut diff_group, Primitive::DeviceWait, &[gb]);
+    diff_group.set_outputs(&[wa, wb]).unwrap();
+    assert!(
+        super::passes::fsdp::bucket_collectives(&diff_group, super::passes::fsdp::MAX_BUCKET_BYTES)
+            .is_none()
+    );
+}
+
+#[test]
+fn fsdp_does_not_bucket_across_compute() {
+    let mut g = Graph::new();
+    let p0 = g.input(ty(&[4, 8]));
+    let p1 = g.input(ty(&[4, 8]));
+    let x = g.input(ty(&[2, 4, 8]));
+
+    let g0 = apply(&mut g, Primitive::AllGather { ranks: vec![0, 1] }, &[p0]);
+    let w0 = apply(&mut g, Primitive::DeviceWait, &[g0]);
+    let y = apply(&mut g, Primitive::Add, &[x, w0]);
+    let g1 = apply(&mut g, Primitive::AllGather { ranks: vec![0, 1] }, &[p1]);
+    let w1 = apply(&mut g, Primitive::DeviceWait, &[g1]);
+    let out = apply(&mut g, Primitive::Mul, &[y, w1]);
+    g.set_outputs(&[out]).unwrap();
+
+    assert!(
+        super::passes::fsdp::bucket_collectives(&g, super::passes::fsdp::MAX_BUCKET_BYTES)
+            .is_none()
+    );
+}
