@@ -1618,6 +1618,35 @@ fn overlap_prefetches_all_gather_before_compute() {
 }
 
 #[test]
+fn overlap_prioritizes_earliest_collective_deps() {
+    let mut g = Graph::new();
+    let x = g.input(ty(&[8]));
+    let y = g.input(ty(&[8]));
+    // Late node appears earlier in program order but feeds the second collective.
+    let late = apply(&mut g, Primitive::Neg, &[x]);
+    let early = apply(&mut g, Primitive::Exp, &[y]);
+    let ar = Primitive::AllReduce {
+        op: crate::graph::Reduction::Sum,
+        ranks: vec![0, 1],
+    };
+    let c0 = apply(&mut g, ar.clone(), &[early]);
+    let w0 = apply(&mut g, Primitive::DeviceWait, &[c0]);
+    let c1 = apply(&mut g, ar, &[late]);
+    let w1 = apply(&mut g, Primitive::DeviceWait, &[c1]);
+    g.set_outputs(&[w0, w1]).unwrap();
+
+    let scheduled = g.reordered(&super::schedule::overlap(&g));
+    let pos = |v: Var| {
+        scheduled
+            .nodes()
+            .iter()
+            .position(|n| n.output == v)
+            .unwrap()
+    };
+    assert!(pos(early) < pos(c0) && pos(c0) < pos(late), "{scheduled}");
+}
+
+#[test]
 fn fsdp_deduplicates_repeated_all_gather_chains() {
     let mut g = Graph::new();
     let p = g.input(ty(&[4, 8]));
