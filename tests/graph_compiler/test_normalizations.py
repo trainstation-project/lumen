@@ -483,12 +483,13 @@ def test_cuda_row_cluster_n_heuristic(device, monkeypatch):
         lumen.zeros([1], device=device)
     except RuntimeError as e:
         pytest.skip(str(e))
-    # A6000 (SM86) has no clusters; ensure cluster_n stays 1 for wide rows.
+    # SM86 has no clusters; ensure cluster_n stays 1 for wide rows.
+    dsl = cutlass.base_dsl.BaseDSL._get_dsl()
+    monkeypatch.setattr(dsl, "get_arch_enum", lambda: Arch.sm_86)
     assert cluster_n_for(32768, 16, threads_per_row_for(32768)) == 1
     assert cluster_n_for(128, 32, threads_per_row_for(128)) == 1
 
     # Verify SM90 / SM100 / SM120 cluster selection matches QuACK's thresholds.
-    dsl = cutlass.base_dsl.BaseDSL._get_dsl()
     for arch, expected in [
         (Arch.sm_80, 1),
         (Arch.sm_86, 1),
