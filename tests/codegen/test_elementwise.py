@@ -2,7 +2,7 @@ import math
 
 import numpy as np
 import pytest
-from helpers import CPU, MPS, TPU, TRITON_CUDA
+from helpers import CPU, CUDA, MPS, TPU, TRITON_CUDA
 
 import lumen
 import lumen.autotune
@@ -551,3 +551,27 @@ def test_elementwise_fusion_runs_every_candidate(device, config):
     with lumen.autotune.use(config):
         got = lumen.compile(lambda a, b: F.exp(a) * b + 1.0)(a, b)
     np.testing.assert_allclose(lumen.to_numpy(got), np.exp(x) * y + 1.0, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("device", [CUDA, TRITON_CUDA], indirect=True)
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
+@pytest.mark.parametrize("shape", [(256, 256), (1023,)], ids=["even", "odd"])
+def test_elementwise_half_ops_match_cpu(device, dtype, shape):
+    rng = np.random.default_rng(0)
+    arrays = [rng.standard_normal(shape).astype(np.float32) * 0.5 for _ in range(3)]
+    try:
+        args = [tensor(a, dtype, device) for a in arrays]
+        cpu_args = [tensor(a, dtype, "cpu") for a in arrays]
+    except RuntimeError as e:
+        pytest.skip(str(e))
+    tol = 2e-2 if dtype == "bfloat16" else 2e-3
+    for f in (
+        lambda a, b, c: a + b,
+        lambda a, b, c: a - b,
+        lambda a, b, c: a * b + c,
+        lambda a, b, c: a + 1.0,
+        lambda a, b, c: a * b,
+    ):
+        got = host(lumen.compile(f)(*args))
+        want = host(lumen.compile(f, device="cpu")(*cpu_args))
+        np.testing.assert_allclose(got, want, rtol=tol, atol=tol)

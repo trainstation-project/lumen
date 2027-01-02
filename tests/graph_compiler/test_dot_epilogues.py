@@ -198,6 +198,31 @@ def test_trained_matmul_epilogue_normalizes_its_rows(device):
         np.testing.assert_array_equal(g, w)
 
 
+@pytest.mark.parametrize("device", [CUDA], indirect=True)
+@pytest.mark.parametrize("n", [256, 130], ids=["aligned", "unaligned"])
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
+def test_cuda_gemm_row_bias_and_overlapping_epilogue(device, n, dtype):
+    rng = np.random.default_rng(0)
+    a, b, bias = (
+        rng.standard_normal((128, 128)).astype(np.float32) * 0.25,
+        rng.standard_normal((128, n)).astype(np.float32) * 0.25,
+        rng.standard_normal((n,)).astype(np.float32) * 0.1,
+    )
+    try:
+        args = [lumen.from_numpy(v).to(device).to(dtype=dtype) for v in (a, b, bias)]
+        cpu_args = [lumen.from_numpy(v).to(dtype=dtype) for v in (a, b, bias)]
+    except RuntimeError as e:
+        pytest.skip(str(e))
+    f = lambda x, w, r: F.relu(F.matmul(x, w, "float32", x.dtype) + r)  # noqa: E731
+    # 64x64 tile with 2 stages fits all epi subtiles in sD at once (collapsed 3-barrier path).
+    cfg = lumen.autotune.CudaGemmConfig(64, 64, 32, 4, stages=2)
+    with lumen.autotune.use(cfg):
+        got = lumen.to_numpy(lumen.compile(f)(*args).to(dtype="float32"))
+    want = lumen.to_numpy(lumen.compile(f, device="cpu")(*cpu_args).to(dtype="float32"))
+    tol = 2e-2 if dtype == "bfloat16" else 1e-2
+    np.testing.assert_allclose(got, want, rtol=tol, atol=tol * np.abs(want).max())
+
+
 def _silu(h):
     return h * F.sigmoid(h)
 
