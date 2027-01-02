@@ -85,7 +85,7 @@ compiled = lumen.compile(f, device="mps")
 compiled.dump_code("code", *args)
 ```
 
-The transformer example (`examples/transformer.py`) writes
+The transformer example (`examples/training/single-device.py`) writes
 `transformer_code/` and covers most kernel kinds. No generated line goes
 past 119 columns (`awk 'length > 119' code/*fusion_*.metal`, ignoring
 hand-written snippets from `kernels/`), and `clang-format

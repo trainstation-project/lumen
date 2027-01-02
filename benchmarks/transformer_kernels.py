@@ -48,13 +48,14 @@ def table(events, top):
 
 
 def transformer(steps, top):
-    source = (EXAMPLES / "transformer.py").read_text()
+    script = EXAMPLES / "training" / "single-device.py"
+    source = script.read_text()
     source = source[: source.index("for step in range(STEPS + 1)")]
     import sys
 
     sys.path.insert(0, str(EXAMPLES))
-    scope = {"__name__": "transformer_example"}
-    exec(compile(source, str(EXAMPLES / "transformer.py"), "exec"), scope)
+    scope = {"__name__": "transformer_example", "__file__": str(script)}
+    exec(compile(source, str(script), "exec"), scope)
     x, y, _ = scope["batch"]()
     run = lambda: scope["train_step"](scope["model"], scope["opt"], x, y)  # noqa: E731
     return table(gpu_events(run, steps), top)

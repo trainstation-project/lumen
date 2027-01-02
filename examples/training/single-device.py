@@ -2,9 +2,13 @@
 named on the command line: cpu, mps, cuda or tpu), then profiles and dumps the compiled step."""
 
 import sys
+from pathlib import Path
 
 import numpy as np
-from optim import AdamW
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from optim import AdamW  # noqa: E402
 
 import lumen
 import lumen.functional as F
