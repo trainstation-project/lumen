@@ -42,9 +42,29 @@ impl Graph {
                     let offset = start_indices.iter().zip(&strides).map(|(s, t)| s * t).sum();
                     placed[node.output] = Some((x, View { offset, strides }));
                 }
-                Primitive::Concatenate { in_place: true, .. } => {
+                Primitive::Concatenate {
+                    dimension,
+                    in_place: true,
+                } => {
                     for (k, &v) in node.inputs.iter().enumerate() {
-                        placed[v] = Some((node.output, self.concat_operand_view(node, k)));
+                        let mut at = self.concat_operand_view(node, k);
+                        placed[v] = Some((node.output, at.clone()));
+
+                        if *dimension == 0 {
+                            let mut cur = v;
+
+                            while let Some(p) = self.nodes.iter().find(|n| n.output == cur)
+                                && matches!(p.primitive, Primitive::Reshape { .. })
+                            {
+                                let inner = p.inputs[0];
+                                at = View {
+                                    offset: at.offset,
+                                    strides: contiguous_strides(&self.types[inner].shape),
+                                };
+                                placed[inner] = Some((node.output, at.clone()));
+                                cur = inner;
+                            }
+                        }
                     }
                 }
                 _ => {}
