@@ -12,7 +12,8 @@ pub(crate) const MAX_BUCKET_BYTES: usize = 64 << 20;
 
 /// FSDP graph canonicalization:
 /// 1. Deduplicates repeated `AllGather` unshard chains (TorchTitan's `deduplicate_fsdp_unshard_chains_pass`).
-/// 2. Buckets adjacent independent `AllGather` / `ReduceScatter` calls with matching group, op, and dtype
+/// 2. Hoists narrowing `Cast`s before `AllGather` when every reader uses that lower dtype.
+/// 3. Buckets adjacent independent `AllGather` / `ReduceScatter` calls with matching group, op, and dtype
 ///    into a single packed collective (up to `MAX_BUCKET_BYTES`).
 pub(crate) struct Fsdp;
 
@@ -35,6 +36,10 @@ impl<M: Module> CompilerPass<M> for Fsdp {
 
         if let Some(deduped) = deduplicate_unshard_chains(m.graph()) {
             *m.graph_mut() = deduped;
+        }
+
+        if let Some(reordered) = reorder_casts(m.graph()) {
+            *m.graph_mut() = reordered;
         }
 
         if let Some(bucketed) = bucket_collectives(m.graph(), MAX_BUCKET_BYTES) {
@@ -109,6 +114,144 @@ fn is_bucket_transparent(primitive: &Primitive) -> bool {
             | Primitive::Full { .. }
             | Primitive::DynamicUpdateSlice
     )
+}
+
+pub(crate) fn reorder_casts(graph: &Graph) -> Option<Graph> {
+    let nodes = graph.nodes();
+    let mut readers: Vec<Vec<usize>> = vec![Vec::new(); graph.types.len()];
+
+    for (i, node) in nodes.iter().enumerate() {
+        for &u in &node.inputs {
+            readers[u].push(i);
+        }
+    }
+
+    let is_output: HashSet<Var> = graph.outputs().iter().copied().collect();
+    let mut hoist_ag: HashMap<usize, DType> = HashMap::new();
+    let mut bypass_cast: HashSet<usize> = HashSet::new();
+    let mut casts_after: HashMap<Var, Vec<(DType, usize)>> = HashMap::new();
+
+    for (ag_idx, node) in nodes.iter().enumerate() {
+        let Primitive::AllGather { ranks } = &node.primitive else {
+            continue;
+        };
+
+        if ranks.len() < 2 || is_output.contains(&node.output) {
+            continue;
+        }
+
+        let ag_rs = &readers[node.output];
+
+        if ag_rs.len() != 1 || !matches!(nodes[ag_rs[0]].primitive, Primitive::DeviceWait) {
+            continue;
+        }
+
+        let wait_out = nodes[ag_rs[0]].output;
+        let src = node.inputs[0];
+        let src_dtype = graph.type_of(src).dtype;
+        let mut stack = vec![wait_out];
+        let mut visited: HashSet<Var> = HashSet::new();
+        let mut target: Option<DType> = None;
+        let mut casts: Vec<usize> = Vec::new();
+        let mut ok = true;
+
+        'walk: while let Some(v) = stack.pop() {
+            if !visited.insert(v) {
+                continue;
+            }
+
+            if is_output.contains(&v) || readers[v].is_empty() {
+                ok = false;
+                break;
+            }
+
+            for &r_idx in &readers[v] {
+                match &nodes[r_idx].primitive {
+                    Primitive::Cast { new_dtype }
+                        if new_dtype.size_of() < src_dtype.size_of()
+                            && target.is_none_or(|t| t == *new_dtype) =>
+                    {
+                        target = Some(*new_dtype);
+                        casts.push(r_idx);
+                    }
+                    Primitive::Reshape { .. } | Primitive::Transpose { .. } => {
+                        stack.push(nodes[r_idx].output);
+                    }
+                    _ => {
+                        ok = false;
+                        break 'walk;
+                    }
+                }
+            }
+        }
+
+        if ok
+            && let Some(new_dtype) = target
+            && !casts.is_empty()
+        {
+            hoist_ag.insert(ag_idx, new_dtype);
+            bypass_cast.extend(casts);
+
+            let entry = casts_after.entry(src).or_default();
+
+            if !entry.iter().any(|&(d, _)| d == new_dtype) {
+                entry.push((new_dtype, ag_idx));
+            }
+        }
+    }
+
+    if hoist_ag.is_empty() {
+        return None;
+    }
+
+    let mut out = Graph::new();
+    let mut map: Vec<Var> = vec![0; graph.types.len()];
+    let mut cast_memo: HashMap<(Var, DType), Var> = HashMap::new();
+
+    let emit_hoisted =
+        |orig: Var, mapped: Var, out: &mut Graph, cast_memo: &mut HashMap<(Var, DType), Var>| {
+            if let Some(list) = casts_after.get(&orig) {
+                for &(new_dtype, ag_idx) in list {
+                    out.set_origin(&nodes[ag_idx]);
+                    let cast = out
+                        .apply(Primitive::Cast { new_dtype }, &[mapped])
+                        .expect("cast shard before all_gather");
+                    cast_memo.insert((orig, new_dtype), cast);
+                }
+            }
+        };
+
+    for &v in graph.inputs() {
+        let mapped = out.input(graph.type_of(v).clone());
+        map[v] = mapped;
+        emit_hoisted(v, mapped, &mut out, &mut cast_memo);
+    }
+
+    for (i, node) in nodes.iter().enumerate() {
+        if bypass_cast.contains(&i) {
+            map[node.output] = map[node.inputs[0]];
+            continue;
+        }
+
+        out.set_origin(node);
+        let inputs: Vec<Var> = if let Some(&new_dtype) = hoist_ag.get(&i) {
+            vec![cast_memo[&(node.inputs[0], new_dtype)]]
+        } else {
+            node.inputs.iter().map(|&v| map[v]).collect()
+        };
+
+        let v = out
+            .apply(node.primitive.clone(), &inputs)
+            .expect("the node's own operands");
+
+        out.set_label(v, node.label);
+        map[node.output] = v;
+        emit_hoisted(node.output, v, &mut out, &mut cast_memo);
+    }
+
+    let outputs: Vec<Var> = graph.outputs().iter().map(|&v| map[v]).collect();
+    out.set_outputs(&outputs).expect("values of the graph");
+    Some(out)
 }
 
 pub(crate) fn bucket_collectives(graph: &Graph, max_bucket_bytes: usize) -> Option<Graph> {
