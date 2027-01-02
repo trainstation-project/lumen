@@ -142,14 +142,27 @@ fn checked(nccl: &Nccl, call: &str, result: c_int) -> Result<(), String> {
     }
 }
 
-type Comms = HashMap<(Vec<usize>, usize), Handle>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Lane {
+    Default,
+    Gather,
+}
 
-fn communicator(nccl: &Nccl, ranks: &[usize], device: usize) -> Result<Comm, String> {
+pub(crate) fn lane(primitive: &Primitive) -> Lane {
+    match primitive {
+        Primitive::AllGather { .. } => Lane::Gather,
+        _ => Lane::Default,
+    }
+}
+
+type Comms = HashMap<(Vec<usize>, usize, Lane), Handle>;
+
+fn communicator(nccl: &Nccl, ranks: &[usize], device: usize, lane: Lane) -> Result<Comm, String> {
     static COMMS: Mutex<Option<Comms>> = Mutex::new(None);
     let mut comms = COMMS.lock().unwrap_or_else(PoisonError::into_inner);
     let comms = comms.get_or_insert_with(HashMap::new);
 
-    if let Some(Handle(comm)) = comms.get(&(ranks.to_vec(), device)) {
+    if let Some(Handle(comm)) = comms.get(&(ranks.to_vec(), device, lane)) {
         return Ok(*comm);
     }
 
@@ -160,7 +173,11 @@ fn communicator(nccl: &Nccl, ranks: &[usize], device: usize) -> Result<Comm, Str
     )?;
 
     let names: Vec<String> = ranks.iter().map(usize::to_string).collect();
-    let key = format!("lumen/nccl/{}", names.join(","));
+    // Separate NCCL communicator per lane so concurrent AllGather and ReduceScatter never share a comm.
+    let key = match lane {
+        Lane::Default => format!("lumen/nccl/{}", names.join(",")),
+        Lane::Gather => format!("lumen/nccl/gather/{}", names.join(",")),
+    };
     let mut id = UniqueId([0; 128]);
 
     if me == 0 {
@@ -186,7 +203,7 @@ fn communicator(nccl: &Nccl, ranks: &[usize], device: usize) -> Result<Comm, Str
         (nccl.comm_init_rank)(&mut comm, size, id, me as c_int)
     })?;
 
-    comms.insert((ranks.to_vec(), device), Handle(comm));
+    comms.insert((ranks.to_vec(), device, lane), Handle(comm));
     Ok(comm)
 }
 
@@ -223,12 +240,12 @@ fn cuda_checked(call: &str, device: usize, result: i32) -> Result<(), String> {
     }
 }
 
-fn stream(device: usize) -> Result<*mut c_void, String> {
-    static STREAMS: Mutex<Option<HashMap<usize, Handle>>> = Mutex::new(None);
+fn stream(device: usize, lane: Lane) -> Result<*mut c_void, String> {
+    static STREAMS: Mutex<Option<HashMap<(usize, Lane), Handle>>> = Mutex::new(None);
     let mut streams = STREAMS.lock().unwrap_or_else(PoisonError::into_inner);
     let streams = streams.get_or_insert_with(HashMap::new);
 
-    if let Some(Handle(stream)) = streams.get(&device) {
+    if let Some(Handle(stream)) = streams.get(&(device, lane)) {
         return Ok(*stream);
     }
 
@@ -238,7 +255,7 @@ fn stream(device: usize) -> Result<*mut c_void, String> {
         ffi::cudaStreamCreateWithFlags(&mut stream, STREAM_NON_BLOCKING)
     })?;
 
-    streams.insert(device, Handle(stream));
+    streams.insert((device, lane), Handle(stream));
     Ok(stream)
 }
 
@@ -476,10 +493,12 @@ pub(crate) fn run(primitive: &Primitive, inputs: &[Tensor], out: &Tensor) -> Res
     let ranks = collective::ranks(primitive)
         .ok_or_else(|| format!("{}: not an NCCL collective", primitive.name()))?;
 
+    let lane = lane(primitive);
+
     let group = Group {
         nccl,
-        comm: communicator(nccl, ranks, device)?,
-        stream: stream(device)?,
+        comm: communicator(nccl, ranks, device, lane)?,
+        stream: stream(device, lane)?,
         rank: position(ranks, super::get_rank()?, "rank")?,
         size: ranks.len(),
         device,
