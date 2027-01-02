@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::codegen::devices::cuda::{cute_type, unsigned};
 use crate::codegen::elementwise::cuda::{Layouts, Shape, UNTUNED, blocks};
 use crate::codegen::emitter::Emit;
-use crate::codegen::emitter::cuda::Emitter;
+use crate::codegen::emitter::cuda::{Emitter, compute_capability, emit_packed_outputs};
 use crate::codegen::kernel::Kernel;
 use crate::codegen::store::triton::gather_index;
 use crate::graph::{Graph, Primitive, Var};
@@ -227,6 +227,8 @@ fn emit_shared(
     by_value: &[bool],
     total_ins: usize,
     total_outs: usize,
+    arch: usize,
+    fast_math: bool,
 ) -> Result<(String, String), String> {
     let arity = group.in_types.len();
     let seg_count = group.segments.len();
@@ -306,6 +308,28 @@ fn emit_shared(
         .map(|&d| format!("{}, ", type_str(d)))
         .collect();
     let out_type_str = type_str(group.out_type);
+    let all_in_contig = vec![true; arity];
+    let (body2_def, body2_arg) = match emit_packed_outputs(
+        &group.template,
+        &[0],
+        &seg_by_value,
+        &all_in_contig,
+        &[true],
+        arch,
+        fast_math,
+        "    ",
+        &|_| "fout0".to_string(),
+    ) {
+        Some(packed_lines) => (
+            format!(
+                "\n\n@cute.jit\ndef BODY2(fins, fout0, v):\n{}{}",
+                unpack("fin", arity),
+                packed_lines
+            ),
+            ", BODY2",
+        ),
+        None => (String::new(), ""),
+    };
 
     let source = format!(
         r#"import cuda.bindings.driver as cuda
@@ -326,7 +350,7 @@ def SELECT(ins, outs, bid, tile, Index):
 
 @cute.jit
 def BODY(fins, fout0, j):
-{unpack_fins}{body_code}
+{unpack_fins}{body_code}{body2_def}
 
 @cute.jit
 def launch(
@@ -337,14 +361,16 @@ def launch(
     threads: cutlass.Constexpr,
     step_bytes: cutlass.Constexpr,
 ):
-    kernel = SharedHorizontalKernel(SELECT, BODY, ({counts}), ({in_types_str}), {out_type_str}, vectorized, threads, step_bytes)
+    kernel = SharedHorizontalKernel(SELECT, BODY, ({counts}), ({in_types_str}), {out_type_str}, vectorized, threads, step_bytes{body2_arg})
     kernel.launch([{ins}], [{outs}], blocks, stream)
 "#,
-        math = match crate::graph_compiler::config::config().fast_math {
+        math = match fast_math {
             true => "FAST_MATH",
             false => "cute.math",
         },
         unpack_fins = unpack("fin", arity),
+        body2_def = body2_def,
+        body2_arg = body2_arg,
         tensors = [ins.clone(), outs.clone()].concat().join(", "),
         ins = ins.join(", "),
         outs = outs.join(", "),
@@ -382,13 +408,42 @@ pub(crate) fn emit(
     emitter.strides = layouts.inputs.clone();
     emitter.indent = " ".repeat(8);
 
+    let fast_math = crate::graph_compiler::config::config().fast_math;
+    let arch = compute_capability(device);
     let segments = split_segments(body, device);
 
     if let Some(group) = shared_group(body, &segments, layouts) {
-        return emit_shared(&group, by_value, body.inputs().len(), body.outputs().len());
+        return emit_shared(
+            &group,
+            by_value,
+            body.inputs().len(),
+            body.outputs().len(),
+            arch,
+            fast_math,
+        );
     }
 
+    let in_contiguous: Vec<bool> = body
+        .inputs()
+        .iter()
+        .enumerate()
+        .map(|(k, &v)| {
+            layouts.inputs[k] == crate::tensor::contiguous_strides(&body.type_of(v).shape)
+        })
+        .collect();
+    let out_contiguous: Vec<bool> = body
+        .outputs()
+        .iter()
+        .enumerate()
+        .map(|(k, &v)| {
+            layouts.outputs[k] == crate::tensor::contiguous_strides(&body.type_of(v).shape)
+        })
+        .collect();
+
     let mut code = String::new();
+    let mut code2 = String::new();
+    let mut packed = String::new();
+    let mut any_packed = false;
     let (mut fragments_in, mut fragments_out) = (String::new(), String::new());
     let mut contiguous = String::new();
 
@@ -440,6 +495,31 @@ pub(crate) fn emit(
             emitter.lines
         )
         .unwrap();
+
+        match emit_packed_outputs(
+            body,
+            outputs,
+            by_value,
+            &in_contiguous,
+            &out_contiguous,
+            arch,
+            fast_math,
+            "        ",
+            &|k| format!("fout{k}"),
+        ) {
+            Some(packed_lines) => {
+                any_packed = true;
+                packed += "True, ";
+                write!(
+                    code2,
+                    "    if cutlass.const_expr(SEGMENT == {s}):\n{packed_lines}"
+                )
+                .unwrap();
+            }
+            None => {
+                packed += "False, ";
+            }
+        }
     }
 
     let unpack = |prefix: &str, count: usize| -> String {
@@ -457,6 +537,17 @@ pub(crate) fn emit(
         names("out", body.outputs().len()),
     );
     let counts: Vec<String> = segments.iter().map(|(n, _)| format!("{n}, ")).collect();
+    let (body2_def, body2_arg) = match any_packed {
+        true => (
+            format!(
+                "\n\n@cute.jit\ndef BODY2(ins, outs, fins, fouts, j, v, SEGMENT: cutlass.Constexpr):\n{}{}{code2}",
+                unpack("fin", ins.len()),
+                unpack("fout", outs.len()),
+            ),
+            format!(", BODY2, ({packed})"),
+        ),
+        false => (String::new(), String::new()),
+    };
 
     let source = format!(
         r#"import cuda.bindings.driver as cuda
@@ -472,7 +563,7 @@ math = {math}
 
 @cute.jit
 def BODY(ins, outs, fins, fouts, j, v, SEGMENT: cutlass.Constexpr):
-{unpack_ins}{unpack_outs}{unpack_fins}{unpack_fouts}{code}
+{unpack_ins}{unpack_outs}{unpack_fins}{unpack_fouts}{code}{body2_def}
 
 @cute.jit
 def launch(
@@ -483,10 +574,10 @@ def launch(
     threads: cutlass.Constexpr,
     step_bytes: cutlass.Constexpr,
 ):
-    kernel = HorizontalKernel(BODY, ({counts}), ({types}), ({spans}), ({fragments_in}), ({fragments_out}), ({contiguous}), vectorized, threads, step_bytes)
+    kernel = HorizontalKernel(BODY, ({counts}), ({types}), ({spans}), ({fragments_in}), ({fragments_out}), ({contiguous}), vectorized, threads, step_bytes{body2_arg})
     kernel.launch([{ins}], [{outs}], blocks, stream)
 "#,
-        math = match crate::graph_compiler::config::config().fast_math {
+        math = match fast_math {
             true => "FAST_MATH",
             false => "cute.math",
         },
@@ -494,6 +585,8 @@ def launch(
         unpack_outs = unpack("out", outs.len()),
         unpack_fins = unpack("fin", ins.len()),
         unpack_fouts = unpack("fout", outs.len()),
+        body2_def = body2_def,
+        body2_arg = body2_arg,
         fragments_in = fragments_in,
         fragments_out = fragments_out,
         contiguous = contiguous,

@@ -129,7 +129,7 @@ pub(crate) fn codegen(plan: CpuPlan, _: &Options, device: usize) -> Result<CudaP
         match (row, horizontal) {
             (true, _) => crate::codegen::row::cuda::generated(step, layouts)?,
             (false, true) => crate::codegen::horizontal::cuda::generated(step, layouts, device)?,
-            (false, false) => generated(step, layouts)?,
+            (false, false) => generated(step, layouts, device)?,
         };
     }
 

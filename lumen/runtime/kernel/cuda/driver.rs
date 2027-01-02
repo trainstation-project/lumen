@@ -231,6 +231,8 @@ type DeviceGet = unsafe extern "C" fn(*mut c_int, c_int) -> c_int;
 type DeviceAttribute = unsafe extern "C" fn(*mut c_int, c_int, c_int) -> c_int;
 
 const MULTIPROCESSOR_COUNT: c_int = 16;
+const COMPUTE_CAPABILITY_MAJOR: c_int = 75;
+const COMPUTE_CAPABILITY_MINOR: c_int = 76;
 const MAX_SHARED_MEMORY_PER_BLOCK_OPTIN: c_int = 97;
 
 pub(crate) struct Driver {
@@ -333,6 +335,12 @@ fn device_attribute(device: usize, attribute: c_int, what: &str) -> Result<usize
 
 pub(crate) fn sm_count(device: usize) -> Result<usize, String> {
     device_attribute(device, MULTIPROCESSOR_COUNT, "SM count")
+}
+
+pub(crate) fn compute_capability(device: usize) -> Result<usize, String> {
+    let major = device_attribute(device, COMPUTE_CAPABILITY_MAJOR, "compute capability major")?;
+    let minor = device_attribute(device, COMPUTE_CAPABILITY_MINOR, "compute capability minor")?;
+    Ok(major * 10 + minor)
 }
 
 pub(crate) fn max_shared_memory(device: usize) -> Result<usize, String> {

@@ -21,6 +21,8 @@ class HorizontalKernel:
         vectorized,
         threads=THREADS,
         step_bytes=STEP_BYTES,
+        body2=None,
+        packed=(),
     ):
         self.body = body
         self.segments = segments
@@ -32,6 +34,8 @@ class HorizontalKernel:
         self.vectorized = vectorized
         self.threads = threads
         self.step_bytes = step_bytes
+        self.body2 = body2
+        self.packed = packed
 
     @cute.kernel
     def kernel(self, ins: list, outs: list):
@@ -109,8 +113,12 @@ class HorizontalKernel:
                 for k in self.fragments_out[SEGMENT]:
                     fouts[k] = cute.make_rmem_tensor((V,), outs[k].element_type)
 
-                for v in cutlass.range_constexpr(V):
-                    self.body(ins, outs, fins, fouts, q * V + v, v, SEGMENT)
+                if cutlass.const_expr(self.body2 is not None and V % 2 == 0 and self.packed[SEGMENT]):
+                    for v in cutlass.range_constexpr(0, V, 2):
+                        self.body2(ins, outs, fins, fouts, q * V + v, v, SEGMENT)
+                else:
+                    for v in cutlass.range_constexpr(V):
+                        self.body(ins, outs, fins, fouts, q * V + v, v, SEGMENT)
 
                 for k in self.fragments_out[SEGMENT]:
                     vectors(outs[k], V)[(None, q)].store(fouts[k].load())
@@ -145,6 +153,7 @@ class SharedHorizontalKernel:
         vectorized,
         threads=THREADS,
         step_bytes=STEP_BYTES,
+        body2=None,
     ):
         self.select = select
         self.body = body
@@ -154,6 +163,7 @@ class SharedHorizontalKernel:
         self.vectorized = vectorized
         self.threads = threads
         self.step_bytes = step_bytes
+        self.body2 = body2
 
     @cute.kernel
     def kernel(self, ins: list, outs: list):
@@ -187,8 +197,12 @@ class SharedHorizontalKernel:
 
                 fout = cute.make_rmem_tensor((V,), flat_out.element_type)
 
-                for v in cutlass.range_constexpr(V):
-                    self.body(fins, fout, v)
+                if cutlass.const_expr(self.body2 is not None and V % 2 == 0):
+                    for v in cutlass.range_constexpr(0, V, 2):
+                        self.body2(fins, fout, v)
+                else:
+                    for v in cutlass.range_constexpr(V):
+                        self.body(fins, fout, v)
 
                 vectors(flat_out, V)[(None, q)].store(fout.load())
             else:

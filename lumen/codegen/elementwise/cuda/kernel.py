@@ -53,6 +53,7 @@ class ElementwiseKernel:
         vectorized,
         threads=THREADS,
         step_bytes=STEP_BYTES,
+        body2=None,
     ):
         self.body = body
         self.n = n
@@ -64,6 +65,7 @@ class ElementwiseKernel:
         self.vectorized = vectorized
         self.threads = threads
         self.step_bytes = step_bytes
+        self.body2 = body2
 
     @cute.kernel
     def kernel(self, ins: list, outs: list):
@@ -100,8 +102,12 @@ class ElementwiseKernel:
                 for k in self.fragments_out:
                     fouts[k] = cute.make_rmem_tensor((V,), outs[k].element_type)
 
-                for v in cutlass.range_constexpr(V):
-                    self.body(ins, outs, fins, fouts, q * V + v, v)
+                if cutlass.const_expr(self.body2 is not None and V % 2 == 0):
+                    for v in cutlass.range_constexpr(0, V, 2):
+                        self.body2(ins, outs, fins, fouts, q * V + v, v)
+                else:
+                    for v in cutlass.range_constexpr(V):
+                        self.body(ins, outs, fins, fouts, q * V + v, v)
 
                 for k in self.fragments_out:
                     vectors(outs[k], V)[(None, q)].store(fouts[k].load())
