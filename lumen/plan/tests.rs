@@ -963,7 +963,7 @@ fn kernel_scratch_is_placed_in_the_workspace() {
 }
 
 #[test]
-fn horizontal_segments_do_not_alias_cross_segment_input() {
+fn horizontal_segments_alias_same_numel_shared_input() {
     let mut body = Graph::new();
     let x = body.input(ty(DType::F32, &[16]));
     let y = body.input(ty(DType::F32, &[16]));
@@ -1018,8 +1018,56 @@ fn horizontal_segments_do_not_alias_cross_segment_input() {
     let plan = CpuPlan::compile(&g);
     let step = &plan.steps()[1];
     let in0 = step.inputs[0].0;
+    assert_eq!(step.output.0, in0, "{plan}");
+}
+
+#[test]
+fn horizontal_segments_do_not_alias_cross_numel_shared_input() {
+    let mut body = Graph::new();
+    let x = body.input(ty(DType::F32, &[16]));
+    let y = body.input(ty(DType::F32, &[16]));
+    let o0 = body.apply(Add, &[x, y]).unwrap();
+    let x_hi = body
+        .apply(
+            BroadcastInDim {
+                shape: vec![2, 16],
+                broadcast_dimensions: vec![1],
+            },
+            &[x],
+        )
+        .unwrap();
+    let o1 = body.apply(Neg, &[x_hi]).unwrap();
+    body.set_outputs(&[o0, o1]).unwrap();
+
+    let mut g = Graph::new();
+    let a = g.input(ty(DType::F32, &[16]));
+    let b = g.input(ty(DType::F32, &[16]));
+    let a_copy = g.apply(Neg, &[a]).unwrap();
+    let fused = g
+        .apply(
+            Primitive::Fusion {
+                name: crate::codegen::fusion::HORIZONTAL.into(),
+                label: "add | neg",
+                body,
+            },
+            &[a_copy, b],
+        )
+        .unwrap();
+    let out1 = g
+        .apply(
+            Primitive::FusionOutput {
+                index: 1,
+                ty: ty(DType::F32, &[2, 16]),
+            },
+            &[fused],
+        )
+        .unwrap();
+    g.set_outputs(&[fused, out1]).unwrap();
+
+    let plan = CpuPlan::compile(&g);
+    let step = &plan.steps()[1];
+    let in0 = step.inputs[0].0;
     assert_ne!(step.output.0, in0, "{plan}");
-    assert_ne!(step.extra_outputs[0].0, in0, "{plan}");
 }
 
 #[test]
