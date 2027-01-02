@@ -7,6 +7,8 @@ fn recomputable(graph: &Graph, node: &Node) -> bool {
     });
 
     !multi_output
+        && !(node.primitive.is_collective()
+            && !matches!(node.primitive, Primitive::AllGather { .. }))
         && !matches!(
             node.primitive,
             Primitive::CustomCall { .. }
@@ -27,6 +29,23 @@ fn recompute(graph: &Graph, i: usize, k: usize, depth: usize) -> Graph {
     let mut block = vec![i];
     let mut level = vec![i];
 
+    // Never split a `DeviceWait` from its `AllGather`: re-gather both together.
+    let wait_of_gather = |j: usize| -> Option<usize> {
+        let node = &graph.nodes[j];
+        if !matches!(node.primitive, Primitive::DeviceWait) {
+            return None;
+        }
+        let u = *node.inputs.first()?;
+        graph.nodes[..j]
+            .iter()
+            .position(|n| n.output == u && matches!(n.primitive, Primitive::AllGather { .. }))
+    };
+
+    if let Some(ag) = wait_of_gather(i) {
+        block.push(ag);
+        level.push(ag);
+    }
+
     for _ in 0..depth {
         let mut next = Vec::new();
 
@@ -38,6 +57,12 @@ fn recompute(graph: &Graph, i: usize, k: usize, depth: usize) -> Graph {
                 {
                     block.push(p);
                     next.push(p);
+                    if let Some(ag) = wait_of_gather(p)
+                        && !block.contains(&ag)
+                    {
+                        block.push(ag);
+                        next.push(ag);
+                    }
                 }
             }
         }
@@ -106,7 +131,10 @@ fn usage(graph: &Graph) -> Vec<usize> {
     let mut last = vec![0; graph.types.len()];
 
     for (t, node) in graph.nodes.iter().enumerate() {
-        if let Primitive::Reshape { .. } = node.primitive {
+        if matches!(
+            node.primitive,
+            Primitive::Reshape { .. } | Primitive::DeviceWait
+        ) {
             root[node.output] = root[node.inputs[0]];
         }
         let r = match node.primitive {
@@ -190,6 +218,7 @@ pub(crate) fn rematerialize(
                 if ty.numel() * ty.dtype.size_of() < MIN_REMAT_BYTES
                     || graph.outputs.contains(&node.output)
                     || !recomputable(&graph, node)
+                    || matches!(node.primitive, Primitive::AllGather { .. })
                 {
                     continue;
                 }

@@ -11,14 +11,14 @@ impl CpuPlan {
     }
 
     pub fn compile_with(graph: &Graph, options: &PlanOptions) -> Self {
-        let mut best = (graph.clone(), Self::compile_in_order(graph, options));
+        let mut best = (graph.clone(), Self::compile_in_order(graph, options, true));
 
         for order in [
             crate::graph_compiler::schedule::list(graph),
             crate::graph_compiler::schedule::dfs(graph),
         ] {
             let scheduled = graph.reordered(&order);
-            let plan = Self::compile_in_order(&scheduled, options);
+            let plan = Self::compile_in_order(&scheduled, options, true);
 
             if plan.workspace_bytes < best.1.workspace_bytes {
                 best = (scheduled, plan);
@@ -30,15 +30,22 @@ impl CpuPlan {
         match options.memory_limit {
             Some(limit) if plan.workspace_bytes > limit => {
                 crate::graph_compiler::remat::rematerialize(&scheduled, limit, |g| {
-                    Self::compile_in_order(g, options)
+                    // Keep rematerialized collectives where remat placed them instead of hoisting them back.
+                    Self::compile_in_order(g, options, false)
                 })
             }
             _ => plan,
         }
     }
 
-    fn compile_in_order(graph: &Graph, options: &PlanOptions) -> Self {
-        let graph = &graph.reordered(&crate::graph_compiler::schedule::overlap(graph));
+    fn compile_in_order(graph: &Graph, options: &PlanOptions, overlap: bool) -> Self {
+        let reordered;
+        let graph = if overlap {
+            reordered = graph.reordered(&crate::graph_compiler::schedule::overlap(graph));
+            &reordered
+        } else {
+            graph
+        };
         let n = graph.types.len();
         let ty = |v: Var| graph.type_of(v).clone();
 

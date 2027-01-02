@@ -164,22 +164,22 @@ def test_dump_to_writes_each_pass(compiler, tmp_path, device):
         for d in devices:
             lumen.graph_compiler.Plan(graph, d)
     steps = {p.name.split(".", 1)[1] for p in tmp_path.iterdir()}
-    assert {"cpu.00.input.txt", "cpu.01.cse.txt", "cpu.02.simplify.txt"} <= steps
+    assert {"cpu.00.input.txt", "cpu.01.cse.txt", "cpu.02.fsdp.txt", "cpu.03.simplify.txt"} <= steps
     assert {
-        "cpu.03.unsupported.txt",
-        "cpu.04.row_picks.txt",
-        "cpu.05.take_along_axis.txt",
-        "cpu.06.fold_dot_reshapes.txt",
-        "cpu.07.simplify.txt",
-        "cpu.08.swap_pairs.txt",
-        "cpu.09.sink_reshapes.txt",
-        "cpu.10.dot_strength.txt",
-        "cpu.11.split_k.txt",
-        "cpu.12.canonicalize_dots.txt",
-        "cpu.13.layout_assignment.txt",
-        "cpu.14.place_views.txt",
-        "cpu.15.alone.txt",
-        "cpu.16.concats.txt",
+        "cpu.04.unsupported.txt",
+        "cpu.05.row_picks.txt",
+        "cpu.06.take_along_axis.txt",
+        "cpu.07.fold_dot_reshapes.txt",
+        "cpu.08.simplify.txt",
+        "cpu.09.swap_pairs.txt",
+        "cpu.10.sink_reshapes.txt",
+        "cpu.11.dot_strength.txt",
+        "cpu.12.split_k.txt",
+        "cpu.13.canonicalize_dots.txt",
+        "cpu.14.layout_assignment.txt",
+        "cpu.15.place_views.txt",
+        "cpu.16.alone.txt",
+        "cpu.17.concats.txt",
     } <= steps
     if "mps" in devices:
         mps = sorted(s for s in steps if s.startswith("mps."))

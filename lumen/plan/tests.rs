@@ -208,6 +208,85 @@ fn plan_rematerializes_under_a_memory_limit() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "128 KiB values, too slow for Miri")]
+fn plan_regathers_all_gather_under_memory_limit() {
+    let mut g = Graph::new();
+    const N: usize = 32 << 10;
+    let p = g.input(ty(DType::F32, &[N]));
+    let x = g.input(ty(DType::F32, &[2, N]));
+    let ag = g.apply(AllGather { ranks: vec![0, 1] }, &[p]).unwrap();
+    let w = g.apply(DeviceWait, &[ag]).unwrap();
+    let y0 = g.apply(Add, &[x, w]).unwrap();
+    let y1 = g.apply(Tanh, &[y0]).unwrap();
+    let y2 = g.apply(Exp, &[y1]).unwrap();
+    let y3 = g.apply(Mul, &[y2, y1]).unwrap();
+    let out = g.apply(Mul, &[y3, w]).unwrap();
+    g.set_outputs(&[out]).unwrap();
+
+    let count = |limit| {
+        let options = super::PlanOptions {
+            memory_limit: limit,
+            ..Default::default()
+        };
+
+        let plan = CpuPlan::compile_with(&g, &options);
+        let ags = plan
+            .steps()
+            .iter()
+            .filter(|s| matches!(s.primitive, AllGather { .. }))
+            .count();
+        let waits = plan
+            .steps()
+            .iter()
+            .filter(|s| matches!(s.primitive, DeviceWait))
+            .count();
+        (plan.workspace_bytes(), ags, waits)
+    };
+
+    let (kept_bytes, ags, waits) = count(None);
+    assert_eq!((ags, waits), (1, 1));
+    let (tight_bytes, ags, waits) = count(Some(1));
+    assert_eq!((ags, waits), (2, 2));
+    assert!(tight_bytes < kept_bytes, "{tight_bytes} < {kept_bytes}");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "128 KiB values, too slow for Miri")]
+fn plan_never_rematerializes_all_reduce() {
+    let mut g = Graph::new();
+    const N: usize = 32 << 10;
+    let p = g.input(ty(DType::F32, &[N]));
+    let x = g.input(ty(DType::F32, &[N]));
+    let ar = g
+        .apply(
+            AllReduce {
+                op: crate::graph::Reduction::Sum,
+                ranks: vec![0, 1],
+            },
+            &[p],
+        )
+        .unwrap();
+    let w = g.apply(DeviceWait, &[ar]).unwrap();
+    let y0 = g.apply(Add, &[x, w]).unwrap();
+    let y1 = g.apply(Tanh, &[y0]).unwrap();
+    let y2 = g.apply(Exp, &[y1]).unwrap();
+    let out = g.apply(Mul, &[y2, w]).unwrap();
+    g.set_outputs(&[out]).unwrap();
+
+    let options = super::PlanOptions {
+        memory_limit: Some(1),
+        ..Default::default()
+    };
+    let plan = CpuPlan::compile_with(&g, &options);
+    let ars = plan
+        .steps()
+        .iter()
+        .filter(|s| matches!(s.primitive, AllReduce { .. }))
+        .count();
+    assert_eq!(ars, 1, "{plan}");
+}
+
+#[test]
 fn philox_matches_random123() {
     use crate::graph::ir::primitive::philox4x32;
 
