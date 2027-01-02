@@ -88,7 +88,10 @@ where
     }
 
     passes.push(Box::new(Cse));
-    passes.push(Box::new(Fsdp));
+    passes.push(Box::new(Fsdp {
+        first_bucket_bytes: config.first_bucket_bytes,
+        max_bucket_bytes: config.max_bucket_bytes,
+    }));
     passes.push(Box::new(Simplify { matched: false }));
     passes.push(Box::new(Unsupported::of::<D>()));
     passes.push(Box::new(RowPicks));
