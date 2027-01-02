@@ -210,7 +210,8 @@ pub(crate) fn rematerialize(
                 break;
             }
 
-            let mut pick: Option<((usize, usize), Graph)> = None;
+            type Pick = ((usize, usize, std::cmp::Reverse<usize>), Graph);
+            let mut pick: Option<Pick> = None;
 
             for (i, node) in graph.nodes[..peak_at].iter().enumerate() {
                 let ty = graph.type_of(node.output);
@@ -232,11 +233,17 @@ pub(crate) fn rematerialize(
                 }
 
                 let k = readers.iter().filter(|&&j| j < peak_at).count();
+                let next_use = readers[k];
 
                 for depth in 0..=MAX_DEPTH {
                     let candidate = recompute(&graph, i, k, depth);
                     let live = usage(&candidate);
-                    let score = (*live.iter().max().expect("a node"), live[peak_at]);
+                    // Break ties by farthest next reader (Belady's OPT: keeps soonest-needed layers pinned).
+                    let score = (
+                        *live.iter().max().expect("a node"),
+                        live[peak_at],
+                        std::cmp::Reverse(next_use),
+                    );
 
                     if pick.as_ref().is_none_or(|(s, _)| score < *s) {
                         pick = Some((score, candidate));
@@ -245,7 +252,7 @@ pub(crate) fn rematerialize(
             }
 
             match pick {
-                Some(((p, at), candidate)) if p < peak || at + MIN_REMAT_BYTES <= peak => {
+                Some(((p, at, _), candidate)) if p < peak || at + MIN_REMAT_BYTES <= peak => {
                     graph = candidate;
                     budget -= 1;
                 }

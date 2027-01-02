@@ -287,6 +287,66 @@ fn plan_never_rematerializes_all_reduce() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "128 KiB values, too slow for Miri")]
+fn plan_regathers_farthest_next_use_first() {
+    let mut g = Graph::new();
+    const N: usize = 32 << 10;
+    const BYTES: usize = 2 * 4 * N; // 256 KiB per gathered weight
+
+    let params: Vec<crate::graph::Var> = (0..5).map(|_| g.input(ty(DType::F32, &[N]))).collect();
+    let x = g.input(ty(DType::F32, &[2, N]));
+
+    // Forward gathers and reads layers 0 -> 1 -> 2 -> 3 -> 4.
+    let mut ws = Vec::new();
+    let mut h = x;
+
+    for &p in &params {
+        let ag = g.apply(AllGather { ranks: vec![0, 1] }, &[p]).unwrap();
+        let w = g.apply(DeviceWait, &[ag]).unwrap();
+        h = g.apply(Add, &[h, w]).unwrap();
+        ws.push(w);
+    }
+
+    // Backward reads layers in order 4 -> 0 -> 3 -> 2 -> 1 so FIFO (evicting 0 first)
+    // differs from Belady's farthest-next-use (evicting 1, 2, 3, keeping 0 and 4 pinned).
+    for &i in &[4, 0, 3, 2, 1] {
+        h = g.apply(Mul, &[h, ws[i]]).unwrap();
+    }
+
+    g.set_outputs(&[h]).unwrap();
+
+    let count_per_param = |limit: Option<usize>| {
+        let options = super::PlanOptions {
+            memory_limit: limit,
+            ..Default::default()
+        };
+
+        let plan = CpuPlan::compile_with(&g, &options);
+        let counts: Vec<usize> = (0..5)
+            .map(|k| {
+                let target = Buffer::Input(k);
+                plan.steps()
+                    .iter()
+                    .filter(|s| matches!(s.primitive, AllGather { .. }) && s.inputs[0].0 == target)
+                    .count()
+            })
+            .collect();
+
+        (plan.workspace_bytes(), counts)
+    };
+
+    let (unbounded, counts) = count_per_param(None);
+    assert_eq!(counts, vec![1, 1, 1, 1, 1]);
+
+    // Room for h + h' (2 * BYTES) plus 2 gathered weights: evict layers 1, 2, 3, keep 0 and 4 pinned.
+    let limit = 4 * BYTES;
+    let (bounded, counts) = count_per_param(Some(limit));
+    assert!(bounded < unbounded, "{bounded} < {unbounded}");
+    assert!(bounded <= limit, "{bounded} <= {limit}");
+    assert_eq!(counts, vec![1, 2, 2, 2, 1]);
+}
+
+#[test]
 fn philox_matches_random123() {
     use crate::graph::ir::primitive::philox4x32;
 
