@@ -1852,3 +1852,197 @@ fn fsdp_does_not_bucket_across_compute() {
             .is_none()
     );
 }
+
+#[test]
+fn fsdp_hoists_narrowing_cast_before_all_gather() {
+    let mut g = Graph::new();
+    let p = g.input(ty(&[4, 8]));
+    let x = g.input(TensorType::new(DType::BF16, &[2, 4, 8]));
+
+    let ag = apply(&mut g, Primitive::AllGather { ranks: vec![0, 1] }, &[p]);
+    let w = apply(&mut g, Primitive::DeviceWait, &[ag]);
+    let c = apply(
+        &mut g,
+        Primitive::Cast {
+            new_dtype: DType::BF16,
+        },
+        &[w],
+    );
+    let y = apply(&mut g, Primitive::Add, &[x, c]);
+    g.set_outputs(&[y]).unwrap();
+
+    let out = super::passes::fsdp::reorder_casts(&g).expect("reordered");
+    let cast_pos = out
+        .nodes()
+        .iter()
+        .position(|n| matches!(n.primitive, Primitive::Cast { .. }))
+        .expect("cast");
+    let ag_pos = out
+        .nodes()
+        .iter()
+        .position(|n| matches!(n.primitive, Primitive::AllGather { .. }))
+        .expect("all_gather");
+
+    assert!(cast_pos < ag_pos);
+    assert_eq!(out.type_of(out.nodes()[ag_pos].output).dtype, DType::BF16);
+    assert_eq!(out.type_of(out.outputs()[0]).dtype, DType::BF16);
+}
+
+#[test]
+fn fsdp_hoists_cast_through_layout_ops() {
+    let mut g = Graph::new();
+    let p = g.input(ty(&[4, 8]));
+
+    let ag = apply(&mut g, Primitive::AllGather { ranks: vec![0, 1] }, &[p]);
+    let w = apply(&mut g, Primitive::DeviceWait, &[ag]);
+    let r = apply(
+        &mut g,
+        Primitive::Reshape {
+            new_sizes: vec![8, 8],
+        },
+        &[w],
+    );
+    let t = apply(
+        &mut g,
+        Primitive::Transpose {
+            permutation: vec![1, 0],
+        },
+        &[r],
+    );
+    let c = apply(
+        &mut g,
+        Primitive::Cast {
+            new_dtype: DType::BF16,
+        },
+        &[t],
+    );
+    g.set_outputs(&[c]).unwrap();
+
+    let out = super::passes::fsdp::reorder_casts(&g).expect("reordered");
+    let casts = out
+        .nodes()
+        .iter()
+        .filter(|n| matches!(n.primitive, Primitive::Cast { .. }))
+        .count();
+    let ag_node = out
+        .nodes()
+        .iter()
+        .find(|n| matches!(n.primitive, Primitive::AllGather { .. }))
+        .expect("all_gather");
+
+    assert_eq!(casts, 1);
+    assert_eq!(out.type_of(ag_node.output).dtype, DType::BF16);
+    assert_eq!(out.type_of(out.outputs()[0]).dtype, DType::BF16);
+    assert_eq!(out.type_of(out.outputs()[0]).shape, vec![8, 8]);
+}
+
+#[test]
+fn fsdp_hoisted_casts_still_bucket() {
+    let mut g = Graph::new();
+    let p0 = g.input(ty(&[4, 8]));
+    let p1 = g.input(ty(&[2, 6]));
+
+    let g0 = apply(&mut g, Primitive::AllGather { ranks: vec![0, 1] }, &[p0]);
+    let w0 = apply(&mut g, Primitive::DeviceWait, &[g0]);
+    let c0 = apply(
+        &mut g,
+        Primitive::Cast {
+            new_dtype: DType::BF16,
+        },
+        &[w0],
+    );
+    let g1 = apply(&mut g, Primitive::AllGather { ranks: vec![0, 1] }, &[p1]);
+    let w1 = apply(&mut g, Primitive::DeviceWait, &[g1]);
+    let c1 = apply(
+        &mut g,
+        Primitive::Cast {
+            new_dtype: DType::BF16,
+        },
+        &[w1],
+    );
+    g.set_outputs(&[c0, c1]).unwrap();
+
+    let reordered = super::passes::fsdp::reorder_casts(&g).expect("reordered");
+    let bucketed =
+        super::passes::fsdp::bucket_collectives(&reordered, super::passes::fsdp::MAX_BUCKET_BYTES)
+            .expect("bucketed");
+
+    let ags: Vec<_> = bucketed
+        .nodes()
+        .iter()
+        .filter(|n| matches!(n.primitive, Primitive::AllGather { .. }))
+        .collect();
+
+    assert_eq!(ags.len(), 1);
+    assert_eq!(bucketed.type_of(ags[0].output).dtype, DType::BF16);
+}
+
+#[test]
+fn fsdp_does_not_hoist_cast_when_unsafe() {
+    // Mixed readers (one bf16 cast, one f32 add).
+    let mut mixed = Graph::new();
+    let p = mixed.input(ty(&[4, 8]));
+    let x = mixed.input(ty(&[2, 4, 8]));
+    let ag = apply(&mut mixed, Primitive::AllGather { ranks: vec![0, 1] }, &[p]);
+    let w = apply(&mut mixed, Primitive::DeviceWait, &[ag]);
+    let c = apply(
+        &mut mixed,
+        Primitive::Cast {
+            new_dtype: DType::BF16,
+        },
+        &[w],
+    );
+    let y = apply(&mut mixed, Primitive::Add, &[x, w]);
+    mixed.set_outputs(&[c, y]).unwrap();
+    assert!(super::passes::fsdp::reorder_casts(&mixed).is_none());
+
+    // Slice between wait and cast drops elements.
+    let mut sliced = Graph::new();
+    let p = sliced.input(ty(&[4, 8]));
+    let ag = apply(
+        &mut sliced,
+        Primitive::AllGather { ranks: vec![0, 1] },
+        &[p],
+    );
+    let w = apply(&mut sliced, Primitive::DeviceWait, &[ag]);
+    let s = apply(
+        &mut sliced,
+        Primitive::Slice {
+            start_indices: vec![0, 0, 0],
+            limit_indices: vec![1, 4, 8],
+            view: false,
+        },
+        &[w],
+    );
+    let c = apply(
+        &mut sliced,
+        Primitive::Cast {
+            new_dtype: DType::BF16,
+        },
+        &[s],
+    );
+    sliced.set_outputs(&[c]).unwrap();
+    assert!(super::passes::fsdp::reorder_casts(&sliced).is_none());
+
+    // Widening cast into ReduceScatter must stay before ReduceScatter for exact precision.
+    let mut rs = Graph::new();
+    let grad = rs.input(TensorType::new(DType::BF16, &[2, 4, 8]));
+    let c = apply(
+        &mut rs,
+        Primitive::Cast {
+            new_dtype: DType::F32,
+        },
+        &[grad],
+    );
+    let r = apply(
+        &mut rs,
+        Primitive::ReduceScatter {
+            op: crate::graph::Reduction::Sum,
+            ranks: vec![0, 1],
+        },
+        &[c],
+    );
+    let w = apply(&mut rs, Primitive::DeviceWait, &[r]);
+    rs.set_outputs(&[w]).unwrap();
+    assert!(super::passes::fsdp::reorder_casts(&rs).is_none());
+}
