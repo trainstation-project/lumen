@@ -1587,6 +1587,37 @@ fn devices_run_the_passes_they_list() {
 }
 
 #[test]
+fn overlap_prefetches_all_gather_before_compute() {
+    let mut g = Graph::new();
+    let p0 = g.input(ty(&[4, 8]));
+    let p1 = g.input(ty(&[4, 8]));
+    let x = g.input(ty(&[2, 4, 8]));
+
+    let g0 = apply(&mut g, Primitive::AllGather { ranks: vec![0, 1] }, &[p0]);
+    let w0 = apply(&mut g, Primitive::DeviceWait, &[g0]);
+    let c0 = apply(&mut g, Primitive::Add, &[x, w0]);
+    let g1 = apply(&mut g, Primitive::AllGather { ranks: vec![0, 1] }, &[p1]);
+    let w1 = apply(&mut g, Primitive::DeviceWait, &[g1]);
+    let c1 = apply(&mut g, Primitive::Mul, &[c0, w1]);
+    g.set_outputs(&[c1]).unwrap();
+
+    let order = super::schedule::overlap(&g);
+    let scheduled = g.reordered(&order);
+    let pos = |v: Var| {
+        scheduled
+            .nodes()
+            .iter()
+            .position(|n| n.output == v)
+            .unwrap()
+    };
+
+    // Both AllGathers launch before c0; each DeviceWait stays right before its consumer.
+    assert!(pos(g1) < pos(c0), "{scheduled}");
+    assert!(pos(g0) < pos(w0) && pos(w0) < pos(c0), "{scheduled}");
+    assert!(pos(c0) < pos(w1) && pos(w1) < pos(c1), "{scheduled}");
+}
+
+#[test]
 fn fsdp_deduplicates_repeated_all_gather_chains() {
     let mut g = Graph::new();
     let p = g.input(ty(&[4, 8]));

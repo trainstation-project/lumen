@@ -436,4 +436,30 @@ mod collective {
             [[0, 1], [2, 3], [4, 5]]
         );
     }
+
+    #[test]
+    #[cfg(lumen_cuda_linked)]
+    fn all_gather_uses_separate_nccl_lane() {
+        use super::super::nccl::{Lane, lane};
+        use crate::graph::Primitive;
+
+        assert_eq!(
+            lane(&Primitive::AllGather { ranks: vec![0, 1] }),
+            Lane::Gather
+        );
+        assert_eq!(
+            lane(&Primitive::ReduceScatter {
+                op: Reduction::Sum,
+                ranks: vec![0, 1],
+            }),
+            Lane::Default
+        );
+        assert_eq!(
+            lane(&Primitive::AllReduce {
+                op: Reduction::Sum,
+                ranks: vec![0, 1],
+            }),
+            Lane::Default
+        );
+    }
 }
