@@ -101,6 +101,9 @@ struct Bucket {
     key: BucketKey,
     members: Vec<BucketMember>,
     bytes: usize,
+    prep: Vec<usize>,
+    deferred: Vec<usize>,
+    deferred_vals: HashSet<Var>,
 }
 
 fn is_bucket_transparent(primitive: &Primitive) -> bool {
@@ -289,11 +292,49 @@ pub(crate) fn bucket_collectives(graph: &Graph, max_bucket_bytes: usize) -> Opti
     let mut open: Option<Bucket> = None;
 
     let close = |open: &mut Option<Bucket>, buckets: &mut Vec<Bucket>| {
-        if let Some(b) = open.take()
+        if let Some(mut b) = open.take()
             && b.members.len() >= 2
         {
+            let last = b.members.last().expect("non-empty bucket").node_idx;
+            b.deferred.retain(|&d| d < last);
+            b.prep.sort_unstable();
+            b.prep.dedup();
+            b.deferred.sort_unstable();
+            b.deferred.dedup();
             buckets.push(b);
         }
+    };
+
+    let collect_prep = |b: &Bucket, src: Var| -> Option<Vec<usize>> {
+        let first = b.members[0].node_idx;
+        let mut stack = vec![src];
+        let mut prep = Vec::new();
+        let mut seen = HashSet::new();
+
+        while let Some(v) = stack.pop() {
+            let Some(d) = def_pos[v] else {
+                continue;
+            };
+
+            if d < first || !seen.insert(d) {
+                continue;
+            }
+
+            if b.deferred_vals.contains(&v)
+                || b.members.iter().any(|m| nodes[m.wait_idx].output == v)
+                || !is_bucket_transparent(&nodes[d].primitive)
+            {
+                return None;
+            }
+
+            prep.push(d);
+
+            for &u in &nodes[d].inputs {
+                stack.push(u);
+            }
+        }
+
+        Some(prep)
     };
 
     for (i, node) in nodes.iter().enumerate() {
@@ -312,15 +353,27 @@ pub(crate) fn bucket_collectives(graph: &Graph, max_bucket_bytes: usize) -> Opti
                 ty.numel() * ty.dtype.size_of()
             };
 
-            let fits = open.as_ref().is_some_and(|b| {
-                let first = b.members[0].node_idx;
-                let ready =
-                    !key.is_all_gather() || def_pos[node.inputs[0]].is_none_or(|d| d < first);
+            let join_prep = open.as_ref().and_then(|b| {
+                if b.key != key || b.bytes.saturating_add(member_bytes) > max_bucket_bytes {
+                    return None;
+                }
 
-                b.key == key && ready && b.bytes.saturating_add(member_bytes) <= max_bucket_bytes
+                let src = node.inputs[0];
+                let depends_on_bucket = b.deferred_vals.contains(&src)
+                    || b.members.iter().any(|m| nodes[m.wait_idx].output == src);
+
+                if depends_on_bucket {
+                    return None;
+                }
+
+                if key.is_all_gather() {
+                    collect_prep(b, src)
+                } else {
+                    Some(Vec::new())
+                }
             });
 
-            if !fits {
+            if join_prep.is_none() {
                 close(&mut open, &mut buckets);
             }
 
@@ -330,31 +383,57 @@ pub(crate) fn bucket_collectives(graph: &Graph, max_bucket_bytes: usize) -> Opti
                 bytes: member_bytes,
             };
 
-            match open.as_mut() {
-                Some(b) => {
+            match (open.as_mut(), join_prep) {
+                (Some(b), Some(prep)) => {
                     b.bytes += member.bytes;
+                    b.prep.extend(prep);
                     b.members.push(member);
                 }
-                None => {
+                _ => {
+                    let mut deferred_vals = HashSet::new();
+                    deferred_vals.insert(nodes[wait_idx].output);
                     open = Some(Bucket {
                         key,
                         bytes: member.bytes,
                         members: vec![member],
+                        prep: Vec::new(),
+                        deferred: Vec::new(),
+                        deferred_vals,
                     });
+                    continue;
                 }
+            }
+
+            if let Some(b) = open.as_mut() {
+                b.deferred_vals.insert(nodes[wait_idx].output);
             }
 
             continue;
         }
 
-        if let Some(b) = open.as_ref() {
-            let consumes_bucket = node
-                .inputs
-                .iter()
-                .any(|&u| b.members.iter().any(|m| nodes[m.wait_idx].output == u));
+        if let Some(b) = open.as_mut() {
+            let is_wait_of_member = matches!(node.primitive, Primitive::DeviceWait)
+                && b.members
+                    .iter()
+                    .any(|m| m.wait_idx == i && nodes[m.node_idx].output == node.inputs[0]);
 
-            if consumes_bucket || !is_bucket_transparent(&node.primitive) {
+            if is_wait_of_member {
+                continue;
+            }
+
+            let consumes_bucket = node.inputs.iter().any(|&u| b.deferred_vals.contains(&u));
+
+            if !is_bucket_transparent(&node.primitive) {
                 close(&mut open, &mut buckets);
+            } else if consumes_bucket {
+                // Defer transparent post-processing (e.g. uneven-shard unpad slices) until after
+                // the bucketed ReduceScatter so ranks with and without unpadding bucket identically.
+                if b.key.is_all_gather() {
+                    close(&mut open, &mut buckets);
+                } else {
+                    b.deferred.push(i);
+                    b.deferred_vals.insert(node.output);
+                }
             }
         }
     }
@@ -365,23 +444,41 @@ pub(crate) fn bucket_collectives(graph: &Graph, max_bucket_bytes: usize) -> Opti
         return None;
     }
 
-    let mut emit_at: HashMap<usize, usize> = HashMap::new();
+    let mut emit_before: HashMap<usize, usize> = HashMap::new();
+    let mut emit_after: HashMap<usize, usize> = HashMap::new();
     let mut skip_nodes: HashSet<usize> = HashSet::new();
 
     for (bi, b) in buckets.iter().enumerate() {
-        let anchor = if b.key.is_all_gather() {
-            b.members[0].node_idx
+        if b.key.is_all_gather() {
+            emit_before.insert(b.members[0].node_idx, bi);
         } else {
-            b.members.last().expect("non-empty bucket").node_idx
-        };
-
-        emit_at.insert(anchor, bi);
+            emit_after.insert(b.members.last().expect("non-empty bucket").node_idx, bi);
+        }
 
         for m in &b.members {
             skip_nodes.insert(m.node_idx);
             skip_nodes.insert(m.wait_idx);
         }
+
+        for &p in &b.prep {
+            skip_nodes.insert(p);
+        }
+
+        for &d in &b.deferred {
+            skip_nodes.insert(d);
+        }
     }
+
+    let emit_node = |out: &mut Graph, map: &mut [Var], idx: usize| {
+        let node = &nodes[idx];
+        out.set_origin(node);
+        let inputs: Vec<Var> = node.inputs.iter().map(|&v| map[v]).collect();
+        let v = out
+            .apply(node.primitive.clone(), &inputs)
+            .expect("the node's own operands");
+        out.set_label(v, node.label);
+        map[node.output] = v;
+    };
 
     let mut out = Graph::new();
     let mut map: Vec<Var> = vec![0; graph.types.len()];
@@ -391,8 +488,20 @@ pub(crate) fn bucket_collectives(graph: &Graph, max_bucket_bytes: usize) -> Opti
     }
 
     for (i, node) in nodes.iter().enumerate() {
-        if let Some(&bi) = emit_at.get(&i) {
+        if let Some(&bi) = emit_before.get(&i) {
+            for &p in &buckets[bi].prep {
+                emit_node(&mut out, &mut map, p);
+            }
+
             emit_bucket(&mut out, graph, &mut map, &buckets[bi]);
+        }
+
+        if let Some(&bi) = emit_after.get(&i) {
+            emit_bucket(&mut out, graph, &mut map, &buckets[bi]);
+
+            for &d in &buckets[bi].deferred {
+                emit_node(&mut out, &mut map, d);
+            }
         }
 
         if skip_nodes.contains(&i) {
