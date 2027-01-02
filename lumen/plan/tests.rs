@@ -1099,6 +1099,136 @@ fn plans_run_on_meta_tensors_compute_nothing() {
     );
 }
 
+#[test]
+fn triton_writes_strided_checks_template_and_concat_segments() {
+    use std::sync::Arc;
+
+    use crate::codegen::devices::triton::{Kernel, Template};
+    use crate::plan::step::Step as _;
+    use crate::plan::step::triton::{TritonStep, Unsupported};
+
+    let make = |primitive: Primitive,
+                shape: &[usize],
+                template: Option<Template>,
+                output_view: Option<crate::graph::View>| {
+        let ty = TensorType::new(DType::F32, shape);
+        let base = super::StepBase {
+            primitive,
+            label: "fusion",
+            inputs: vec![(Buffer::Input(0), ty.clone())],
+            views: vec![None],
+            output: (Buffer::Input(0), ty.clone()),
+            extra_outputs: vec![(Buffer::Input(1), ty)],
+            output_views: vec![output_view, None],
+            scratch: None,
+            scope: &[],
+            sources: Vec::new(),
+            tuned: None,
+            memo: Default::default(),
+        };
+
+        let code = template.map(|t| Kernel {
+            name: "k".into(),
+            source: String::new(),
+            by_value: Vec::new(),
+            lanes: 1,
+            splits: 1,
+            segments: Vec::new(),
+            template: Some(t),
+        });
+
+        TritonStep::new(base, code, Arc::new(Unsupported))
+    };
+
+    let mut body = Graph::new();
+    let x = body.input(TensorType::new(DType::F32, &[4, 8]));
+    let y = body.apply(Add, &[x, x]).unwrap();
+    body.set_outputs(&[y]).unwrap();
+    let fusion = Primitive::Fusion {
+        name: "horizontal".into(),
+        body,
+        label: "fusion",
+    };
+
+    let strides = [16, 1];
+    assert!(
+        make(fusion.clone(), &[4, 8], Some(Template::Horizontal), None).writes_strided(
+            0,
+            &[4, 8],
+            &strides
+        )
+    );
+    assert!(
+        make(fusion.clone(), &[4, 8], Some(Template::Horizontal), None).writes_strided(
+            1,
+            &[4, 8],
+            &strides
+        )
+    );
+    assert!(
+        make(fusion.clone(), &[4, 8], Some(Template::Elementwise), None).writes_strided(
+            0,
+            &[4, 8],
+            &strides
+        )
+    );
+    assert!(
+        !make(fusion.clone(), &[4, 8], Some(Template::Horizontal), None).writes_strided(
+            0,
+            &[8, 4],
+            &strides
+        )
+    );
+    assert!(!make(fusion.clone(), &[4, 8], None, None).writes_strided(0, &[4, 8], &strides));
+    assert!(
+        !make(
+            fusion.clone(),
+            &[4, 8],
+            Some(Template::DynamicUpdateSlice),
+            None
+        )
+        .writes_strided(0, &[4, 8], &strides)
+    );
+    assert!(
+        !make(
+            fusion,
+            &[4, 8],
+            Some(Template::Horizontal),
+            Some(crate::graph::View {
+                offset: 0,
+                strides: vec![8, 1],
+            })
+        )
+        .writes_strided(0, &[4, 8], &strides)
+    );
+
+    let mut concat = Graph::new();
+    let a = concat.input(TensorType::new(DType::F32, &[2, 8]));
+    let b = concat.input(TensorType::new(DType::F32, &[2, 8]));
+    let c = concat
+        .apply(
+            Primitive::Concatenate {
+                dimension: 0,
+                in_place: false,
+            },
+            &[a, b],
+        )
+        .unwrap();
+    concat.set_outputs(&[c]).unwrap();
+    let concat_fusion = Primitive::Fusion {
+        name: "horizontal".into(),
+        body: concat,
+        label: "fusion",
+    };
+    assert!(
+        !make(concat_fusion, &[4, 8], Some(Template::Horizontal), None).writes_strided(
+            0,
+            &[4, 8],
+            &strides
+        )
+    );
+}
+
 #[cfg(lumen_mps_linked)]
 pub(crate) mod mps {
     use super::Primitive::*;
