@@ -60,6 +60,33 @@ def test_a_dot_batched_over_split_dimensions_agrees_with_numpy(device, dtype):
     assert np.abs(floats(out) - expected).max() <= {"float32": 1e-5, "bfloat16": 1e-2}[dtype] * np.abs(expected).max()
 
 
+@pytest.mark.cuda
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
+def test_cuda_canonicalizes_higher_rank_and_multi_contracting_dots(dtype):
+    if not lumen.cuda.is_available():
+        pytest.skip("cuda is not available")
+    q, k = placed([2, 64, 4, 32], dtype, "cuda"), placed([2, 96, 4, 32], dtype, "cuda", seed=1)
+    dims4 = (((3,), (3,)), ((0, 2), (0, 2)))
+    out4 = lumen.compile(lambda q, k: prims.dot_general(q, k, dims4, "float32").to(dtype=dtype))(q, k)
+    assert list(out4.shape) == [2, 4, 64, 96]
+    want4 = np.einsum("bshd,bthd->bhst", floats(q), floats(k))
+    assert np.abs(floats(out4) - want4).max() <= 1e-2 * np.abs(want4).max()
+
+    a, b = placed([16, 8, 16], dtype, "cuda", seed=2), placed([8, 16, 32], dtype, "cuda", seed=3)
+    dimsk = (((1, 2), (0, 1)), ((), ()))
+    outk = lumen.compile(lambda a, b: prims.dot_general(a, b, dimsk, "float32").to(dtype=dtype))(a, b)
+    assert list(outk.shape) == [16, 32]
+    wantk = np.einsum("mkl,kln->mn", floats(a), floats(b))
+    assert np.abs(floats(outk) - wantk).max() <= 1e-2 * np.abs(wantk).max()
+
+    x, w = placed([2, 8, 32], dtype, "cuda", seed=4), placed([32, 16], dtype, "cuda", seed=5)
+    dimsm = (((2,), (0,)), ((), ()))
+    outm = lumen.compile(lambda x, w: prims.dot_general(x, w, dimsm, "float32").to(dtype=dtype))(x, w)
+    assert list(outm.shape) == [2, 8, 16]
+    wantm = floats(x) @ floats(w)
+    assert np.abs(floats(outm) - wantm).max() <= 1e-2 * np.abs(wantm).max()
+
+
 def test_matmul_folds_a_batch_times_a_matrix():
     m = lambda *s: lumen.empty(list(s), device="meta")  # noqa: E731
     g = lumen.make_graph(lambda x, w: F.matmul(x, w, "float32", x.dtype))(m(2, 3, 4), m(4, 5))

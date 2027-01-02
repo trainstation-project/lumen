@@ -350,10 +350,9 @@ fn dot_operands_are_put_in_matmul_form_by_a_transpose_step() {
     let canonical =
         crate::graph_compiler::pass_container::rewritten::<crate::codegen::devices::mps::Mps, _>(
             &g,
-            crate::graph_compiler::passes::canonicalize_dots::CanonicalizeDots {
-                readable:
-                    <crate::codegen::devices::mps::Mps as crate::graph_compiler::passes::canonicalize_dots::DotLayouts>::readable,
-            },
+            crate::graph_compiler::passes::canonicalize_dots::CanonicalizeDots::of::<
+                crate::codegen::devices::mps::Mps,
+            >(),
         );
 
     assert_eq!(
@@ -387,10 +386,9 @@ fn dot_operands_are_put_in_matmul_form_by_a_transpose_step() {
             _,
         >(
             &g,
-            crate::graph_compiler::passes::canonicalize_dots::CanonicalizeDots {
-                readable:
-                    <crate::codegen::devices::mps::Mps as crate::graph_compiler::passes::canonicalize_dots::DotLayouts>::readable,
-            },
+            crate::graph_compiler::passes::canonicalize_dots::CanonicalizeDots::of::<
+                crate::codegen::devices::mps::Mps,
+            >(),
         )),
         ["dot_general"]
     );

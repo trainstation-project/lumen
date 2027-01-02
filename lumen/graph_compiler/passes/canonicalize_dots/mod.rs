@@ -11,6 +11,7 @@ use crate::graph_compiler::device::DeviceModule;
 use crate::graph_compiler::passes::{CompilerPass, Module};
 
 pub(crate) type Readable = fn(&Primitive, [&TensorType; 2], usize) -> bool;
+pub(crate) type Flatten = fn(&Primitive, [&TensorType; 2]) -> bool;
 
 pub(crate) struct MatmulOrder {
     pub lhs: Vec<usize>,
@@ -51,16 +52,22 @@ pub(crate) trait DotLayouts {
         operands: [&crate::graph::TensorType; 2],
         k: usize,
     ) -> bool;
+
+    fn flatten(_dot: &crate::graph::Primitive, _operands: [&crate::graph::TensorType; 2]) -> bool {
+        false
+    }
 }
 
 pub(crate) struct CanonicalizeDots {
     pub readable: Readable,
+    pub flatten: Flatten,
 }
 
 impl CanonicalizeDots {
     pub(crate) fn of<D: DotLayouts>() -> Self {
         CanonicalizeDots {
             readable: D::readable,
+            flatten: D::flatten,
         }
     }
 }
@@ -72,11 +79,11 @@ impl<D: DotLayouts> CompilerPass<DeviceModule<'_, D>> for CanonicalizeDots {
 
     fn apply(&mut self, m: &mut DeviceModule<'_, D>) -> Result<(), String> {
         let graph = m.graph();
-        let readable = self.readable;
+        let (readable, flatten) = (self.readable, self.flatten);
 
         let mut out = Graph::new();
         let mut map: Vec<Var> = vec![0; graph.types.len()];
-        let mut transposes = false;
+        let mut changed = false;
 
         for &v in graph.inputs() {
             map[v] = out.input(graph.type_of(v).clone());
@@ -85,6 +92,7 @@ impl<D: DotLayouts> CompilerPass<DeviceModule<'_, D>> for CanonicalizeDots {
         for node in graph.nodes() {
             out.set_origin(node);
             let mut inputs: Vec<Var> = node.inputs.iter().map(|&v| map[v]).collect();
+            let mut reshape_out: Option<Vec<usize>> = None;
 
             let primitive = match &node.primitive {
                 p @ Primitive::DotGeneral {
@@ -100,7 +108,11 @@ impl<D: DotLayouts> CompilerPass<DeviceModule<'_, D>> for CanonicalizeDots {
                     let (mut lc, mut rc) = (lhs_contracting.clone(), rhs_contracting.clone());
                     let (mut lb, mut rb) = (lhs_batch.clone(), rhs_batch.clone());
 
-                    let mut transposed = |input: &mut Var, permutation: &[usize]| {
+                    let mut transposed = |input: &mut Var, permutation: &[usize]| -> bool {
+                        if permutation.iter().enumerate().all(|(i, &d)| i == d) {
+                            return false;
+                        }
+
                         let t = Primitive::Transpose {
                             permutation: permutation.to_vec(),
                         };
@@ -108,20 +120,73 @@ impl<D: DotLayouts> CompilerPass<DeviceModule<'_, D>> for CanonicalizeDots {
                         *input = out
                             .apply(t, &[*input])
                             .expect("a permutation of its dimensions");
+
+                        true
                     };
 
-                    if !readable(p, [lhs, rhs], 0) {
-                        transposes = true;
+                    if flatten(p, [lhs, rhs]) {
                         transposed(&mut inputs[0], &order.lhs);
-                        let (i, j) = order.lhs_split;
-                        (lb, lc) = ((0..i).collect(), (j..order.lhs.len()).collect());
-                    }
-
-                    if !readable(p, [lhs, rhs], 1) {
-                        transposes = true;
                         transposed(&mut inputs[1], &order.rhs);
-                        let (i, j) = order.rhs_split;
-                        (rb, rc) = ((0..i).collect(), (i..j).collect());
+                        changed = true;
+
+                        let prod = |shape: &[usize], dims: &[usize]| -> usize {
+                            dims.iter().map(|&d| shape[d]).product()
+                        };
+
+                        let (ls, lf) = order.lhs_split;
+                        let (_, rf) = order.rhs_split;
+                        let b = prod(&lhs.shape, &order.lhs[..ls]);
+                        let m = prod(&lhs.shape, &order.lhs[ls..lf]);
+                        let k = prod(&lhs.shape, &order.lhs[lf..]);
+                        let n = prod(&rhs.shape, &order.rhs[rf..]);
+                        let batched = !lhs_batch.is_empty();
+
+                        let (lhs_target, rhs_target, dot_out) = if batched {
+                            (vec![b, m, k], vec![b, k, n], vec![b, m, n])
+                        } else {
+                            (vec![m, k], vec![k, n], vec![m, n])
+                        };
+
+                        let mut reshaped = |input: &mut Var, target: Vec<usize>| {
+                            if out.type_of(*input).shape != target {
+                                *input = out
+                                    .apply(Primitive::Reshape { new_sizes: target }, &[*input])
+                                    .expect("a reshape of the same elements");
+                            }
+                        };
+
+                        reshaped(&mut inputs[0], lhs_target);
+                        reshaped(&mut inputs[1], rhs_target);
+
+                        let orig_out = &graph.type_of(node.output).shape;
+
+                        if *orig_out != dot_out {
+                            reshape_out = Some(orig_out.clone());
+                        }
+
+                        if batched {
+                            lb = vec![0];
+                            rb = vec![0];
+                            lc = vec![2];
+                            rc = vec![1];
+                        } else {
+                            lb = Vec::new();
+                            rb = Vec::new();
+                            lc = vec![1];
+                            rc = vec![0];
+                        }
+                    } else {
+                        if !readable(p, [lhs, rhs], 0) && transposed(&mut inputs[0], &order.lhs) {
+                            changed = true;
+                            let (i, j) = order.lhs_split;
+                            (lb, lc) = ((0..i).collect(), (j..order.lhs.len()).collect());
+                        }
+
+                        if !readable(p, [lhs, rhs], 1) && transposed(&mut inputs[1], &order.rhs) {
+                            changed = true;
+                            let (i, j) = order.rhs_split;
+                            (rb, rc) = ((0..i).collect(), (i..j).collect());
+                        }
                     }
 
                     Primitive::DotGeneral {
@@ -136,14 +201,21 @@ impl<D: DotLayouts> CompilerPass<DeviceModule<'_, D>> for CanonicalizeDots {
                 p => p.clone(),
             };
 
-            map[node.output] = out
+            let mut v = out
                 .apply(primitive, &inputs)
                 .expect("a rewrite keeps the node's type");
 
-            out.set_label(map[node.output], node.label);
+            if let Some(new_sizes) = reshape_out {
+                v = out
+                    .apply(Primitive::Reshape { new_sizes }, &[v])
+                    .expect("a reshape of the dot's output");
+            }
+
+            out.set_label(v, node.label);
+            map[node.output] = v;
         }
 
-        if !transposes {
+        if !changed {
             return Ok(());
         }
 

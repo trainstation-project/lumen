@@ -2181,3 +2181,154 @@ fn fsdp_buckets_uneven_all_gathers_with_interleaved_pad() {
     assert_eq!(bucketed.type_of(bucketed.outputs()[0]).shape, vec![2, 3, 3]);
     assert_eq!(bucketed.type_of(bucketed.outputs()[1]).shape, vec![2, 3, 3]);
 }
+
+#[test]
+fn cuda_canonicalize_dots_keeps_rank2_and_rank3_zero_copy() {
+    use crate::graph_compiler::pass_container::rewritten;
+    use crate::graph_compiler::passes::canonicalize_dots::CanonicalizeDots;
+
+    // Rank-2 transposed and rank-3 with non-leading batch stay untouched.
+    let mut g = Graph::new();
+    let a = g.input(ty(&[8, 4]));
+    let b = g.input(ty(&[6, 8]));
+    let y0 = apply(
+        &mut g,
+        Primitive::DotGeneral {
+            lhs_contracting: vec![0],
+            rhs_contracting: vec![1],
+            lhs_batch: vec![],
+            rhs_batch: vec![],
+            accum_dtype: DType::F32,
+            output_dtype: DType::F32,
+        },
+        &[a, b],
+    );
+    let c = g.input(ty(&[4, 2, 8]));
+    let d = g.input(ty(&[8, 2, 6]));
+    let y1 = apply(
+        &mut g,
+        Primitive::DotGeneral {
+            lhs_contracting: vec![2],
+            rhs_contracting: vec![0],
+            lhs_batch: vec![1],
+            rhs_batch: vec![1],
+            accum_dtype: DType::F32,
+            output_dtype: DType::F32,
+        },
+        &[c, d],
+    );
+    g.set_outputs(&[y0, y1]).unwrap();
+
+    let out = rewritten::<crate::codegen::devices::cuda::Cuda, _>(
+        &g,
+        CanonicalizeDots::of::<crate::codegen::devices::cuda::Cuda>(),
+    );
+    assert_eq!(
+        out.nodes()
+            .iter()
+            .map(|n| n.primitive.name())
+            .collect::<Vec<_>>(),
+        vec!["dot_general", "dot_general"]
+    );
+}
+
+#[test]
+fn cuda_canonicalize_dots_flattens_rank4_multi_k_and_mismatched_rank() {
+    use crate::graph_compiler::pass_container::rewritten;
+    use crate::graph_compiler::passes::canonicalize_dots::CanonicalizeDots;
+
+    let run = |g: &Graph, inputs: &[crate::Tensor]| {
+        let out = rewritten::<crate::codegen::devices::cuda::Cuda, _>(
+            g,
+            CanonicalizeDots::of::<crate::codegen::devices::cuda::Cuda>(),
+        );
+        let want = g.run(inputs).unwrap();
+        let got = out.run(inputs).unwrap();
+        assert_eq!(got[0].shape(), want[0].shape());
+        assert_eq!(got[0].to_vec::<f32>(), want[0].to_vec::<f32>());
+        out
+    };
+
+    let t = |shape: &[usize], seed: u32| {
+        let n: usize = shape.iter().product();
+        let data: Vec<f32> = (0..n)
+            .map(|i| ((i as u32 + seed) % 7) as f32 * 0.25)
+            .collect();
+        crate::Tensor::from_slice(&data, DType::F32).reshape(shape)
+    };
+
+    // Rank-4 split-batch dot: [2, 3, 4, 5] x [2, 6, 4, 5] -> [2, 4, 3, 6].
+    let mut g4 = Graph::new();
+    let q = g4.input(ty(&[2, 3, 4, 5]));
+    let k = g4.input(ty(&[2, 6, 4, 5]));
+    let y = apply(
+        &mut g4,
+        Primitive::DotGeneral {
+            lhs_contracting: vec![3],
+            rhs_contracting: vec![3],
+            lhs_batch: vec![0, 2],
+            rhs_batch: vec![0, 2],
+            accum_dtype: DType::F32,
+            output_dtype: DType::F32,
+        },
+        &[q, k],
+    );
+    g4.set_outputs(&[y]).unwrap();
+    let out4 = run(&g4, &[t(&[2, 3, 4, 5], 1), t(&[2, 6, 4, 5], 3)]);
+    let dot4 = out4
+        .nodes()
+        .iter()
+        .find(|n| matches!(n.primitive, Primitive::DotGeneral { .. }))
+        .unwrap();
+    assert_eq!(out4.type_of(dot4.output).shape, vec![8, 3, 6]);
+
+    // Multi-contracting dot: [4, 2, 3] x [2, 3, 5] -> [4, 5].
+    let mut gk = Graph::new();
+    let a = gk.input(ty(&[4, 2, 3]));
+    let b = gk.input(ty(&[2, 3, 5]));
+    let y = apply(
+        &mut gk,
+        Primitive::DotGeneral {
+            lhs_contracting: vec![1, 2],
+            rhs_contracting: vec![0, 1],
+            lhs_batch: vec![],
+            rhs_batch: vec![],
+            accum_dtype: DType::F32,
+            output_dtype: DType::F32,
+        },
+        &[a, b],
+    );
+    gk.set_outputs(&[y]).unwrap();
+    let outk = run(&gk, &[t(&[4, 2, 3], 2), t(&[2, 3, 5], 5)]);
+    assert!(
+        !outk
+            .nodes()
+            .iter()
+            .any(|n| matches!(n.primitive, Primitive::Transpose { .. }))
+    );
+
+    // Mismatched-rank dot: [2, 4, 5] x [5, 3] -> [2, 4, 3].
+    let mut gm = Graph::new();
+    let a = gm.input(ty(&[2, 4, 5]));
+    let b = gm.input(ty(&[5, 3]));
+    let y = apply(
+        &mut gm,
+        Primitive::DotGeneral {
+            lhs_contracting: vec![2],
+            rhs_contracting: vec![0],
+            lhs_batch: vec![],
+            rhs_batch: vec![],
+            accum_dtype: DType::F32,
+            output_dtype: DType::F32,
+        },
+        &[a, b],
+    );
+    gm.set_outputs(&[y]).unwrap();
+    let outm = run(&gm, &[t(&[2, 4, 5], 0), t(&[5, 3], 4)]);
+    let dotm = outm
+        .nodes()
+        .iter()
+        .find(|n| matches!(n.primitive, Primitive::DotGeneral { .. }))
+        .unwrap();
+    assert_eq!(outm.type_of(dotm.output).shape, vec![8, 3]);
+}
