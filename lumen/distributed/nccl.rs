@@ -268,10 +268,6 @@ pub(crate) fn device_wait(x: &Tensor) -> Result<(), String> {
         return Ok(());
     };
 
-    if !crate::runtime::stream::cuda::launch_stream().is_null() {
-        return Ok(());
-    }
-
     let done = DONE
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -280,10 +276,11 @@ pub(crate) fn device_wait(x: &Tensor) -> Result<(), String> {
         .unwrap_or_default();
 
     CUDA.set_device(device);
+    let target = crate::runtime::stream::cuda::launch_stream();
 
     for Handle(event) in done {
-        // CUDA frees the destroyed event once the wait on it completes.
-        let waited = unsafe { ffi::cudaStreamWaitEvent(std::ptr::null_mut(), event, 0) };
+        // CUDA frees the destroyed event (or keeps the captured graph edge) once the wait is posted.
+        let waited = unsafe { ffi::cudaStreamWaitEvent(target, event, 0) };
 
         unsafe { ffi::cudaEventDestroy(event) };
 
@@ -499,23 +496,30 @@ pub(crate) fn run(primitive: &Primitive, inputs: &[Tensor], out: &Tensor) -> Res
 
     let lane = lane(primitive);
     let capture = crate::runtime::stream::cuda::launch_stream();
-    let capturing = !capture.is_null();
 
     let group = Group {
         nccl,
         comm: communicator(nccl, ranks, device, lane)?,
-        stream: if capturing {
-            capture
-        } else {
-            stream(device, lane)?
-        },
+        stream: stream(device, lane)?,
         rank: position(ranks, super::get_rank()?, "rank")?,
         size: ranks.len(),
         device,
     };
 
-    if !capturing {
+    if capture.is_null() {
         crate::runtime::stream::cuda::wait(device, group.stream as usize);
+    } else {
+        // Fork the captured graph from the compute stream onto this NCCL lane's stream.
+        let mut fork = std::ptr::null_mut();
+        cuda_checked("cudaEventCreateWithFlags", device, unsafe {
+            ffi::cudaEventCreateWithFlags(&mut fork, EVENT_DISABLE_TIMING)
+        })?;
+        cuda_checked("cudaEventRecord", device, unsafe {
+            ffi::cudaEventRecord(fork, capture)
+        })?;
+        let waited = unsafe { ffi::cudaStreamWaitEvent(group.stream, fork, 0) };
+        unsafe { ffi::cudaEventDestroy(fork) };
+        cuda_checked("cudaStreamWaitEvent", device, waited)?;
     }
 
     let x = inputs.first();
@@ -533,12 +537,6 @@ pub(crate) fn run(primitive: &Primitive, inputs: &[Tensor], out: &Tensor) -> Res
             &out_type,
         )?
     };
-
-    // During CUDA graph capture the collective runs on the capturing stream, so later kernels
-    // are already ordered after it and creating/recording events is illegal.
-    if capturing {
-        return Ok(());
-    }
 
     let mut event = std::ptr::null_mut();
 
