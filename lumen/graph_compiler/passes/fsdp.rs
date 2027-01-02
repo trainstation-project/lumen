@@ -287,13 +287,13 @@ pub(crate) fn reorder_casts(graph: &Graph) -> Option<Graph> {
     Some(out)
 }
 
-/// Reorders contiguous independent `AllReduce` runs by producer position so the earliest-ready
-/// gradients enter the first bucket and launch before backward finishes.
+/// Reverses contiguous independent `AllReduce` runs so backward-late parameters (like `head`)
+/// enter the first bucket and early parameters (like `embed`) enter the last bucket, matching
+/// PyTorch DDP's reverse parameter order.
 pub(crate) fn order_all_reduces(graph: &Graph) -> Option<Graph> {
     struct ArMember {
         node_idx: usize,
         wait_idx: usize,
-        ready_at: usize,
         deferred: Vec<usize>,
     }
 
@@ -306,12 +306,9 @@ pub(crate) fn order_all_reduces(graph: &Graph) -> Option<Graph> {
     }
 
     let nodes = graph.nodes();
-    let mut def_pos: Vec<Option<usize>> = vec![None; graph.types.len()];
     let mut readers: Vec<Vec<usize>> = vec![Vec::new(); graph.types.len()];
 
     for (i, node) in nodes.iter().enumerate() {
-        def_pos[node.output] = Some(i);
-
         for &u in &node.inputs {
             readers[u].push(i);
         }
@@ -342,12 +339,7 @@ pub(crate) fn order_all_reduces(graph: &Graph) -> Option<Graph> {
         if let Some(run) = open.take()
             && run.members.len() >= 2
         {
-            let mut order: Vec<usize> = (0..run.members.len()).collect();
-            order.sort_by_key(|&k| (run.members[k].ready_at, k));
-
-            if order.iter().enumerate().any(|(pos, &k)| pos != k) {
-                runs.push(run);
-            }
+            runs.push(run);
         }
     };
 
@@ -361,7 +353,6 @@ pub(crate) fn order_all_reduces(graph: &Graph) -> Option<Graph> {
             };
 
             let src = node.inputs[0];
-            let ready_at = def_pos[src].map_or(0, |p| p + 1);
             let same_run = open
                 .as_ref()
                 .is_some_and(|r| r.key == key && !r.val_owner.contains_key(&src));
@@ -376,7 +367,6 @@ pub(crate) fn order_all_reduces(graph: &Graph) -> Option<Graph> {
                     members: vec![ArMember {
                         node_idx: i,
                         wait_idx,
-                        ready_at,
                         deferred: Vec::new(),
                     }],
                     neutral: Vec::new(),
@@ -388,7 +378,6 @@ pub(crate) fn order_all_reduces(graph: &Graph) -> Option<Graph> {
                 r.members.push(ArMember {
                     node_idx: i,
                     wait_idx,
-                    ready_at,
                     deferred: Vec::new(),
                 });
             }
@@ -493,11 +482,7 @@ pub(crate) fn order_all_reduces(graph: &Graph) -> Option<Graph> {
                 emit_node(&mut out, &mut map, n);
             }
 
-            let mut order: Vec<usize> = (0..r.members.len()).collect();
-            order.sort_by_key(|&k| (r.members[k].ready_at, k));
-
-            for k in order {
-                let m = &r.members[k];
+            for m in r.members.iter().rev() {
                 emit_node(&mut out, &mut map, m.node_idx);
                 emit_node(&mut out, &mut map, m.wait_idx);
 

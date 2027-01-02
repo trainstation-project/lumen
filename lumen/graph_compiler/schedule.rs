@@ -236,14 +236,35 @@ pub(crate) fn overlap(graph: &Graph) -> Vec<usize> {
     let Deps { operands, users } = deps(graph);
     let wait = |i: usize| matches!(nodes[i].primitive, Primitive::DeviceWait);
 
-    let mut feeds: Vec<bool> = nodes
+    let mut producer = vec![None; graph.types.len()];
+
+    for (i, node) in nodes.iter().enumerate() {
+        producer[node.output] = Some(i);
+    }
+
+    // Track each node's earliest collective along data deps (not `last_collective`)
+    // so the first collective's producers run ahead of later collectives' producers.
+    let mut earliest: Vec<usize> = nodes
         .iter()
-        .map(|node| node.primitive.is_collective())
+        .enumerate()
+        .map(|(i, node)| {
+            if node.primitive.is_collective() {
+                i
+            } else {
+                usize::MAX
+            }
+        })
         .collect();
 
     for i in (0..nodes.len()).rev() {
-        if feeds[i] {
-            operands[i].iter().for_each(|&o| feeds[o] = true);
+        let e = earliest[i];
+
+        if e < usize::MAX {
+            for &v in &nodes[i].inputs {
+                if let Some(o) = producer[v] {
+                    earliest[o] = earliest[o].min(e);
+                }
+            }
         }
     }
 
@@ -253,11 +274,11 @@ pub(crate) fn overlap(graph: &Graph) -> Vec<usize> {
         waits[i] = wait(i) || operands[i].iter().any(|&o| waits[o]);
     }
 
-    // Collectives first, wait-dependent nodes last, tie-break by program order.
-    let rank = |i: usize| Reverse((!feeds[i], waits[i], i));
+    // Earliest collective's deps first, wait-dependent nodes last, tie-break by program order.
+    let rank = |i: usize| Reverse((earliest[i], waits[i], i));
     let mut waiting: Vec<usize> = operands.iter().map(Vec::len).collect();
 
-    let mut ready: BinaryHeap<Reverse<(bool, bool, usize)>> = (0..nodes.len())
+    let mut ready: BinaryHeap<Reverse<(usize, bool, usize)>> = (0..nodes.len())
         .filter(|&i| waiting[i] == 0)
         .map(rank)
         .collect();

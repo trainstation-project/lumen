@@ -60,6 +60,14 @@ fn rewrite(graph: &Graph, groups: &[Group]) -> Graph {
     };
 
     let mut pending: Vec<usize> = (0..nodes.len()).collect();
+    // Preserve collective order across deferred fixpoint passes so later buckets never leapfrog
+    // earlier ones whose merged weight gradients are emitted on a later pass.
+    let mut collectives: std::collections::VecDeque<usize> = nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.primitive.is_collective())
+        .map(|(i, _)| i)
+        .collect();
 
     loop {
         let before = pending.len();
@@ -201,6 +209,10 @@ fn rewrite(graph: &Graph, groups: &[Group]) -> Graph {
                     false
                 }
                 None => {
+                    if node.primitive.is_collective() && collectives.front().copied() != Some(i) {
+                        return true;
+                    }
+
                     let Some(inputs) = node
                         .inputs
                         .iter()
@@ -209,6 +221,10 @@ fn rewrite(graph: &Graph, groups: &[Group]) -> Graph {
                     else {
                         return true;
                     };
+
+                    if node.primitive.is_collective() {
+                        collectives.pop_front();
+                    }
 
                     let v = out
                         .apply(node.primitive.clone(), &inputs)
