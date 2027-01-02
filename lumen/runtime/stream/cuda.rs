@@ -59,6 +59,7 @@ pub(crate) mod ffi {
             nodes: *mut *mut c_void,
             count: *mut usize,
         ) -> i32;
+        pub fn cudaGraphNodeGetType(node: *mut c_void, kind: *mut i32) -> i32;
         pub fn cudaGraphDestroy(graph: *mut c_void) -> i32;
         pub fn cudaGraphExecDestroy(exec: *mut c_void) -> i32;
         pub fn cudaGetErrorString(err: i32) -> *const std::ffi::c_char;
@@ -161,13 +162,27 @@ impl CudaGraph {
         let mut nodes = 0;
 
         unsafe { ffi::cudaGraphGetNodes(graph, std::ptr::null_mut(), &mut nodes) };
-        self.labels = vec![None; nodes];
+        let mut all_labels = vec![None; nodes];
 
         for (labelled, at) in steps {
             for node in at.filter(|&n| n < nodes) {
-                self.labels[node] = Some(labelled.clone());
+                all_labels[node] = Some(labelled.clone());
             }
         }
+
+        // Only kernel, memcpy, and memset nodes emit CUPTI work records on replay;
+        // drop non-work nodes (e.g. NCCL event/empty nodes) so replay counts match.
+        let mut handles = vec![std::ptr::null_mut(); nodes];
+        unsafe { ffi::cudaGraphGetNodes(graph, handles.as_mut_ptr(), &mut nodes) };
+        self.labels = handles
+            .into_iter()
+            .zip(all_labels)
+            .filter_map(|(node, label)| {
+                let mut kind = -1i32;
+                let ok = unsafe { ffi::cudaGraphNodeGetType(node, &mut kind) } == 0;
+                (ok && matches!(kind, 0..=2)).then_some(label)
+            })
+            .collect();
 
         let mut exec = std::ptr::null_mut();
         let made = checked(
