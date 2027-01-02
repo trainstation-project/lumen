@@ -268,6 +268,10 @@ pub(crate) fn device_wait(x: &Tensor) -> Result<(), String> {
         return Ok(());
     };
 
+    if !crate::runtime::stream::cuda::launch_stream().is_null() {
+        return Ok(());
+    }
+
     let done = DONE
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -494,17 +498,25 @@ pub(crate) fn run(primitive: &Primitive, inputs: &[Tensor], out: &Tensor) -> Res
         .ok_or_else(|| format!("{}: not an NCCL collective", primitive.name()))?;
 
     let lane = lane(primitive);
+    let capture = crate::runtime::stream::cuda::launch_stream();
+    let capturing = !capture.is_null();
 
     let group = Group {
         nccl,
         comm: communicator(nccl, ranks, device, lane)?,
-        stream: stream(device, lane)?,
+        stream: if capturing {
+            capture
+        } else {
+            stream(device, lane)?
+        },
         rank: position(ranks, super::get_rank()?, "rank")?,
         size: ranks.len(),
         device,
     };
 
-    crate::runtime::stream::cuda::wait(device, group.stream as usize);
+    if !capturing {
+        crate::runtime::stream::cuda::wait(device, group.stream as usize);
+    }
 
     let x = inputs.first();
     let x_type = x.map(|x| TensorType::new(x.dtype(), x.shape()));
@@ -521,6 +533,12 @@ pub(crate) fn run(primitive: &Primitive, inputs: &[Tensor], out: &Tensor) -> Res
             &out_type,
         )?
     };
+
+    // During CUDA graph capture the collective runs on the capturing stream, so later kernels
+    // are already ordered after it and creating/recording events is illegal.
+    if capturing {
+        return Ok(());
+    }
 
     let mut event = std::ptr::null_mut();
 
