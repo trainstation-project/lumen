@@ -7,7 +7,7 @@ use super::ElementwiseCodegen;
 use crate::codegen::devices::cuda::{Cuda, cute_type, unsigned};
 use crate::codegen::dot_general::GemmCodegen;
 use crate::codegen::emitter::Emit;
-use crate::codegen::emitter::cuda::Emitter;
+use crate::codegen::emitter::cuda::{Emitter, compute_capability, emit_packed_outputs};
 use crate::codegen::kernel::Kernel;
 use crate::codegen::kinds::gemm_dot;
 use crate::codegen::store::triton::gather_index;
@@ -42,64 +42,117 @@ impl ElementwiseCodegen for Cuda {
         _: &HashMap<usize, (usize, Vec<usize>)>,
         layouts: &Layouts,
     ) -> Result<(String, String), String> {
-        let mut emitter = Emitter::new(body, by_value);
-        emitter.strides = layouts.inputs.clone();
-        emitter.indent = " ".repeat(4);
+        elementwise_for(body, by_value, layouts, 0)
+    }
+}
 
-        let n = body
-            .outputs()
-            .iter()
-            .map(|&v| body.type_of(v).numel())
-            .max()
-            .unwrap_or(0);
+fn elementwise_for(
+    body: &Graph,
+    by_value: &[bool],
+    layouts: &Layouts,
+    device: usize,
+) -> Result<(String, String), String> {
+    let mut emitter = Emitter::new(body, by_value);
+    emitter.strides = layouts.inputs.clone();
+    emitter.indent = " ".repeat(4);
 
-        let mut stores = String::new();
-        let mut written = Vec::new();
+    let n = body
+        .outputs()
+        .iter()
+        .map(|&v| body.type_of(v).numel())
+        .max()
+        .unwrap_or(0);
 
-        for (k, &v) in body.outputs().iter().enumerate() {
-            let value = emitter.value(v, "j".into());
+    let mut stores = String::new();
+    let mut written = Vec::new();
 
-            let value = match body.type_of(v).dtype {
-                DType::Bool => format!("cutlass.Boolean({value}).to(cutlass.Uint8)"),
-                _ => value,
-            };
+    for (k, &v) in body.outputs().iter().enumerate() {
+        let value = emitter.value(v, "j".into());
 
-            let at = gather_index("j", &body.type_of(v).shape, &layouts.outputs[k]);
+        let value = match body.type_of(v).dtype {
+            DType::Bool => format!("cutlass.Boolean({value}).to(cutlass.Uint8)"),
+            _ => value,
+        };
 
-            match at == "j" {
-                true => {
-                    written.push(k);
-                    writeln!(stores, "    fout{k}[v] = {value}").unwrap();
-                }
-                false => writeln!(stores, "    out{k}[{at}] = {value}").unwrap(),
+        let at = gather_index("j", &body.type_of(v).shape, &layouts.outputs[k]);
+
+        match at == "j" {
+            true => {
+                written.push(k);
+                writeln!(stores, "    fout{k}[v] = {value}").unwrap();
             }
+            false => writeln!(stores, "    out{k}[{at}] = {value}").unwrap(),
         }
+    }
 
-        let listed = |ks: &mut dyn Iterator<Item = usize>| -> String {
-            format!("({})", ks.map(|k| format!("{k}, ")).collect::<String>())
-        };
+    let listed = |ks: &mut dyn Iterator<Item = usize>| -> String {
+        format!("({})", ks.map(|k| format!("{k}, ")).collect::<String>())
+    };
 
-        let fragments_in = listed(&mut emitter.fragments.iter().copied());
-        let fragments_out = listed(&mut written.into_iter());
-        let contiguous = if emitter.scattered { "False" } else { "True" };
+    let fragments_in = listed(&mut emitter.fragments.iter().copied());
+    let fragments_out = listed(&mut written.into_iter());
+    let contiguous = if emitter.scattered { "False" } else { "True" };
 
-        let unpack = |prefix: &str, count: usize| -> String {
-            (0..count)
-                .map(|k| format!("    {prefix}{k} = {prefix}s[{k}]\n"))
-                .collect::<String>()
-        };
+    let unpack = |prefix: &str, count: usize| -> String {
+        (0..count)
+            .map(|k| format!("    {prefix}{k} = {prefix}s[{k}]\n"))
+            .collect::<String>()
+    };
 
-        let names = |prefix: &str, count: usize| -> Vec<String> {
-            (0..count).map(|k| format!("{prefix}{k}")).collect()
-        };
+    let names = |prefix: &str, count: usize| -> Vec<String> {
+        (0..count).map(|k| format!("{prefix}{k}")).collect()
+    };
 
-        let (ins, outs) = (
-            names("in", body.inputs().len()),
-            names("out", body.outputs().len()),
-        );
+    let (ins, outs) = (
+        names("in", body.inputs().len()),
+        names("out", body.outputs().len()),
+    );
 
-        let source = format!(
-            r#"import cuda.bindings.driver as cuda
+    let fast_math = crate::graph_compiler::config::config().fast_math;
+    let arch = compute_capability(device);
+    let in_contiguous: Vec<bool> = body
+        .inputs()
+        .iter()
+        .enumerate()
+        .map(|(k, &v)| {
+            layouts.inputs[k] == crate::tensor::contiguous_strides(&body.type_of(v).shape)
+        })
+        .collect();
+    let out_contiguous: Vec<bool> = body
+        .outputs()
+        .iter()
+        .enumerate()
+        .map(|(k, &v)| {
+            layouts.outputs[k] == crate::tensor::contiguous_strides(&body.type_of(v).shape)
+        })
+        .collect();
+    let (body2_def, body2_arg) = match (body.outputs().len() == 1).then(|| {
+        emit_packed_outputs(
+            body,
+            &[0],
+            by_value,
+            &in_contiguous,
+            &out_contiguous,
+            arch,
+            fast_math,
+            "    ",
+            &|k| format!("fout{k}"),
+        )
+    }) {
+        Some(Some(packed_lines)) => (
+            format!(
+                "\n\n@cute.jit\ndef BODY2(ins, outs, fins, fouts, j, v):\n{}{}{}",
+                unpack("fin", ins.len()),
+                unpack("fout", outs.len()),
+                packed_lines
+            ),
+            ", BODY2",
+        ),
+        _ => (String::new(), ""),
+    };
+
+    let source = format!(
+        r#"import cuda.bindings.driver as cuda
 import cutlass
 import cutlass.cute as cute
 from cutlass import Int32
@@ -113,7 +166,7 @@ math = {math}
 @cute.jit
 def BODY(ins, outs, fins, fouts, j, v):
     """Every output at flat index `j`, the tensors read and written at `j` through `fins` and `fouts` at `v`."""
-{unpack_ins}{unpack_outs}{unpack_fins}{unpack_fouts}{lines}{stores}
+{unpack_ins}{unpack_outs}{unpack_fins}{unpack_fouts}{lines}{stores}{body2_def}
 
 @cute.jit
 def launch(
@@ -127,42 +180,43 @@ def launch(
     """Runs the fusion's `ElementwiseKernel` on `blocks` blocks on `stream`, with vector loads and stores
     when `vectorized` (every tensor 16-byte aligned), its blocks of `threads` threads each moving `step_bytes`
     of its widest tensor a step."""
-    kernel = ElementwiseKernel(BODY, {n}, ({types}), ({spans}), {fragments_in}, {fragments_out}, {contiguous}, vectorized, threads, step_bytes)
+    kernel = ElementwiseKernel(BODY, {n}, ({types}), ({spans}), {fragments_in}, {fragments_out}, {contiguous}, vectorized, threads, step_bytes{body2_arg})
     kernel.launch([{ins}], [{outs}], blocks, stream)
 "#,
-            math = match crate::graph_compiler::config::config().fast_math {
-                true => "FAST_MATH",
-                false => "cute.math",
-            },
-            unpack_ins = unpack("in", ins.len()),
-            unpack_outs = unpack("out", outs.len()),
-            unpack_fins = unpack("fin", ins.len()),
-            unpack_fouts = unpack("fout", outs.len()),
-            lines = emitter.lines,
-            types = body
-                .inputs()
-                .iter()
-                .chain(body.outputs())
-                .map(|&v| match body.type_of(v).dtype {
-                    DType::Bool => format!("{}, ", unsigned(8)),
-                    d => format!("{}, ", cute_type(d).expect("a CuTe dtype")),
-                })
-                .collect::<String>(),
-            spans = layouts
-                .spans
-                .iter()
-                .map(|n| format!("{n}, "))
-                .collect::<String>(),
-            tensors = [ins.clone(), outs.clone()].concat().join(", "),
-            ins = ins.join(", "),
-            outs = outs.join(", "),
-        );
+        math = match fast_math {
+            true => "FAST_MATH",
+            false => "cute.math",
+        },
+        unpack_ins = unpack("in", ins.len()),
+        unpack_outs = unpack("out", outs.len()),
+        unpack_fins = unpack("fin", ins.len()),
+        unpack_fouts = unpack("fout", outs.len()),
+        lines = emitter.lines,
+        body2_def = body2_def,
+        body2_arg = body2_arg,
+        types = body
+            .inputs()
+            .iter()
+            .chain(body.outputs())
+            .map(|&v| match body.type_of(v).dtype {
+                DType::Bool => format!("{}, ", unsigned(8)),
+                d => format!("{}, ", cute_type(d).expect("a CuTe dtype")),
+            })
+            .collect::<String>(),
+        spans = layouts
+            .spans
+            .iter()
+            .map(|n| format!("{n}, "))
+            .collect::<String>(),
+        tensors = [ins.clone(), outs.clone()].concat().join(", "),
+        ins = ins.join(", "),
+        outs = outs.join(", "),
+    );
 
-        let mut hasher = DefaultHasher::new();
-        source.hash(&mut hasher);
+    let mut hasher = DefaultHasher::new();
+    source.hash(&mut hasher);
 
-        Ok((format!("cuda_elementwise_{:016x}", hasher.finish()), source))
-    }
+    Ok((format!("cuda_elementwise_{:016x}", hasher.finish()), source))
 }
 
 pub(crate) fn blocks(n: usize, widest: usize, (threads, step_bytes): Shape) -> usize {
@@ -202,7 +256,7 @@ impl Kernel for Elementwise {
             spans: tensors.iter().map(Tensor::numel).collect(),
         };
 
-        let code = generated(step, layouts)?;
+        let code = generated(step, layouts, out.device().index())?;
         let (name, source) = code.as_ref();
         crate::graph_compiler::python::cuda_launch(name, source, &tensors, outputs.len(), &[n])
     }
@@ -211,6 +265,7 @@ impl Kernel for Elementwise {
 pub(crate) fn generated(
     step: &StepBase,
     layouts: Layouts,
+    device: usize,
 ) -> Result<Arc<(String, String)>, String> {
     let key = layouts
         .inputs
@@ -240,7 +295,7 @@ pub(crate) fn generated(
             }
         };
 
-        Cuda::elementwise(&body, &by_value, &Default::default(), &layouts)
+        elementwise_for(&body, &by_value, &layouts, device)
     })
 }
 

@@ -587,7 +587,7 @@ fn reads_in_place(graph: &Graph, node: &Node, out: Var, r: Var, root: &[Var]) ->
 
     match &node.primitive {
         p if updates_operand(p) => node.inputs[1..].iter().all(|&v| root[v] != r),
-        Fusion { body, .. } => {
+        Fusion { name, body, .. } => {
             let k = graph.nodes().iter().find_map(|n| match n.primitive {
                 FusionOutput { index, .. } if n.output == out && n.inputs[0] == node.output => {
                     Some(index)
@@ -596,6 +596,11 @@ fn reads_in_place(graph: &Graph, node: &Node, out: Var, r: Var, root: &[Var]) ->
             });
 
             let written = body.outputs()[k.unwrap_or(0)];
+            let segmented = name == crate::codegen::fusion::HORIZONTAL
+                || body
+                    .outputs()
+                    .iter()
+                    .any(|&o| body.type_of(o).numel() != body.type_of(written).numel());
 
             // An update making `out` leaves untouched elements alone.
             let updates = |n: &Node, v: Var| {
@@ -628,7 +633,13 @@ fn reads_in_place(graph: &Graph, node: &Node, out: Var, r: Var, root: &[Var]) ->
                         }
                     }
 
-                    true
+                    // Horizontal segments run on separate blocks, so an input read by
+                    // another output cannot share `written`'s buffer.
+                    !(segmented
+                        && body
+                            .outputs()
+                            .iter()
+                            .any(|&o| o != written && (o == b || seen[o])))
                 })
         }
         CustomCall { mutated, .. } => {

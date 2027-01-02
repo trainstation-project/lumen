@@ -630,3 +630,398 @@ impl<'a> Emit<'a> for Emitter<'a> {
         name
     }
 }
+
+pub(crate) fn compute_capability(device: usize) -> usize {
+    #[cfg(lumen_cuda_linked)]
+    if let Ok(cc) = crate::runtime::kernel::cuda::driver::compute_capability(device) {
+        return cc;
+    }
+
+    let _ = device;
+    0
+}
+
+/// Emits packed 2-lane statements using `cute.arch.*_packed_*x2` when `arch` supports every op
+/// reachable from `outputs` and all referenced inputs/outputs are contiguous and same-sized.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_packed_outputs(
+    body: &Graph,
+    outputs: &[usize],
+    by_value: &[bool],
+    in_contiguous: &[bool],
+    out_contiguous: &[bool],
+    arch: usize,
+    fast_math: bool,
+    indent: &str,
+    out_name: &dyn Fn(usize) -> String,
+) -> Option<String> {
+    if outputs.is_empty() || body.nodes().is_empty() || arch < 80 {
+        return None;
+    }
+
+    let out_n = body.type_of(body.outputs()[outputs[0]]).numel();
+
+    for &k in outputs {
+        if !out_contiguous[k] || body.type_of(body.outputs()[k]).numel() != out_n {
+            return None;
+        }
+    }
+
+    let mut producer: HashMap<Var, usize> = HashMap::new();
+    for (i, node) in body.nodes().iter().enumerate() {
+        producer.insert(node.output, i);
+    }
+
+    let mut uses: HashMap<Var, usize> = HashMap::new();
+    for node in body.nodes() {
+        for &u in &node.inputs {
+            *uses.entry(u).or_insert(0) += 1;
+        }
+    }
+
+    let mut memo: HashMap<Var, String> = HashMap::new();
+    let mut lines = String::new();
+    let mut next_id = 0usize;
+    let mut fresh = || {
+        let name = format!("p{next_id}");
+        next_id += 1;
+        name
+    };
+
+    let fma_op = |dtype: DType| match dtype {
+        DType::F16 if arch >= 80 => Some("cute.arch.fma_packed_f16x2"),
+        DType::BF16 if arch >= 80 => Some("cute.arch.fma_packed_bf16x2"),
+        DType::F32 if arch >= 100 => Some("cute.arch.fma_packed_f32x2"),
+        _ => None,
+    };
+
+    let add_op = |dtype: DType| match dtype {
+        DType::F16 if arch >= 80 => Some(("cute.arch.add_packed_f16x2", true)),
+        DType::BF16 if arch >= 90 => Some(("cute.arch.add_packed_bf16x2", true)),
+        DType::F32 if arch >= 100 => Some(("cute.arch.add_packed_f32x2", false)),
+        _ => None,
+    };
+
+    let sub_op = |dtype: DType| match dtype {
+        DType::F16 if arch >= 80 => Some(("cute.arch.sub_packed_f16x2", true)),
+        DType::BF16 if arch >= 90 => Some(("cute.arch.sub_packed_bf16x2", true)),
+        DType::F32 if arch >= 100 => Some(("cute.arch.sub_packed_f32x2", false)),
+        _ => None,
+    };
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_var(
+        v: Var,
+        body: &Graph,
+        by_value: &[bool],
+        in_contiguous: &[bool],
+        out_n: usize,
+        producer: &HashMap<Var, usize>,
+        uses: &HashMap<Var, usize>,
+        fast_math: bool,
+        arch: usize,
+        indent: &str,
+        fma_op: &dyn Fn(DType) -> Option<&'static str>,
+        add_op: &dyn Fn(DType) -> Option<(&'static str, bool)>,
+        sub_op: &dyn Fn(DType) -> Option<(&'static str, bool)>,
+        memo: &mut HashMap<Var, String>,
+        lines: &mut String,
+        fresh: &mut impl FnMut() -> String,
+    ) -> Option<String> {
+        if let Some(name) = memo.get(&v) {
+            return Some(name.clone());
+        }
+
+        let ty = body.type_of(v);
+        let dtype = ty.dtype;
+
+        let expr = match producer.get(&v) {
+            None => {
+                let k = body.inputs().iter().position(|&iv| iv == v)?;
+                if by_value[k] || ty.numel() != out_n || !in_contiguous[k] {
+                    return None;
+                }
+                format!("(fin{k}[v], fin{k}[v + 1])")
+            }
+            Some(&i) => {
+                let node = &body.nodes()[i];
+
+                if fast_math
+                    && node.primitive == Primitive::Add
+                    && let Some(op) = fma_op(dtype)
+                {
+                    let try_fma = |m: Var, c: Var| -> Option<(Var, Var, Var)> {
+                        let &mi = producer.get(&m)?;
+                        let mn = &body.nodes()[mi];
+                        if mn.primitive == Primitive::Mul && uses.get(&m).copied().unwrap_or(0) == 1
+                        {
+                            Some((mn.inputs[0], mn.inputs[1], c))
+                        } else {
+                            None
+                        }
+                    };
+
+                    if let Some((a, b, c)) = try_fma(node.inputs[0], node.inputs[1])
+                        .or_else(|| try_fma(node.inputs[1], node.inputs[0]))
+                    {
+                        let ea = emit_var(
+                            a,
+                            body,
+                            by_value,
+                            in_contiguous,
+                            out_n,
+                            producer,
+                            uses,
+                            fast_math,
+                            arch,
+                            indent,
+                            fma_op,
+                            add_op,
+                            sub_op,
+                            memo,
+                            lines,
+                            fresh,
+                        )?;
+                        let eb = emit_var(
+                            b,
+                            body,
+                            by_value,
+                            in_contiguous,
+                            out_n,
+                            producer,
+                            uses,
+                            fast_math,
+                            arch,
+                            indent,
+                            fma_op,
+                            add_op,
+                            sub_op,
+                            memo,
+                            lines,
+                            fresh,
+                        )?;
+                        let ec = emit_var(
+                            c,
+                            body,
+                            by_value,
+                            in_contiguous,
+                            out_n,
+                            producer,
+                            uses,
+                            fast_math,
+                            arch,
+                            indent,
+                            fma_op,
+                            add_op,
+                            sub_op,
+                            memo,
+                            lines,
+                            fresh,
+                        )?;
+                        let rnd = if dtype == DType::F32 {
+                            ""
+                        } else {
+                            ", rnd=\"rn\""
+                        };
+                        let name = fresh();
+                        writeln!(lines, "{indent}{name} = {op}({ea}, {eb}, {ec}{rnd})").unwrap();
+                        memo.insert(v, name.clone());
+                        return Some(name);
+                    }
+                }
+
+                match &node.primitive {
+                    Primitive::Add => {
+                        let (op, has_rnd) = add_op(dtype)?;
+                        let x = emit_var(
+                            node.inputs[0],
+                            body,
+                            by_value,
+                            in_contiguous,
+                            out_n,
+                            producer,
+                            uses,
+                            fast_math,
+                            arch,
+                            indent,
+                            fma_op,
+                            add_op,
+                            sub_op,
+                            memo,
+                            lines,
+                            fresh,
+                        )?;
+                        let y = emit_var(
+                            node.inputs[1],
+                            body,
+                            by_value,
+                            in_contiguous,
+                            out_n,
+                            producer,
+                            uses,
+                            fast_math,
+                            arch,
+                            indent,
+                            fma_op,
+                            add_op,
+                            sub_op,
+                            memo,
+                            lines,
+                            fresh,
+                        )?;
+                        let rnd = if has_rnd { ", rnd=\"rn\"" } else { "" };
+                        format!("{op}({x}, {y}{rnd})")
+                    }
+                    Primitive::Sub => {
+                        let (op, has_rnd) = sub_op(dtype)?;
+                        let x = emit_var(
+                            node.inputs[0],
+                            body,
+                            by_value,
+                            in_contiguous,
+                            out_n,
+                            producer,
+                            uses,
+                            fast_math,
+                            arch,
+                            indent,
+                            fma_op,
+                            add_op,
+                            sub_op,
+                            memo,
+                            lines,
+                            fresh,
+                        )?;
+                        let y = emit_var(
+                            node.inputs[1],
+                            body,
+                            by_value,
+                            in_contiguous,
+                            out_n,
+                            producer,
+                            uses,
+                            fast_math,
+                            arch,
+                            indent,
+                            fma_op,
+                            add_op,
+                            sub_op,
+                            memo,
+                            lines,
+                            fresh,
+                        )?;
+                        let rnd = if has_rnd { ", rnd=\"rn\"" } else { "" };
+                        format!("{op}({x}, {y}{rnd})")
+                    }
+                    Primitive::Mul if dtype == DType::F32 && arch >= 100 => {
+                        let x = emit_var(
+                            node.inputs[0],
+                            body,
+                            by_value,
+                            in_contiguous,
+                            out_n,
+                            producer,
+                            uses,
+                            fast_math,
+                            arch,
+                            indent,
+                            fma_op,
+                            add_op,
+                            sub_op,
+                            memo,
+                            lines,
+                            fresh,
+                        )?;
+                        let y = emit_var(
+                            node.inputs[1],
+                            body,
+                            by_value,
+                            in_contiguous,
+                            out_n,
+                            producer,
+                            uses,
+                            fast_math,
+                            arch,
+                            indent,
+                            fma_op,
+                            add_op,
+                            sub_op,
+                            memo,
+                            lines,
+                            fresh,
+                        )?;
+                        format!("cute.arch.mul_packed_f32x2({x}, {y})")
+                    }
+                    Primitive::Exp if fast_math && dtype == DType::F32 && arch >= 100 => {
+                        let x = emit_var(
+                            node.inputs[0],
+                            body,
+                            by_value,
+                            in_contiguous,
+                            out_n,
+                            producer,
+                            uses,
+                            fast_math,
+                            arch,
+                            indent,
+                            fma_op,
+                            add_op,
+                            sub_op,
+                            memo,
+                            lines,
+                            fresh,
+                        )?;
+                        format!("cute.arch.exp_packed_f32x2({x})")
+                    }
+                    Primitive::Full { fill_value, .. } if ty.numel() == 1 => {
+                        let c = constant(dtype, *fill_value);
+                        format!("({c}, {c})")
+                    }
+                    Primitive::BroadcastInDim { .. }
+                        if let Some(&pi) = producer.get(&node.inputs[0])
+                            && let Primitive::Full { fill_value, .. } =
+                                &body.nodes()[pi].primitive
+                            && body.type_of(node.inputs[0]).numel() == 1 =>
+                    {
+                        let c = constant(dtype, *fill_value);
+                        format!("({c}, {c})")
+                    }
+                    _ => return None,
+                }
+            }
+        };
+
+        let name = fresh();
+        writeln!(lines, "{indent}{name} = {expr}").unwrap();
+        memo.insert(v, name.clone());
+        Some(name)
+    }
+
+    for &k in outputs {
+        let out_v = body.outputs()[k];
+        producer.get(&out_v)?;
+        let result = emit_var(
+            out_v,
+            body,
+            by_value,
+            in_contiguous,
+            out_n,
+            &producer,
+            &uses,
+            fast_math,
+            arch,
+            indent,
+            &fma_op,
+            &add_op,
+            &sub_op,
+            &mut memo,
+            &mut lines,
+            &mut fresh,
+        )?;
+        let fout = out_name(k);
+        writeln!(lines, "{indent}{fout}[v] = {result}[0]").unwrap();
+        writeln!(lines, "{indent}{fout}[v + 1] = {result}[1]").unwrap();
+    }
+
+    Some(lines)
+}
