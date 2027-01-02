@@ -2183,6 +2183,64 @@ fn fsdp_buckets_uneven_all_gathers_with_interleaved_pad() {
 }
 
 #[test]
+fn fsdp_buckets_adjacent_all_reduces_with_scaling() {
+    let mut g = Graph::new();
+    let g0 = g.input(ty(&[4, 8]));
+    let g1 = g.input(ty(&[3, 5]));
+    let ar = Primitive::AllReduce {
+        op: crate::graph::Reduction::Sum,
+        ranks: vec![0, 1],
+    };
+    let two = apply(
+        &mut g,
+        Primitive::Full {
+            dtype: DType::F32,
+            shape: vec![],
+            fill_value: crate::tensor::scalar::Scalar::Float(2.0),
+        },
+        &[],
+    );
+
+    let r0 = apply(&mut g, ar.clone(), &[g0]);
+    let w0 = apply(&mut g, Primitive::DeviceWait, &[r0]);
+    let b0 = apply(
+        &mut g,
+        Primitive::BroadcastInDim {
+            shape: vec![4, 8],
+            broadcast_dimensions: vec![],
+        },
+        &[two],
+    );
+    let s0 = apply(&mut g, Primitive::Div, &[w0, b0]);
+
+    let r1 = apply(&mut g, ar, &[g1]);
+    let w1 = apply(&mut g, Primitive::DeviceWait, &[r1]);
+    let b1 = apply(
+        &mut g,
+        Primitive::BroadcastInDim {
+            shape: vec![3, 5],
+            broadcast_dimensions: vec![],
+        },
+        &[two],
+    );
+    let s1 = apply(&mut g, Primitive::Div, &[w1, b1]);
+    g.set_outputs(&[s0, s1]).unwrap();
+
+    let bucketed =
+        super::passes::fsdp::bucket_collectives(&g, super::passes::fsdp::MAX_BUCKET_BYTES)
+            .expect("bucketed");
+
+    let ar_count = bucketed
+        .nodes()
+        .iter()
+        .filter(|n| matches!(n.primitive, Primitive::AllReduce { .. }))
+        .count();
+    assert_eq!(ar_count, 1);
+    assert_eq!(bucketed.type_of(bucketed.outputs()[0]).shape, vec![4, 8]);
+    assert_eq!(bucketed.type_of(bucketed.outputs()[1]).shape, vec![3, 5]);
+}
+
+#[test]
 fn cuda_canonicalize_dots_keeps_rank2_and_rank3_zero_copy() {
     use crate::graph_compiler::pass_container::rewritten;
     use crate::graph_compiler::passes::canonicalize_dots::CanonicalizeDots;
