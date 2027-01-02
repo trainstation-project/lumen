@@ -2046,3 +2046,138 @@ fn fsdp_does_not_hoist_cast_when_unsafe() {
     rs.set_outputs(&[w]).unwrap();
     assert!(super::passes::fsdp::reorder_casts(&rs).is_none());
 }
+
+#[test]
+fn fsdp_buckets_uneven_reduce_scatters_with_interleaved_unpad_slice() {
+    let mut g = Graph::new();
+    let x = g.input(ty(&[5, 3]));
+    let z0 = apply(
+        &mut g,
+        Primitive::Full {
+            dtype: DType::F32,
+            shape: vec![6, 3],
+            fill_value: crate::tensor::scalar::Scalar::Float(0.0),
+        },
+        &[],
+    );
+    let idx0 = apply(
+        &mut g,
+        Primitive::Full {
+            dtype: DType::I32,
+            shape: vec![],
+            fill_value: crate::tensor::scalar::Scalar::Int(0),
+        },
+        &[],
+    );
+    let pad0 = apply(&mut g, Primitive::DynamicUpdateSlice, &[z0, x, idx0, idx0]);
+    let r0_in = apply(
+        &mut g,
+        Primitive::Reshape {
+            new_sizes: vec![2, 3, 3],
+        },
+        &[pad0],
+    );
+    let rs = Primitive::ReduceScatter {
+        op: crate::graph::Reduction::Sum,
+        ranks: vec![0, 1],
+    };
+    let rs0 = apply(&mut g, rs.clone(), &[r0_in]);
+    let w0 = apply(&mut g, Primitive::DeviceWait, &[rs0]);
+    let unpad0 = apply(
+        &mut g,
+        Primitive::Slice {
+            start_indices: vec![0, 0],
+            limit_indices: vec![2, 3],
+            view: false,
+        },
+        &[w0],
+    );
+
+    let z1 = apply(
+        &mut g,
+        Primitive::Full {
+            dtype: DType::F32,
+            shape: vec![6, 3],
+            fill_value: crate::tensor::scalar::Scalar::Float(0.0),
+        },
+        &[],
+    );
+    let pad1 = apply(&mut g, Primitive::DynamicUpdateSlice, &[z1, x, idx0, idx0]);
+    let r1_in = apply(
+        &mut g,
+        Primitive::Reshape {
+            new_sizes: vec![2, 3, 3],
+        },
+        &[pad1],
+    );
+    let rs1 = apply(&mut g, rs, &[r1_in]);
+    let w1 = apply(&mut g, Primitive::DeviceWait, &[rs1]);
+    let unpad1 = apply(
+        &mut g,
+        Primitive::Slice {
+            start_indices: vec![0, 0],
+            limit_indices: vec![2, 3],
+            view: false,
+        },
+        &[w1],
+    );
+    g.set_outputs(&[unpad0, unpad1]).unwrap();
+
+    let bucketed =
+        super::passes::fsdp::bucket_collectives(&g, super::passes::fsdp::MAX_BUCKET_BYTES)
+            .expect("bucketed");
+
+    let rs_count = bucketed
+        .nodes()
+        .iter()
+        .filter(|n| matches!(n.primitive, Primitive::ReduceScatter { .. }))
+        .count();
+    assert_eq!(rs_count, 1);
+    assert_eq!(bucketed.type_of(bucketed.outputs()[0]).shape, vec![2, 3]);
+    assert_eq!(bucketed.type_of(bucketed.outputs()[1]).shape, vec![2, 3]);
+}
+
+#[test]
+fn fsdp_buckets_uneven_all_gathers_with_interleaved_pad() {
+    let mut g = Graph::new();
+    let p0 = g.input(ty(&[3, 3]));
+    let p1 = g.input(ty(&[2, 3]));
+
+    let g0 = apply(&mut g, Primitive::AllGather { ranks: vec![0, 1] }, &[p0]);
+    let w0 = apply(&mut g, Primitive::DeviceWait, &[g0]);
+    let z = apply(
+        &mut g,
+        Primitive::Full {
+            dtype: DType::F32,
+            shape: vec![3, 3],
+            fill_value: crate::tensor::scalar::Scalar::Float(0.0),
+        },
+        &[],
+    );
+    let idx = apply(
+        &mut g,
+        Primitive::Full {
+            dtype: DType::I32,
+            shape: vec![],
+            fill_value: crate::tensor::scalar::Scalar::Int(0),
+        },
+        &[],
+    );
+    let pad1 = apply(&mut g, Primitive::DynamicUpdateSlice, &[z, p1, idx, idx]);
+    let g1 = apply(&mut g, Primitive::AllGather { ranks: vec![0, 1] }, &[pad1]);
+    let w1 = apply(&mut g, Primitive::DeviceWait, &[g1]);
+    g.set_outputs(&[w0, w1]).unwrap();
+
+    let bucketed =
+        super::passes::fsdp::bucket_collectives(&g, super::passes::fsdp::MAX_BUCKET_BYTES)
+            .expect("bucketed");
+
+    let ag_count = bucketed
+        .nodes()
+        .iter()
+        .filter(|n| matches!(n.primitive, Primitive::AllGather { .. }))
+        .count();
+    assert_eq!(ag_count, 1);
+    assert_eq!(bucketed.type_of(bucketed.outputs()[0]).shape, vec![2, 3, 3]);
+    assert_eq!(bucketed.type_of(bucketed.outputs()[1]).shape, vec![2, 3, 3]);
+}
