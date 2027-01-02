@@ -74,6 +74,8 @@ pub struct Event {
     pub total_reserved: usize,
     /// Underlying device kernel name when it differs from `name`.
     pub kernel: Option<String>,
+    /// CUDA stream id reported by CUPTI, if any.
+    pub stream: Option<u32>,
 }
 
 impl Event {
@@ -429,6 +431,7 @@ impl Drop for RecordGuard {
                 total_allocated: 0,
                 total_reserved: 0,
                 kernel: None,
+                stream: None,
             },
         );
     }
@@ -488,6 +491,7 @@ pub(crate) fn report_memory(
             total_allocated,
             total_reserved,
             kernel: None,
+            stream: None,
         },
     );
 }
@@ -543,10 +547,7 @@ pub(crate) fn record_gpu_in(
     record_kernel_in(context, name, None, device, start_ns, end_ns);
 }
 
-#[cfg_attr(
-    not(any(lumen_mps_linked, lumen_cupti_linked, lumen_tpu_linked)),
-    allow(dead_code)
-)]
+#[cfg(any(lumen_mps_linked, lumen_tpu_linked, test))]
 pub(crate) fn record_kernel_in(
     context: GpuContext,
     name: &str,
@@ -559,10 +560,31 @@ pub(crate) fn record_kernel_in(
         context,
         name,
         kernel,
+        None,
         EventKind::Gpu,
         device,
-        start_ns,
-        end_ns,
+        (start_ns, end_ns),
+    );
+}
+
+#[cfg(lumen_cupti_linked)]
+pub(crate) fn record_kernel_stream_in(
+    context: GpuContext,
+    name: &str,
+    kernel: Option<String>,
+    stream: u32,
+    device: Device,
+    start_ns: u64,
+    end_ns: u64,
+) {
+    record_in(
+        context,
+        name,
+        kernel,
+        Some(stream),
+        EventKind::Gpu,
+        device,
+        (start_ns, end_ns),
     );
 }
 
@@ -572,10 +594,10 @@ pub(crate) fn record_host_kernel_in(context: GpuContext, name: &str, start_ns: u
         context,
         name,
         None,
+        None,
         EventKind::HostKernel,
         Device::Cpu(0),
-        start_ns,
-        end_ns,
+        (start_ns, end_ns),
     );
 }
 
@@ -583,10 +605,10 @@ fn record_in(
     context: GpuContext,
     name: &str,
     kernel: Option<String>,
+    stream: Option<u32>,
     kind: EventKind,
     device: Device,
-    start_ns: u64,
-    end_ns: u64,
+    (start_ns, end_ns): (u64, u64),
 ) {
     let (name, types) = match context.launch {
         Some(Launch { name, types }) => (name, types),
@@ -616,6 +638,7 @@ fn record_in(
             total_allocated: 0,
             total_reserved: 0,
             kernel,
+            stream,
         },
     );
 }

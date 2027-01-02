@@ -64,6 +64,7 @@ enum Record {
         start: u64,
         end: u64,
         device: u32,
+        stream: u32,
         correlation: u32,
     },
     External {
@@ -97,6 +98,7 @@ impl Record {
                     start: u64_at(16),
                     end: u64_at(24),
                     device: u32_at(40),
+                    stream: u32_at(48),
                     correlation: u32_at(92),
                 })
             }
@@ -105,6 +107,7 @@ impl Record {
                 start: u64_at(16),
                 end: u64_at(24),
                 device: u32_at(32),
+                stream: u32_at(40),
                 correlation: u32_at(44),
             }),
             ffi::KIND_EXTERNAL_CORRELATION if u32_at(4) == ffi::EXTERNAL_CUSTOM0 => {
@@ -373,6 +376,7 @@ pub(crate) fn stop() {
             start,
             end,
             device,
+            stream,
             correlation,
         } = record
         else {
@@ -391,7 +395,15 @@ pub(crate) fn stop() {
             let device = Device::Cuda(device as usize);
             // Under a named launch (a plan step's), the kernel that ran keeps its own name too.
             let kernel = context.launch.is_some().then(|| name.clone());
-            super::record_kernel_in(context, &name, kernel, device, to_ns(start), to_ns(end));
+            super::record_kernel_stream_in(
+                context,
+                &name,
+                kernel,
+                stream,
+                device,
+                to_ns(start),
+                to_ns(end),
+            );
         }
     }
 }
