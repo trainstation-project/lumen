@@ -318,11 +318,50 @@ pub(crate) fn stop() {
         }
 
         work.sort_unstable();
-        labelled.extend(
-            work.iter()
-                .zip(labels)
-                .filter_map(|(&(_, k), label)| label.as_ref().map(|label| (k, label))),
-        );
+
+        let is_collective = |label: &&Option<Labelled>| {
+            label.as_ref().is_some_and(|(name, _)| {
+                matches!(
+                    *name,
+                    "all_reduce"
+                        | "all_gather"
+                        | "reduce_scatter"
+                        | "all_to_all"
+                        | "broadcast"
+                        | "reduce"
+                        | "gather_to"
+                        | "scatter_from"
+                        | "send"
+                        | "recv"
+                )
+            })
+        };
+
+        let is_nccl =
+            |k: usize| matches!(&records[k], Record::Work { name, .. } if name.contains("nccl"));
+
+        // NCCL collectives run on a forked stream and can start out of capture order relative to
+        // neighboring compute kernels; pair collective labels with NCCL kernels separately.
+        let (nccl_work, compute_work): (Vec<_>, Vec<_>) =
+            work.iter().copied().partition(|&(_, k)| is_nccl(k));
+        let (nccl_labels, compute_labels): (Vec<_>, Vec<_>) =
+            labels.iter().partition(is_collective);
+
+        if nccl_work.len() == nccl_labels.len() && compute_work.len() == compute_labels.len() {
+            labelled.extend(
+                nccl_work
+                    .into_iter()
+                    .zip(nccl_labels)
+                    .chain(compute_work.into_iter().zip(compute_labels))
+                    .filter_map(|((_, k), label)| label.as_ref().map(|label| (k, label))),
+            );
+        } else {
+            labelled.extend(
+                work.iter()
+                    .zip(labels)
+                    .filter_map(|(&(_, k), label)| label.as_ref().map(|label| (k, label))),
+            );
+        }
     }
 
     let shapes = super::flags() & super::SHAPES != 0;
