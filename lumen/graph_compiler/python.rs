@@ -116,14 +116,10 @@ impl PyPlan {
                 matches!(
                     s.primitive,
                     Primitive::HostWait
-                        | Primitive::DeviceWait
                         | Primitive::ToHost
                         | Primitive::ToDevice
                         | Primitive::CustomCall { .. }
                         | Primitive::PallasCall { .. }
-                        | Primitive::AllReduce { .. }
-                        | Primitive::AllGather { .. }
-                        | Primitive::ReduceScatter { .. }
                 )
             })
     }
