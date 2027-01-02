@@ -30,7 +30,7 @@ def test_autotuned_elementwise_fusions_match_untuned(device, dtype, tmp_path):
         lumen.compile(lambda x: -x * 2).dump_code(str(tmp_path), x)
     source = "".join(p.read_text() for p in tmp_path.glob("*elementwise_*.py"))
     assert re.search(r"elementwise_kernel, BLOCK_SIZE=\d+ warps=\d+", source)
-    assert re.search(r"def elementwise_[0-9a-f]+\(EXTRA, BLOCK, MASK, SEGMENT: tl.constexpr\)", source)
+    assert re.search(r"def elementwise_[0-9a-f]+\(EXTRA, BLOCK, MASK\)", source)
 
 
 @pytest.mark.parametrize("device", [MPS, TRITON_CUDA], indirect=True)
