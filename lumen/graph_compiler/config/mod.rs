@@ -131,6 +131,10 @@ compiler_config! {
     row_cache, set_row_cache: usize = 8;
     /// Have the TPU kernel before a matmul start loading the matmul's first weight block.
     prefetch_weights, set_prefetch_weights: bool = true;
+    /// Byte cap for the first collective bucket per key so early collectives launch sooner.
+    first_bucket_bytes, set_first_bucket_bytes: usize = crate::graph_compiler::passes::fsdp::FIRST_BUCKET_BYTES;
+    /// Byte cap for subsequent collective buckets per key.
+    max_bucket_bytes, set_max_bucket_bytes: usize = crate::graph_compiler::passes::fsdp::MAX_BUCKET_BYTES;
 }
 
 impl CompilerConfig {

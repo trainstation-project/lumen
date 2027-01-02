@@ -38,6 +38,7 @@ def test_compiler_flags_defaults(compiler):
     assert compiler.autotune is True and compiler.neural_engine is False
     assert (compiler.use_triton_backend, compiler.cuda_graphs) == (False, True)
     assert compiler.linear_reordering is False and compiler.preserve_precision is False
+    assert (compiler.first_bucket_bytes, compiler.max_bucket_bytes) == (1 << 20, 25 << 20)
     assert repr(compiler).startswith("lumen.config.compiler(merge_dots=True, flash_attention=True")
     assert "online_softmax=True" in repr(compiler)
     compiler.online_softmax, compiler.row_cache = False, 4

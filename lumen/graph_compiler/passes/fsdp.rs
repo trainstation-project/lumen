@@ -17,7 +17,10 @@ pub(crate) const MAX_BUCKET_BYTES: usize = 25 << 20;
 /// 2. Hoists narrowing `Cast`s before `AllGather` when every reader uses that lower dtype.
 /// 3. Orders adjacent `AllReduce` runs by gradient readiness and buckets collectives
 ///    (`FIRST_BUCKET_BYTES` for the first bucket per key, `MAX_BUCKET_BYTES` thereafter).
-pub(crate) struct Fsdp;
+pub(crate) struct Fsdp {
+    pub(crate) first_bucket_bytes: usize,
+    pub(crate) max_bucket_bytes: usize,
+}
 
 impl<M: Module> CompilerPass<M> for Fsdp {
     fn name(&self) -> &'static str {
@@ -50,7 +53,8 @@ impl<M: Module> CompilerPass<M> for Fsdp {
             *m.graph_mut() = ordered;
         }
 
-        if let Some(bucketed) = bucket_collectives(m.graph(), FIRST_BUCKET_BYTES, MAX_BUCKET_BYTES)
+        if let Some(bucketed) =
+            bucket_collectives(m.graph(), self.first_bucket_bytes, self.max_bucket_bytes)
         {
             *m.graph_mut() = bucketed;
         }

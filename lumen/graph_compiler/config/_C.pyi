@@ -31,6 +31,8 @@ class CompilerConfig:
     neural_engine: bool = False
     row_cache: int = 8
     prefetch_weights: bool = True
+    first_bucket_bytes: int = 1048576
+    max_bucket_bytes: int = 26214400
 
     def reset(self) -> None:
         """Every setting back to its default."""
