@@ -384,11 +384,15 @@ pub(crate) fn stop() {
         };
 
         let context = launches.get(&correlation).and_then(|id| contexts.get(id));
-        let context = match labelled.get(&k) {
-            Some((label, types)) => {
+        let context = match (name.contains("nccl"), labelled.get(&k)) {
+            (true, _) => context.map(|c| GpuContext {
+                launch: None,
+                ..c.clone()
+            }),
+            (false, Some((label, types))) => {
                 context.map(|c| c.launching(label, shapes.then(|| types.clone())))
             }
-            None => context.cloned(),
+            (false, None) => context.cloned(),
         };
 
         if let Some(context) = context {
