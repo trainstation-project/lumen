@@ -973,6 +973,145 @@ pub(crate) fn cuda_gemm(
 }
 
 #[cfg_attr(not(lumen_cuda_linked), allow(unused_variables))]
+pub(crate) fn cuda_split_k_combine(
+    partials: &crate::Tensor,
+    out: Option<&crate::Tensor>,
+    out_dtype: DType,
+    inputs: &[crate::Tensor],
+    outputs: &[crate::Tensor],
+    epilogue: Option<(&str, &str)>,
+) -> Result<(), String> {
+    current(partials);
+    crate::profiler::launched::launched(crate::codegen::fusion::COMBINE, || None);
+
+    #[cfg(lumen_cuda_linked)]
+    {
+        use crate::runtime::kernel::cuda::driver::{self, Class, Value};
+
+        let Device::Cuda(device) = partials.device() else {
+            return Err("split_k_combine: ran on a host tensor".into());
+        };
+
+        let shape = partials.shape();
+        let strides = partials.strides();
+
+        if shape.len() != 3 {
+            return Err(format!(
+                "split_k_combine: expected rank-3 partials, got shape {shape:?}"
+            ));
+        }
+
+        let (split_k, m, n) = (shape[0], shape[1], shape[2]);
+
+        if strides[2] != 1 {
+            return Err(format!(
+                "split_k_combine: expected N-contiguous partials, got strides {strides:?}"
+            ));
+        }
+
+        let ws_shape = vec![m, n, split_k];
+        let ws_strides = vec![strides[1], strides[2], strides[0]];
+        let ws_align = copy_bytes(partials);
+        let ws_dtype = dtype_name(partials.dtype());
+        let out_dtype_name = dtype_name(out_dtype);
+
+        let address = |v: Value| match v {
+            Value::Struct(raw, _) => Value::Struct(raw, 8),
+            v => v,
+        };
+
+        let (_, ws_val) = gemm_tensor(partials, false, ["m", "n"])?;
+
+        let extra: Vec<Value> = inputs.iter().chain(outputs).map(Value::of).collect();
+        let aligned = extra
+            .iter()
+            .all(|v| matches!(v.class(), Class::Pointer(_, true)));
+
+        let epilogue_arg = epilogue.map(|(name, source)| (name, source, aligned));
+
+        let (out_layout, out_cb, vec_elems) = match out {
+            Some(d) => {
+                let s = d.strides();
+                let cb = copy_bytes(d);
+                let max_ws_vec = (ws_align / partials.dtype().size_of()).max(1);
+                let max_out_vec = (cb / out_dtype.size_of()).max(1);
+                let v = gcd(gcd(n, 4), gcd(max_ws_vec, max_out_vec));
+                (Some((vec![m, n], vec![s[0], s[1]])), cb, v)
+            }
+            None => (None, 16, 16 / out_dtype.size_of()),
+        };
+
+        let key = format!(
+            "split_k_combine|cuda:{device}|{ws_dtype}|{out_dtype_name}|sk{split_k}|{ws_shape:?}|{ws_strides:?}|{ws_align}|{out_layout:?}|{out_cb}|{:?}",
+            epilogue_arg.map(|(name, _, aligned)| (name, aligned))
+        );
+
+        let kernel = driver::compiled(&key, || {
+            Python::attach(|py| {
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("out_layout", out_layout.clone())?;
+                kwargs.set_item("epilogue", epilogue_arg)?;
+                kwargs.set_item("out_copy_bytes", out_cb)?;
+
+                let (function, warps, shared, plain, types) = py
+                    .import("lumen.codegen.reduction.cuda")?
+                    .getattr("compile_split_k_reduce")?
+                    .call(
+                        (
+                            ws_dtype,
+                            out_dtype_name,
+                            split_k,
+                            ws_shape.clone(),
+                            ws_strides.clone(),
+                            ws_align,
+                        ),
+                        Some(&kwargs),
+                    )?
+                    .extract()?;
+
+                Ok(driver::Compiled {
+                    function,
+                    warps,
+                    shared,
+                    plain,
+                    cluster: 1,
+                    types,
+                })
+            })
+            .map_err(|e: PyErr| e.to_string())
+        })?;
+
+        let mut values = vec![address(ws_val)];
+
+        match out {
+            Some(d) => {
+                let (_, d_val) = gemm_tensor(d, false, ["m", "n"])?;
+                values.push(address(d_val));
+            }
+            None => values.extend(extra),
+        }
+
+        Cuda::launch(CudaLaunch {
+            kernel: &kernel,
+            grid: [m.div_ceil(8), n.div_ceil(16 * vec_elems), 1],
+            values: &values,
+        })
+    }
+
+    #[cfg(not(lumen_cuda_linked))]
+    Err("split_k_combine: CUDA kernels launch only where lumen links CUDA".into())
+}
+
+#[cfg(lumen_cuda_linked)]
+fn gcd(mut a: usize, mut b: usize) -> usize {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+
+    a
+}
+
+#[cfg_attr(not(lumen_cuda_linked), allow(unused_variables))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn cuda_dot_row(
     name: &str,

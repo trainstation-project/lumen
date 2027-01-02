@@ -46,20 +46,33 @@ pub(crate) fn matmul(graph: &Graph, node: &Node) -> bool {
 
     let batched = match rank {
         2 => lhs_batch.is_empty() && rhs_batch.is_empty(),
-        3 => *lhs_batch == [0] && *rhs_batch == [0],
+        3 => lhs_batch.len() == 1 && rhs_batch.len() == 1,
         _ => false,
     };
 
-    let contracting = matches!((lhs_contracting.as_slice(), rhs_contracting.as_slice()), ([l], [r]) if *l >= rank - 2 && *r >= rank - 2);
+    let (l, r) = match (lhs_contracting.as_slice(), rhs_contracting.as_slice()) {
+        ([l], [r])
+            if *l < rank && *r < rank && !lhs_batch.contains(l) && !rhs_batch.contains(r) =>
+        {
+            (*l, *r)
+        }
+        _ => return false,
+    };
+
     let typed = lhs.dtype == rhs.dtype && matches!(lhs.dtype, F16 | BF16) && *accum_dtype == F32;
-    let extents = lhs.shape[rank - 2..].iter().chain(&rhs.shape[rank - 2..]);
+    let free = |batch: &[usize], k: usize| (0..rank).find(|d| !batch.contains(d) && *d != k);
+    let extents = [
+        free(lhs_batch, l).map(|d| lhs.shape[d]),
+        Some(lhs.shape[l]),
+        free(rhs_batch, r).map(|d| rhs.shape[d]),
+        Some(rhs.shape[r]),
+    ];
 
     batched
-        && contracting
         && rhs.shape.len() == rank
         && typed
         && matches!(out.dtype, F16 | BF16 | F32)
-        && extents.into_iter().all(|&d| d > 0)
+        && extents.into_iter().all(|d| d.is_some_and(|x| x > 0))
 }
 
 fn lanes(dtype: DType) -> usize {
@@ -148,231 +161,250 @@ impl GemmCodegen for Cuda {
             ));
         }
 
-        let product = body.type_of(dot.output);
-        let shape = &product.shape;
-        let rank = shape.len();
-        let (rows, cols) = (shape[rank - 2], shape[rank - 1]);
-        let lanes = lanes(product.dtype);
-        let wide = layouts.spans.iter().any(|&n| n >= 1 << 31) || product.numel() >= 1 << 31;
-        let at = |i: &str| match wide {
-            true => format!("cutlass.Int64({i})"),
-            false => i.to_string(),
-        };
+        Ok(emit_epilogue(
+            body,
+            dot.output,
+            gemm_regions(body, dot),
+            gemm_expanded(body, dot).map(|(parts, _)| parts),
+            by_value,
+            layouts,
+        ))
+    }
+}
 
-        let outputs = body.outputs();
-        let mut code = String::new();
-        let mut locals = 0;
+pub(crate) fn emit_epilogue(
+    body: &Graph,
+    value: Var,
+    regions: Option<Vec<crate::codegen::regions::Columns<'_>>>,
+    expanded: Option<[Var; 2]>,
+    by_value: &[bool],
+    layouts: &Layouts,
+) -> (String, String) {
+    let product = body.type_of(value);
+    let shape = &product.shape;
+    let rank = shape.len();
+    let (rows, cols) = (shape[rank - 2], shape[rank - 1]);
+    let lanes = lanes(product.dtype);
+    let wide = layouts.spans.iter().any(|&n| n >= 1 << 31) || product.numel() >= 1 << 31;
+    let at = |i: &str| match wide {
+        true => format!("cutlass.Int64({i})"),
+        false => i.to_string(),
+    };
 
-        match gemm_regions(body, dot) {
-            None => {
-                let mut emitter = Emitter::new(body, by_value);
-                emitter.strides = layouts.inputs.clone();
-                emitter.indent = " ".repeat(8);
-                emitter.values.insert((dot.output, "j".into()), "a".into());
-                let partial = !cols.is_multiple_of(lanes);
-                let mut bias_read: Vec<usize> = Vec::new();
+    let outputs = body.outputs();
+    let mut code = String::new();
+    let mut locals = 0;
 
-                if !partial {
-                    let is_row_bias = |v: Var| {
-                        let readers: Vec<&Node> = body
-                            .nodes()
-                            .iter()
-                            .filter(|n| n.inputs.contains(&v))
-                            .collect();
+    match regions {
+        None => {
+            let mut emitter = Emitter::new(body, by_value);
+            emitter.strides = layouts.inputs.clone();
+            emitter.indent = " ".repeat(8);
+            emitter.values.insert((value, "j".into()), "a".into());
+            let partial = !cols.is_multiple_of(lanes);
+            let mut bias_read: Vec<usize> = Vec::new();
 
-                        !readers.is_empty()
-                            && readers.iter().all(|n| match &n.primitive {
-                                Primitive::BroadcastInDim {
-                                    broadcast_dimensions,
-                                    ..
-                                } => {
-                                    let out_rank = body.type_of(n.output).shape.len();
-                                    broadcast_dimensions.as_slice() == [out_rank - 1]
-                                        && body.type_of(n.output).shape.last() == Some(&cols)
-                                }
-                                _ => false,
-                            })
-                    };
+            if !partial {
+                let is_row_bias = |v: Var| {
+                    let readers: Vec<&Node> = body
+                        .nodes()
+                        .iter()
+                        .filter(|n| n.inputs.contains(&v))
+                        .collect();
 
-                    for (k, &v) in body.inputs().iter().enumerate() {
-                        let ty = body.type_of(v);
+                    !readers.is_empty()
+                        && readers.iter().all(|n| match &n.primitive {
+                            Primitive::BroadcastInDim {
+                                broadcast_dimensions,
+                                ..
+                            } => {
+                                let out_rank = body.type_of(n.output).shape.len();
+                                broadcast_dimensions.as_slice() == [out_rank - 1]
+                                    && body.type_of(n.output).shape.last() == Some(&cols)
+                            }
+                            _ => false,
+                        })
+                };
 
-                        if !by_value[k]
-                            && ty.shape == [cols]
-                            && layouts.inputs[k] == [1]
-                            && ty.dtype.size_of() == product.dtype.size_of()
-                            && is_row_bias(v)
-                        {
-                            let expr = match ty.dtype {
-                                DType::Bool => format!("fin{k}[vb] != 0"),
-                                DType::U8 | DType::U16 | DType::U32 | DType::U64 => format!(
-                                    "fin{k}[vb].bitcast({})",
-                                    cute_type(ty.dtype).expect("a CuTe dtype")
-                                ),
-                                _ => format!("fin{k}[vb]"),
-                            };
-
-                            emitter.fixed.insert(v, expr);
-                            bias_read.push(k);
-                        }
-                    }
-                }
-
-                let mut stores = String::new();
-                let mut written = Vec::new();
-
-                for (k, &v) in outputs.iter().enumerate() {
+                for (k, &v) in body.inputs().iter().enumerate() {
                     let ty = body.type_of(v);
 
-                    // An expansion (as on Triton) stores its two dot-shaped operands into their slots of the
-                    // concatenation, `width` elements apart in runs of `width`.
-                    if let (0, Some((parts, _))) = (k, gemm_expanded(body, dot)) {
-                        let concat = body.nodes().iter().find(|n| n.output == v);
-
-                        let Some(Primitive::Concatenate { dimension, .. }) =
-                            concat.map(|n| &n.primitive)
-                        else {
-                            unreachable!("an expansion's concatenation")
+                    if !by_value[k]
+                        && ty.shape == [cols]
+                        && layouts.inputs[k] == [1]
+                        && ty.dtype.size_of() == product.dtype.size_of()
+                        && is_row_bias(v)
+                    {
+                        let expr = match ty.dtype {
+                            DType::Bool => format!("fin{k}[vb] != 0"),
+                            DType::U8 | DType::U16 | DType::U32 | DType::U64 => format!(
+                                "fin{k}[vb].bitcast({})",
+                                cute_type(ty.dtype).expect("a CuTe dtype")
+                            ),
+                            _ => format!("fin{k}[vb]"),
                         };
 
-                        let width: usize = shape[(*dimension).min(rank)..].iter().product();
+                        emitter.fixed.insert(v, expr);
+                        bias_read.push(k);
+                    }
+                }
+            }
 
-                        writeln!(
+            let mut stores = String::new();
+            let mut written = Vec::new();
+
+            for (k, &v) in outputs.iter().enumerate() {
+                let ty = body.type_of(v);
+
+                // An expansion (as on Triton) stores its two dot-shaped operands into their slots of the
+                // concatenation, `width` elements apart in runs of `width`.
+                if let (0, Some(parts)) = (k, expanded.as_ref()) {
+                    let concat = body.nodes().iter().find(|n| n.output == v);
+
+                    let Some(Primitive::Concatenate { dimension, .. }) =
+                        concat.map(|n| &n.primitive)
+                    else {
+                        unreachable!("an expansion's concatenation")
+                    };
+
+                    let width: usize = shape[(*dimension).min(rank)..].iter().product();
+
+                    writeln!(
                             stores,
                             "        jx0 = (j // {width}) * {} + j % {width}\n        jx1 = jx0 + {width}",
                             2 * width
                         )
                         .unwrap();
 
-                        for (part, jx) in parts.into_iter().zip(["jx0", "jx1"]) {
-                            let value = stored(emitter.value(part, "j".into()), ty.dtype);
-                            let at = gather_index(jx, &ty.shape, &layouts.outputs[k]);
-                            writeln!(stores, "        out{k}[{at}] = {value}").unwrap();
-                        }
-
-                        continue;
+                    for (&part, jx) in parts.iter().zip(["jx0", "jx1"]) {
+                        let value = stored(emitter.value(part, "j".into()), ty.dtype);
+                        let at = gather_index(jx, &ty.shape, &layouts.outputs[k]);
+                        writeln!(stores, "        out{k}[{at}] = {value}").unwrap();
                     }
 
-                    let value = stored(emitter.value(v, "j".into()), ty.dtype);
-
-                    match gather_index("j", &ty.shape, &layouts.outputs[k]).as_str() {
-                        "j" => {
-                            written.push(k);
-                            writeln!(stores, "        fout{k}[v] = {value}").unwrap();
-                        }
-                        at => writeln!(stores, "        out{k}[{at}] = {value}").unwrap(),
-                    }
+                    continue;
                 }
 
-                // A row of the product not whole vectors: its rows don't start on a vector, so nothing moves by vectors,
-                // and the last vector's lanes past the row are skipped.
-                let moved = match partial {
-                    true => "cutlass.const_expr(False)",
-                    false => "cutlass.const_expr(aligned)",
-                };
+                let value = stored(emitter.value(v, "j".into()), ty.dtype);
 
-                let lane = format!("{}{stores}", emitter.lines);
-                bias_read.retain(|&k| lane.contains(&format!("fin{k}[vb]")));
-                let read: Vec<usize> = emitter.fragments.iter().copied().collect();
-                writeln!(code, "    j0 = ({} * {rows} + m) * {cols} + n", at("l")).unwrap();
-                writeln!(code, "    if {moved}:").unwrap();
+                match gather_index("j", &ty.shape, &layouts.outputs[k]).as_str() {
+                    "j" => {
+                        written.push(k);
+                        writeln!(stores, "        fout{k}[v] = {value}").unwrap();
+                    }
+                    at => writeln!(stores, "        out{k}[{at}] = {value}").unwrap(),
+                }
+            }
 
-                for &k in &read {
-                    writeln!(
+            // A row of the product not whole vectors: its rows don't start on a vector, so nothing moves by vectors,
+            // and the last vector's lanes past the row are skipped.
+            let moved = match partial {
+                true => "cutlass.const_expr(False)",
+                false => "cutlass.const_expr(aligned)",
+            };
+
+            let lane = format!("{}{stores}", emitter.lines);
+            bias_read.retain(|&k| lane.contains(&format!("fin{k}[vb]")));
+            let read: Vec<usize> = emitter.fragments.iter().copied().collect();
+            writeln!(code, "    j0 = ({} * {rows} + m) * {cols} + n", at("l")).unwrap();
+            writeln!(code, "    if {moved}:").unwrap();
+
+            for &k in &read {
+                writeln!(
                         code,
                         "        fin{k} = cute.make_rmem_tensor((VECTOR,), in{k}.element_type)\n        fin{k}.store(vectors(in{k}, VECTOR)[(None, j0 // VECTOR)].load())"
                     )
                     .unwrap();
-                }
+            }
 
-                for &k in &bias_read {
-                    writeln!(
+            for &k in &bias_read {
+                writeln!(
                         code,
                         "        fin{k} = cute.make_rmem_tensor((VECTOR,), in{k}.element_type)\n        fin{k}.store(vectors(in{k}, VECTOR)[(None, n // VECTOR)].load())"
                     )
                     .unwrap();
+            }
+
+            for &k in &written {
+                writeln!(
+                    code,
+                    "        fout{k} = cute.make_rmem_tensor((VECTOR,), out{k}.element_type)"
+                )
+                .unwrap();
+            }
+
+            writeln!(code, "        pass\n    else:").unwrap();
+
+            for &k in &read {
+                writeln!(code, "        fin{k} = in{k}").unwrap();
+            }
+
+            for &k in &bias_read {
+                writeln!(code, "        fin{k} = in{k}").unwrap();
+            }
+
+            for &k in &written {
+                writeln!(code, "        fout{k} = out{k}").unwrap();
+            }
+
+            let lane = match partial {
+                true => {
+                    let indented: String = lane.lines().map(|l| format!("    {l}\n")).collect();
+                    format!("        if n + lane < {cols}:\n{indented}")
                 }
+                false => lane,
+            };
 
-                for &k in &written {
-                    writeln!(
-                        code,
-                        "        fout{k} = cute.make_rmem_tensor((VECTOR,), out{k}.element_type)"
-                    )
-                    .unwrap();
-                }
+            let vb = match bias_read.is_empty() {
+                true => "",
+                false => "\n        vb = lane if {moved} else n + lane",
+            };
 
-                writeln!(code, "        pass\n    else:").unwrap();
+            let vb_line = vb.replace("{moved}", moved);
 
-                for &k in &read {
-                    writeln!(code, "        fin{k} = in{k}").unwrap();
-                }
-
-                for &k in &bias_read {
-                    writeln!(code, "        fin{k} = in{k}").unwrap();
-                }
-
-                for &k in &written {
-                    writeln!(code, "        fout{k} = out{k}").unwrap();
-                }
-
-                let lane = match partial {
-                    true => {
-                        let indented: String = lane.lines().map(|l| format!("    {l}\n")).collect();
-                        format!("        if n + lane < {cols}:\n{indented}")
-                    }
-                    false => lane,
-                };
-
-                let vb = match bias_read.is_empty() {
-                    true => "",
-                    false => "\n        vb = lane if {moved} else n + lane",
-                };
-
-                let vb_line = vb.replace("{moved}", moved);
-
-                write!(
+            write!(
                     code,
                     "        pass\n\n    for lane in cutlass.range_constexpr(VECTOR):\n        j = j0 + lane\n        v = lane if {moved} else j{vb_line}\n        a = acc[lane]\n{lane}\n    if {moved}:\n"
                 )
                 .unwrap();
 
-                for &k in &written {
+            for &k in &written {
+                writeln!(
+                    code,
+                    "        vectors(out{k}, VECTOR)[(None, j0 // VECTOR)].store(fout{k}.load())"
+                )
+                .unwrap();
+            }
+
+            writeln!(code, "        pass").unwrap();
+        }
+        Some(regions) => {
+            // Each region's block, nested as `if n < end: … else: …` so a vector runs the one it lies in.
+            let last = regions.len() - 1;
+
+            for (r, c) in regions.iter().enumerate() {
+                let depth = 4 * (1 + r + usize::from(r < last));
+                let pad = " ".repeat(depth);
+                let members = c.members();
+                let (k, size) = (members.len(), c.size());
+
+                if r < last {
                     writeln!(
                         code,
-                        "        vectors(out{k}, VECTOR)[(None, j0 // VECTOR)].store(fout{k}.load())"
+                        "{}if n < {}:",
+                        " ".repeat(depth - 4),
+                        c.offset + c.width
                     )
                     .unwrap();
                 }
 
-                writeln!(code, "        pass").unwrap();
-            }
-            Some(regions) => {
-                // Each region's block, nested as `if n < end: … else: …` so a vector runs the one it lies in.
-                let last = regions.len() - 1;
+                let mut emitter = Emitter::new(body, by_value);
+                emitter.strides = layouts.inputs.clone();
+                emitter.indent = " ".repeat(depth + 4);
+                emitter.locals = locals;
+                let index = format!("r{r}_j");
 
-                for (r, c) in regions.iter().enumerate() {
-                    let depth = 4 * (1 + r + usize::from(r < last));
-                    let pad = " ".repeat(depth);
-                    let members = c.members();
-                    let (k, size) = (members.len(), c.size());
-
-                    if r < last {
-                        writeln!(
-                            code,
-                            "{}if n < {}:",
-                            " ".repeat(depth - 4),
-                            c.offset + c.width
-                        )
-                        .unwrap();
-                    }
-
-                    let mut emitter = Emitter::new(body, by_value);
-                    emitter.strides = layouts.inputs.clone();
-                    emitter.indent = " ".repeat(depth + 4);
-                    emitter.locals = locals;
-                    let index = format!("r{r}_j");
-
-                    writeln!(
+                writeln!(
                         code,
                         "{pad}for t in cutlass.range_constexpr(VECTOR // {k}):\n{pad}    {index} = {} * {size} + (n - {}) // {k} + t",
                         at("m"),
@@ -380,66 +412,66 @@ impl GemmCodegen for Cuda {
                     )
                     .unwrap();
 
-                    for (member, &v) in members.iter().enumerate() {
-                        let name = format!("r{r}_a{member}");
-                        writeln!(code, "{pad}    {name} = acc[t * {k} + {member}]").unwrap();
-                        emitter.values.insert((v, index.clone()), name);
+                for (member, &v) in members.iter().enumerate() {
+                    let name = format!("r{r}_a{member}");
+                    writeln!(code, "{pad}    {name} = acc[t * {k} + {member}]").unwrap();
+                    emitter.values.insert((v, index.clone()), name);
+                }
+
+                let mut stores = String::new();
+
+                for (o, &v) in outputs.iter().enumerate() {
+                    if !depends(body, v, &members) {
+                        continue;
                     }
 
-                    let mut stores = String::new();
+                    let ty = body.type_of(v);
+                    let value = stored(emitter.value(v, index.clone()), ty.dtype);
+                    let at = gather_index(&index, &ty.shape, &layouts.outputs[o]);
+                    writeln!(stores, "{pad}    out{o}[{at}] = {value}").unwrap();
+                }
 
-                    for (o, &v) in outputs.iter().enumerate() {
-                        if !depends(body, v, &members) {
-                            continue;
-                        }
+                locals = emitter.locals;
+                write!(code, "{}{stores}", emitter.lines).unwrap();
 
-                        let ty = body.type_of(v);
-                        let value = stored(emitter.value(v, index.clone()), ty.dtype);
-                        let at = gather_index(&index, &ty.shape, &layouts.outputs[o]);
-                        writeln!(stores, "{pad}    out{o}[{at}] = {value}").unwrap();
-                    }
-
-                    locals = emitter.locals;
-                    write!(code, "{}{stores}", emitter.lines).unwrap();
-
-                    if r < last {
-                        writeln!(code, "{}else:", " ".repeat(depth - 4)).unwrap();
-                    }
+                if r < last {
+                    writeln!(code, "{}else:", " ".repeat(depth - 4)).unwrap();
                 }
             }
         }
+    }
 
-        let used_ins = used(&code, "in", body.inputs().len());
-        let used_outs = used(&code, "out", outputs.len());
+    let used_ins = used(&code, "in", body.inputs().len());
+    let used_outs = used(&code, "out", outputs.len());
 
-        let unpack = |prefix: &str, indices: &[usize]| -> String {
-            indices
+    let unpack = |prefix: &str, indices: &[usize]| -> String {
+        indices
+            .iter()
+            .enumerate()
+            .map(|(i, k)| format!("    {prefix}{k} = {prefix}s[{i}]\n"))
+            .collect()
+    };
+
+    let used_vars: Vec<Var> = used_ins
+        .iter()
+        .map(|&k| body.inputs()[k])
+        .chain(used_outs.iter().map(|&k| outputs[k]))
+        .collect();
+
+    let used_spans: Vec<usize> = used_ins
+        .iter()
+        .map(|&k| layouts.spans[k])
+        .chain(
+            used_outs
                 .iter()
-                .enumerate()
-                .map(|(i, k)| format!("    {prefix}{k} = {prefix}s[{i}]\n"))
-                .collect()
-        };
+                .map(|&k| layouts.spans[body.inputs().len() + k]),
+        )
+        .collect();
 
-        let used_vars: Vec<Var> = used_ins
-            .iter()
-            .map(|&k| body.inputs()[k])
-            .chain(used_outs.iter().map(|&k| outputs[k]))
-            .collect();
+    let indices = |ks: &[usize]| -> String { ks.iter().map(|k| format!("{k}, ")).collect() };
 
-        let used_spans: Vec<usize> = used_ins
-            .iter()
-            .map(|&k| layouts.spans[k])
-            .chain(
-                used_outs
-                    .iter()
-                    .map(|&k| layouts.spans[body.inputs().len() + k]),
-            )
-            .collect();
-
-        let indices = |ks: &[usize]| -> String { ks.iter().map(|k| format!("{k}, ")).collect() };
-
-        let source = format!(
-            r#"import cutlass
+    let source = format!(
+        r#"import cutlass
 import cutlass.cute as cute
 
 from lumen.codegen.elementwise.cuda.kernel import FAST_MATH, vectors
@@ -466,35 +498,34 @@ def EPILOGUE(ins, outs, acc, l, m, n, aligned: cutlass.Constexpr):
     """The fusion's outputs at the product's `VECTOR` elements `acc`, of batch `l`, row `m` and columns `n` on, its
     tensors `ins` and `outs` moved by vectors where they are read or written as the product when `aligned`."""
 {unpack_ins}{unpack_outs}{code}"#,
-            math = match crate::graph_compiler::config::config().fast_math {
-                true => "FAST_MATH",
-                false => "cute.math",
-            },
-            types = used_vars
-                .iter()
-                .map(|&v| match body.type_of(v).dtype {
-                    DType::Bool => format!("{}, ", unsigned(8)),
-                    d => format!("{}, ", cute_type(d).expect("a CuTe dtype")),
-                })
-                .collect::<String>(),
-            spans = used_spans
-                .iter()
-                .map(|n| format!("{n}, "))
-                .collect::<String>(),
-            inputs = used_ins.len(),
-            all_inputs = body.inputs().len(),
-            all_outputs = outputs.len(),
-            used_in_indices = indices(&used_ins),
-            used_out_indices = indices(&used_outs),
-            unpack_ins = unpack("in", &used_ins),
-            unpack_outs = unpack("out", &used_outs),
-        );
+        math = match crate::graph_compiler::config::config().fast_math {
+            true => "FAST_MATH",
+            false => "cute.math",
+        },
+        types = used_vars
+            .iter()
+            .map(|&v| match body.type_of(v).dtype {
+                DType::Bool => format!("{}, ", unsigned(8)),
+                d => format!("{}, ", cute_type(d).expect("a CuTe dtype")),
+            })
+            .collect::<String>(),
+        spans = used_spans
+            .iter()
+            .map(|n| format!("{n}, "))
+            .collect::<String>(),
+        inputs = used_ins.len(),
+        all_inputs = body.inputs().len(),
+        all_outputs = outputs.len(),
+        used_in_indices = indices(&used_ins),
+        used_out_indices = indices(&used_outs),
+        unpack_ins = unpack("in", &used_ins),
+        unpack_outs = unpack("out", &used_outs),
+    );
 
-        let mut hasher = DefaultHasher::new();
-        source.hash(&mut hasher);
+    let mut hasher = DefaultHasher::new();
+    source.hash(&mut hasher);
 
-        Ok((format!("cuda_gemm_{:016x}", hasher.finish()), source))
-    }
+    (format!("cuda_gemm_{:016x}", hasher.finish()), source)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -766,6 +797,8 @@ impl Kernel for Gemm {
         let Primitive::DotGeneral {
             lhs_contracting,
             rhs_contracting,
+            lhs_batch,
+            rhs_batch,
             ..
         } = dot
         else {
@@ -782,14 +815,32 @@ impl Kernel for Gemm {
 
         let rank = inputs[lhs].ndim();
 
-        let a = match lhs_contracting[0] == rank - 1 {
-            true => inputs[lhs].clone(),
-            false => inputs[lhs].transpose(rank - 2, rank - 1),
+        let order = |batch: &[usize], k: usize, lhs_side: bool| {
+            let free = (0..rank)
+                .find(|d| !batch.contains(d) && *d != k)
+                .expect("a free dim");
+            let mut dims = batch.to_vec();
+
+            if lhs_side {
+                dims.extend([free, k]);
+            } else {
+                dims.extend([k, free]);
+            }
+
+            dims
         };
 
-        let b = match rhs_contracting[0] == rank - 2 {
+        let a_order = order(lhs_batch, lhs_contracting[0], true);
+        let b_order = order(rhs_batch, rhs_contracting[0], false);
+
+        let a = match a_order.iter().enumerate().all(|(i, &d)| i == d) {
+            true => inputs[lhs].clone(),
+            false => inputs[lhs].permute(&a_order),
+        };
+
+        let b = match b_order.iter().enumerate().all(|(i, &d)| i == d) {
             true => inputs[rhs].clone(),
-            false => inputs[rhs].transpose(rank - 2, rank - 1),
+            false => inputs[rhs].permute(&b_order),
         };
 
         let Some((body, dot)) = fused else {
